@@ -101,6 +101,8 @@ pub struct Cx {
     /// Whether a template was named that could not be read. Its styles
     /// are not known then, and names of styles are not checked.
     pub template_failed: bool,
+    /// The most bytes a file written may have.
+    pub max_output: usize,
 }
 
 /// A picture that was found: its bytes and what was read from them.
@@ -153,6 +155,7 @@ impl Cx {
             property_fields: Vec::new(),
             template: None,
             template_failed: false,
+            max_output: 128 << 20,
             pictures: Pictures {
                 max_bytes: 32 << 20,
                 max_side: 20_000,
@@ -280,6 +283,11 @@ impl Cx {
     /// Sets the moment at which reading gives up.
     pub fn set_deadline(&mut self, deadline: Option<std::time::Instant>) {
         self.deadline = deadline;
+    }
+
+    /// The moment at which reading gives up.
+    pub fn deadline(&self) -> Option<std::time::Instant> {
+        self.deadline
     }
 
     /// Whether reading gave up because it took too long.

@@ -4031,6 +4031,21 @@ impl PageSetup {
         ((self.text_width() - gap * (n - 1)) / n).max(720)
     }
 
+    /// Whether the page, as far as a template gives it, has room for
+    /// text: the checks of [`Self::check`] that a template can fail.
+    pub fn has_room(&self) -> bool {
+        let (w, h) = self.size();
+        let m = self.margins();
+        let gutter = self.gutter.map_or(0, |g| g.0.twips());
+        let n = i32::from(self.columns.unwrap_or(1).max(1));
+        let gap = self.column_gutter.map_or(0, |g| g.0.twips());
+        (144..=31680).contains(&w)
+            && (144..=31680).contains(&h)
+            && m.left + m.right + gutter + 720 <= w
+            && m.top + m.bottom + 720 <= h
+            && self.text_width() - gap * (n - 1) >= n * 720
+    }
+
     fn check(&self, cx: &mut Cx) {
         let (w, h) = self.size();
         // Word accepts pages from 0.1 in to 22 in.
@@ -4996,11 +5011,15 @@ object! {
         pub track_changes: bool,
         /// A Word file to write the document into, by the name it was handed over under: its styles, theme, fonts, lists, page setup, headers and footers are taken over.
         pub template: Option<TemplateRef>,
+        /// In place of "content": an existing Word file, by the name it was handed over under, whose placeholders such as {{name}} are filled with "data". Everything else in the file stays as it is.
+        pub fill: Option<FillRef>,
+        /// The values for the placeholders of the file named by "fill": texts and numbers by name, lists for the parts that repeat, true and false for the parts that may be left out.
+        pub data: Option<Data>,
         /// The content.
         pub content: Content,
     }
     flatten(props: TextProps, par: ParProps)
-    required(hieratic, content)
+    required(hieratic)
 }
 
 /// A template, by the name of its file.
@@ -5030,6 +5049,50 @@ impl Decode for TemplateRef {
     }
 }
 
+/// An existing Word file to fill, by the name of the file.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FillRef {
+    /// The name the file was handed over under.
+    pub name: String,
+    /// The file with its placeholders filled.
+    pub filled: Option<std::sync::Arc<[u8]>>,
+}
+
+impl Decode for FillRef {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let Value::String(name) = v else {
+            cx.expected("the name of a Word file that was handed over", v);
+            return None;
+        };
+        Some(Self {
+            name: name.clone(),
+            filled: None,
+        })
+    }
+
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "type": "string", "minLength": 1 })
+    }
+}
+
+/// The values for the placeholders of a file.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Data(pub Value);
+
+impl Decode for Data {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        if !v.is_object() {
+            cx.expected("an object with the values by name", v);
+            return None;
+        }
+        Some(Self(v.clone()))
+    }
+
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "type": "object" })
+    }
+}
+
 /// The keys of a document that are not properties of text or paragraphs.
 const DOCUMENT_KEYS: &[&str] = &[
     "hieratic",
@@ -5042,6 +5105,8 @@ const DOCUMENT_KEYS: &[&str] = &[
     "protect",
     "track_changes",
     "template",
+    "fill",
+    "data",
     "content",
     "lang",
 ];
@@ -5095,6 +5160,24 @@ impl Document {
             }
         }
         let mut doc: Self = decode_map(map, cx, &[]);
+        if map.contains_key("fill") {
+            doc.fill_file(map, cx);
+            return Some(doc);
+        }
+        if !map.contains_key("content") {
+            cx.error_hint(
+                "Document needs the property \"content\"",
+                "give the content as \"content\": […], or name a file to fill with \"fill\"",
+            );
+        }
+        if map.contains_key("data") {
+            cx.key("data", |cx| {
+                cx.error_hint(
+                    "\"data\" goes with \"fill\", which names the file to put it into",
+                    "add \"fill\", or remove \"data\"",
+                );
+            });
+        }
         if let Some(template) = cx.template.clone() {
             doc.with_template(&template, map, cx);
         }
@@ -5160,6 +5243,68 @@ impl Document {
         Some(doc)
     }
 
+    /// The file that was filled, if the document is one made with "fill".
+    pub fn filled(&self) -> Option<&[u8]> {
+        self.fill.as_ref()?.filled.as_deref()
+    }
+
+    /// Fills the placeholders of the file named by "fill".
+    fn fill_file(&mut self, map: &serde_json::Map<String, Value>, cx: &mut Cx) {
+        // The file stays as it is: nothing else can be said about it.
+        for key in map.keys() {
+            if !matches!(key.as_str(), "hieratic" | "fill" | "data") {
+                cx.key(key, |cx| {
+                    cx.error_hint(
+                        "with \"fill\" the file stays as it is, placeholders aside",
+                        "only \"data\" goes with \"fill\"; remove this, or write a document of your own with \"content\"",
+                    );
+                });
+            }
+        }
+        if map.contains_key("hieratic") && self.hieratic != FORMAT_VERSION {
+            cx.key("hieratic", |cx| {
+                cx.error(
+                    format!("this build reads version {FORMAT_VERSION} of the format"),
+                    Some(format!("write \"hieratic\": {FORMAT_VERSION}")),
+                );
+            });
+        }
+        let Some(fill) = &mut self.fill else {
+            return;
+        };
+        let empty = Value::Object(serde_json::Map::new());
+        let data = self.data.as_ref().map_or(&empty, |d| &d.0);
+        if !map.contains_key("data") {
+            cx.error_hint(
+                "\"fill\" needs \"data\": the values for the placeholders of the file",
+                "add \"data\": {\"name\": \"value\", …}",
+            );
+            return;
+        }
+        cx.key("fill", |cx| {
+            let Some(file) = cx.pictures.files.get(&fill.name).cloned() else {
+                cx.error_hint(
+                    format!("no file named \"{}\" was handed over", shorten(&fill.name)),
+                    "hand the file over under this name: --file on the command line, Files in the library",
+                );
+                return;
+            };
+            let bounds = crate::fill::FillLimits {
+                max_nodes: 2_000_000,
+                max_bytes: cx.max_output,
+                deadline: cx.deadline(),
+            };
+            match crate::fill::fill(&file, data, &bounds) {
+                Ok(bytes) => fill.filled = Some(bytes.into()),
+                Err(troubles) => {
+                    for trouble in troubles {
+                        cx.error(trouble.message, trouble.hint);
+                    }
+                }
+            }
+        });
+    }
+
     /// The template the document is written into.
     pub fn template(&self) -> Option<&crate::template::Template> {
         self.template.as_ref()?.parts.as_deref()
@@ -5216,7 +5361,16 @@ impl Document {
                 });
             });
         }
-        self.page = template.page.merged(&self.page);
+        if template.page.has_room() {
+            self.page = template.page.merged(&self.page);
+        } else {
+            cx.key("template", |cx| {
+                cx.error_hint(
+                    "the page of the template is too small for its margins or columns",
+                    "change the page setup of the template in Word",
+                );
+            });
+        }
         self.theme = template.theme_model.clone();
     }
 
@@ -5454,6 +5608,13 @@ impl Document {
                 schema.insert("minimum".into(), json!(least));
                 schema.insert("maximum".into(), json!(most));
             }
+        }
+        // A document has content, or names a file to fill.
+        if let Some(Value::Object(document)) = defs.get_mut("Document") {
+            document.insert(
+                "anyOf".into(),
+                json!([{ "required": ["content"] }, { "required": ["fill", "data"] }]),
+            );
         }
         // The counts and lengths that are checked as well.
         if let Some(Value::Object(custom)) = defs

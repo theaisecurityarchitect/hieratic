@@ -17,12 +17,13 @@ Use \"-\" as the input to read from standard input, and as the output to
 write to standard output. After \"--\" every argument is a file name, also
 one that starts with \"-\".
 
-A document may name pictures. Hieratic opens only the files handed over
-with --file, and never uses the network.
+A document may name pictures, a Word file to use as its template, or a
+Word file whose placeholders it fills. Hieratic opens only the files handed
+over with --file, and never uses the network.
 
 Options:
   -o, --output <file>   where the document is written
-  --file [name=]<file>  hand over a picture or a template the document may name: under its
+  --file [name=]<file>  hand over a file the document may name: under its
                         file name, or under the name in front of the first
                         \"=\"; may be given many times, and a later file takes
                         the place of an earlier one of the same name

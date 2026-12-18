@@ -20,6 +20,7 @@
 
 pub mod decode;
 pub mod docx;
+pub mod fill;
 pub mod model;
 pub mod numbering;
 pub mod picture;
@@ -185,6 +186,7 @@ fn parse_until(
     cx.pictures.max_bytes = limits.max_picture_bytes;
     cx.pictures.max_side = limits.max_picture_side;
     cx.pictures.max_count = limits.max_pictures;
+    cx.max_output = limits.max_output_bytes;
     let doc = Document::from_value(&value, &mut cx);
     if cx.timed_out() {
         return Err(Error::Limit(format!(
@@ -236,8 +238,13 @@ fn write_until(
     options: &Options,
     deadline: Option<std::time::Instant>,
 ) -> Result<Vec<u8>, Error> {
-    let bytes =
-        docx::write(doc, deadline, options.limits.max_output_bytes).map_err(Error::Limit)?;
+    // A file that was filled is ready: it was filled when it was checked.
+    let bytes = match doc.filled() {
+        Some(bytes) => bytes.to_vec(),
+        None => {
+            docx::write(doc, deadline, options.limits.max_output_bytes).map_err(Error::Limit)?
+        }
+    };
     if bytes.len() > options.limits.max_output_bytes {
         return Err(Error::Limit(format!(
             "the file would be larger than {} bytes",

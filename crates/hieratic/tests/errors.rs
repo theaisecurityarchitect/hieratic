@@ -39,7 +39,7 @@ fn the_document_itself() {
         p,
         [
             "(document): Document needs the property \"hieratic\"",
-            "(document): Document needs the property \"content\""
+            "(document): Document needs the property \"content\" (give the content as \"content\": […], or name a file to fill with \"fill\")"
         ]
     );
     assert_eq!(

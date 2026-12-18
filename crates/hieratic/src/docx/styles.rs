@@ -191,6 +191,15 @@ impl Styles {
         // the template lacks is added.
         let template = doc.template().and_then(|t| Some((t, t.styles.as_ref()?)));
         let has = |id: &str| template.is_some_and(|(t, _)| t.style_ids.contains(id));
+        // A kind of style has one default: where the template names one
+        // under another name, the style added here is not it.
+        let default_of = |kind: &str| {
+            if template.is_some_and(|(t, _)| t.default_kinds.contains(kind)) {
+                None
+            } else {
+                Some(("w:default", "1"))
+            }
+        };
         if let Some((_, root)) = template {
             let attrs: Vec<(&str, &str)> = root
                 .attrs
@@ -198,6 +207,18 @@ impl Styles {
                 .map(|(k, v)| (k.as_str(), v.as_str()))
                 .collect();
             x.open("w:styles", &attrs);
+            if let Some(lang) = &doc.props.lang
+                && root.child("w:docDefaults").is_none()
+            {
+                let mut defaults = crate::xml::Element {
+                    name: "w:docDefaults".into(),
+                    ..Default::default()
+                };
+                set_lang(&mut defaults, &lang.0);
+                let mut text = String::new();
+                defaults.write(&mut text);
+                x.raw(&text);
+            }
             for child in root.elements() {
                 let mut text = String::new();
                 match (&doc.props.lang, child.name.as_str()) {
@@ -222,7 +243,7 @@ impl Styles {
         }
         for def in &self.defs {
             if !has(&def.id) {
-                write_def(&mut x, def, doc);
+                write_def(&mut x, def, doc, default_of("paragraph").is_some());
             }
         }
         for (i, used) in self.unlisted.iter().enumerate() {
@@ -250,14 +271,10 @@ impl Styles {
         }
         // Styles Word expects in every document.
         if !has("DefaultParagraphFont") {
-            x.open(
-                "w:style",
-                &[
-                    ("w:type", "character"),
-                    ("w:default", "1"),
-                    ("w:styleId", "DefaultParagraphFont"),
-                ],
-            );
+            let mut attrs = vec![("w:type", "character")];
+            attrs.extend(default_of("character"));
+            attrs.push(("w:styleId", "DefaultParagraphFont"));
+            x.open("w:style", &attrs);
             x.val("w:name", "Default Paragraph Font")
                 .val("w:uiPriority", 1);
             x.empty("w:semiHidden", &[])
@@ -265,14 +282,10 @@ impl Styles {
                 .close("w:style");
         }
         if !has("TableNormal") {
-            x.open(
-                "w:style",
-                &[
-                    ("w:type", "table"),
-                    ("w:default", "1"),
-                    ("w:styleId", "TableNormal"),
-                ],
-            );
+            let mut attrs = vec![("w:type", "table")];
+            attrs.extend(default_of("table"));
+            attrs.push(("w:styleId", "TableNormal"));
+            x.open("w:style", &attrs);
             x.val("w:name", "Normal Table").val("w:uiPriority", 99);
             x.empty("w:semiHidden", &[]).empty("w:unhideWhenUsed", &[]);
             x.open("w:tblPr", &[]);
@@ -285,14 +298,10 @@ impl Styles {
             x.close("w:tblCellMar").close("w:tblPr").close("w:style");
         }
         if !has("NoList") {
-            x.open(
-                "w:style",
-                &[
-                    ("w:type", "numbering"),
-                    ("w:default", "1"),
-                    ("w:styleId", "NoList"),
-                ],
-            );
+            let mut attrs = vec![("w:type", "numbering")];
+            attrs.extend(default_of("numbering"));
+            attrs.push(("w:styleId", "NoList"));
+            x.open("w:style", &attrs);
             x.val("w:name", "No List").val("w:uiPriority", 99);
             x.empty("w:semiHidden", &[])
                 .empty("w:unhideWhenUsed", &[])
@@ -339,40 +348,43 @@ impl Styles {
     }
 }
 
-/// Sets the language in the defaults of a template.
+/// Sets the language in the defaults of a template. What the template
+/// says about the languages of East Asian and of right-to-left text stays.
 fn set_lang(defaults: &mut crate::xml::Element, lang: &str) {
     use crate::xml::{Element, Node};
-    fn child<'e>(e: &'e mut Element, name: &str) -> Option<&'e mut Element> {
-        e.children.iter_mut().find_map(|n| match n {
-            Node::Element(c) if c.name == name => Some(c),
-            _ => None,
-        })
-    }
-    let Some(props) = child(defaults, "w:rPrDefault").and_then(|d| child(d, "w:rPr")) else {
-        return;
-    };
-    match child(props, "w:lang") {
-        Some(found) => {
-            found
-                .attrs
-                .retain(|(k, _)| k != "w:val" && k != "w:eastAsia");
-            found
-                .attrs
-                .insert(0, ("w:eastAsia".into(), lang.to_owned()));
-            found.attrs.insert(0, ("w:val".into(), lang.to_owned()));
+    /// The child with this name; where there is none, a new one, first
+    /// or last among the children.
+    fn child<'e>(e: &'e mut Element, name: &str, first: bool) -> &'e mut Element {
+        let at = e
+            .children
+            .iter()
+            .position(|n| matches!(n, Node::Element(c) if c.name == name));
+        let at = at.unwrap_or_else(|| {
+            let new = Node::Element(Element {
+                name: name.into(),
+                ..Element::default()
+            });
+            if first {
+                e.children.insert(0, new);
+                0
+            } else {
+                e.children.push(new);
+                e.children.len() - 1
+            }
+        });
+        match &mut e.children[at] {
+            Node::Element(c) => c,
+            _ => unreachable!("the place of an element"),
         }
-        None => props.children.push(Node::Element(Element {
-            name: "w:lang".into(),
-            attrs: vec![
-                ("w:val".into(), lang.to_owned()),
-                ("w:eastAsia".into(), lang.to_owned()),
-            ],
-            children: Vec::new(),
-        })),
     }
+    // The defaults of text stand before those of paragraphs.
+    let props = child(child(defaults, "w:rPrDefault", true), "w:rPr", true);
+    let found = child(props, "w:lang", false);
+    found.attrs.retain(|(k, _)| k != "w:val");
+    found.attrs.insert(0, ("w:val".into(), lang.to_owned()));
 }
 
-fn write_def(x: &mut Xml, def: &Def, doc: &Document) {
+fn write_def(x: &mut Xml, def: &Def, doc: &Document, may_be_default: bool) {
     let theme = &doc.theme;
     let kind = match def.kind {
         StyleKind::Paragraph => "paragraph",
@@ -381,7 +393,7 @@ fn write_def(x: &mut Xml, def: &Def, doc: &Document) {
     };
     let builtin = BUILTIN_STYLES.iter().any(|(_, id, ..)| *id == def.id);
     let mut attrs = vec![("w:type", kind)];
-    if def.default {
+    if def.default && may_be_default {
         attrs.push(("w:default", "1"));
     }
     if !builtin {

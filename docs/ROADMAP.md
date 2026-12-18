@@ -70,7 +70,8 @@ exported to PDF by Word, and the pages looked at.
 ## 6. Templates and existing files
 - [x] Company templates: start from a given DOCX or DOTX and use its styles, theme, fonts, lists, page setup, headers and footers with their pictures
 - [ ] Templates: headers and footers that hold charts, diagrams or text boxes with pictures of their own; picture bullets; fonts stored in the template; more than the last section of the template
-- [ ] Fill placeholders, repeat rows and sections over supplied data, within limits
+- [x] Fill placeholders in an existing DOCX, repeat rows, paragraphs and whole parts over supplied data, keep or leave out parts by condition, within limits
+- [ ] Fill content controls by their tag; pictures as values; placeholders in text boxes of charts and diagrams
 - [ ] Change an existing DOCX by JSON instructions and leave everything else in it untouched
 - [ ] Good own templates: letter, offer, contract, report, minutes, CV, invoice (today: examples for a letter, a contract and a report)
 

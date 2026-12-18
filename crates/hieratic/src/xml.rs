@@ -570,6 +570,11 @@ impl<'a> Reader<'a> {
 
 /// Reads an XML document into a tree.
 pub fn parse(src: &str, limits: XmlLimits) -> Result<Element, String> {
+    // Control characters have no place in XML, and what is read here may
+    // be shown in a message.
+    if let Some(at) = src.find(|c| !is_xml_char(c)) {
+        return Err(format!("a character that XML does not allow at byte {at}"));
+    }
     Reader {
         src,
         pos: 0,
@@ -581,6 +586,9 @@ pub fn parse(src: &str, limits: XmlLimits) -> Result<Element, String> {
 
 /// Reads an XML document from bytes, which must be UTF-8.
 pub fn parse_bytes(src: &[u8], limits: XmlLimits) -> Result<Element, String> {
+    if src.starts_with(&[0xFF, 0xFE]) || src.starts_with(&[0xFE, 0xFF]) {
+        return Err("the XML is stored as UTF-16; only UTF-8 is read".to_owned());
+    }
     let s = std::str::from_utf8(src).map_err(|_| "the XML is not UTF-8".to_owned())?;
     parse(s, limits)
 }

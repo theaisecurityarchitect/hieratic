@@ -79,6 +79,7 @@ hieratic check minutes.json          # lists what is wrong, writes nothing
 | `protect` | What readers may still do: `"read_only"`, `"comments"`, `"tracked_changes"` or `"forms"`. It carries no password: it keeps a reader from changing the document by accident, and anyone can switch it off in Word. It is not a way to keep something secret or unchanged. |
 | `track_changes` | `true` makes Word track every change made from now on. |
 | `template` | A Word file to write the document into, see [Templates](#templates). |
+| `fill`, `data` | In place of `content`: an existing Word file whose placeholders are filled, see [Filling an existing file](#filling-an-existing-file). |
 | `content` | The content. |
 | text and paragraph properties | Set at the document, they are the defaults of the whole document, for example `"font"`, `"size"`, `"lang"`, `"line_spacing"`, `"justify"`. |
 
@@ -634,17 +635,25 @@ library. The document is written into it:
 - **Styles.** All styles of the template are there. The built-in ones are
   found by the name Word gives them in every language, so `heading1`,
   `quote` or `caption` look the way the template says. Its other styles are
-  named as Word shows them: `"style": "Company note"`. A built-in style the
-  template lacks comes from Hieratic.
+  named as Word shows them: `"style": "Company note"`. Where a style has
+  several names with commas between them, the first is the one. A built-in
+  style the template lacks comes from Hieratic. From the styles only what
+  says how text looks is taken; anything else in that part stays behind.
 - **Theme and fonts.** The colours and fonts of the theme are the
   template's, so `"color": "accent1"` is the company colour.
-- **Page.** Paper size, margins, columns and the distances of header and
-  footer come from the last section of the template. What `page` says goes
-  on top.
+- **Page.** Paper size, margins, gutter, the number of columns of equal
+  width and the space between them, and the distances of header and footer
+  come from the last section of the template. What `page` says goes on top.
+  Other things a section can say in Word (columns of unequal width, borders
+  around the page, line numbers, the way pages are numbered) are not taken
+  over.
 - **Headers and footers.** Those of the last section of the template are
   used, with their pictures and web links, wherever the document gives none
-  of its own. A header for the first page belongs to the first section. A
-  watermark of the document is set into them.
+  of its own. Where the last section names none, it has those of the
+  section before it, as in Word. A header for the first page belongs to the
+  first section. A watermark of the document is set into them. A footer of
+  the template also stands in the place of the footer that `page.numbering`
+  would write by itself.
 - **Lists.** The list definitions of the template stay, so that its styles
   can use them; the lists of the document are added behind them.
 - **Settings.** Only what says how text is set: tab stops, hyphenation,
@@ -664,18 +673,101 @@ A template is read as carefully as any other input, since it may come from
 anywhere:
 
 - Only pictures stored in the file and links to web addresses (`http`,
-  `https`, `mailto`, `tel`) are taken over. A template whose headers,
-  footers or theme load anything from outside, or hold an embedded object, a
-  chart or a diagram, is refused.
+  `https`, `mailto`, `tel`) are taken over, and a web address only as a
+  link to click on, never as the place a picture is loaded from. A template
+  whose headers, footers or theme load anything from outside, or hold an
+  embedded object, a film from the web, a chart or a diagram, is refused.
+  Pictures may be PNG, JPEG, GIF, BMP or SVG, and here also EMF and WMF,
+  which older templates hold; each is looked at before it is passed on.
 - Fields in headers and footers may show something about the document: page
   numbers, dates, properties, references, links to web addresses. A field
   that loads a file, runs a program or asks the reader (`INCLUDETEXT`,
   `INCLUDEPICTURE`, `DDE`, `LINK`, `MACROBUTTON`, `FILLIN` and the like)
   makes Hieratic refuse the template, and so does a field whose name is made
-  up by another field.
+  up by another field, and a field such as `AUTHOR "somebody"` that would
+  change a property instead of showing it.
+- Headers and footers with tracked changes, comments or notes are refused:
+  accept or reject the changes in Word first. Their bookmarks and drawings
+  get numbers of their own, apart from those of the document.
 - The file must be written the usual way: not as "Strict Open XML", not an
-  old `.doc`, not protected with a password. Word saves it the usual way
-  with "Save as".
+  old `.doc`, not protected with a password, as UTF-8, and with the short
+  names Word gives its XML languages (`w:`, `r:`, `a:` and so on). A part
+  that gives one of them another name is refused, because it could hide a
+  field from these checks. Word saves a file the usual way with "Save as".
+
+## Filling an existing file
+
+```json
+{"hieratic": 1, "fill": "confirmation-form.docx", "data": {
+  "customer": {"name": "Harbour Bakery Ltd"},
+  "items": [{"name": "Till", "price": "£800.00"}, {"name": "Training", "price": "£900.00"}],
+  "express": true
+}}
+```
+
+`fill` names a Word document (`.docx`) that was handed over like a picture.
+Its text holds placeholders, written in Word between two pairs of braces.
+`data` gives the values. Everything else in the file stays as it is: parts
+without a placeholder are copied byte for byte, and in the others only the
+placeholders change. Nothing but `data` goes with `fill`.
+
+| In the file | Meaning |
+| --- | --- |
+| `{{name}}` | The value `name`: a text or a number. `null` gives nothing. A line break in a text is a line break in the file. |
+| `{{customer.name}}` | The value `name` inside the object `customer`. |
+| `{{#items}}` … `{{/items}}` | A part. For a list it is written once for every entry, and the names inside are those of the entry. For an object it is written once, with the names of the object. For `true`, a number or a text it is written once; for `false`, `null`, an empty text or an empty list it is left out. |
+| `{{^items}}` … `{{/items}}` | The other way round: written once where the value is `false`, `null`, empty or an empty list. |
+| `{{.}}` | Inside a part over a list of texts or numbers: the entry itself. |
+| `{{@index}}`, `{{#@first}}`, `{{#@last}}` | Inside a part over a list: the number of the entry, from 1, and whether it is the first or the last (as a condition, also with `^`). |
+
+Inside a part, a name that the entry does not have is looked for further
+out, up to the top of `data`.
+
+Where a part starts and ends decides what is repeated:
+
+- **In one paragraph:** the text between the two.
+- **In a table:** whole rows. The start is the first placeholder of the
+  first row and the end the last placeholder of the last row, usually in
+  one row: `{{#items}}{{name}}` in its first cell and `{{price}}{{/items}}`
+  in its last.
+- **Each in a paragraph of its own:** everything between the two
+  paragraphs, tables and headings included. The two paragraphs themselves
+  go.
+
+A paragraph that holds nothing but parts, all of which are left out, is
+left out with them, so that no empty line stays behind. (The last paragraph
+of a table cell or of the document stays, empty: Word needs it.)
+
+Parts can stand inside parts. Word may store a placeholder in several
+pieces, for example after a spelling correction; Hieratic puts the pieces
+together. A value is always text: braces or anything else in it are not
+read again. Placeholders are filled in the text of the document, its
+headers, footers, footnotes, endnotes and text boxes.
+
+A name is made of letters, digits, `_` and `-`, with `.` between the names
+of objects. Every placeholder needs its value: a name that `data` lacks is
+a problem, reported with the nearest name that is there. Values that the
+file does not use are passed over.
+
+Bookmarks and pictures in a part that is written several times get names
+and numbers of their own in every further copy. A footnote or a comment
+cannot be repeated; a part that holds one may have one entry.
+
+The file is read as carefully as any other input, and because it is passed
+on as it is, some files are refused, each with a message that says what to
+do:
+
+- a file with macros, a signed file, an old `.doc`, a file with a password;
+- a file that loads pictures or objects from outside itself (links to web
+  pages are fine, as long as they are used as links);
+- a file whose text parts give Word's XML languages other short names than
+  Word does, since that could hide a field from the check below;
+- a file with a field that loads a file, runs a program or asks the reader
+  (`INCLUDETEXT`, `INCLUDEPICTURE`, `DDE`, `LINK`, `MACROBUTTON`, `FILLIN`,
+  `ASK` and the like), in the text, a header, a footer, a note or a comment.
+
+One thing is taken out: the name of the template the file was made from,
+which Word stores as a path on the machine of its author.
 
 ## Limits
 
@@ -693,7 +785,10 @@ anywhere:
 | Sections | 1000 |
 | Tables of contents | 16 |
 | Styles | 500 |
-| Size of a template, packed | 64 MiB (and the limit for one picture, which holds for every file handed over) |
+| Size of a template, packed | 32 MiB |
+| Relationships of one header, footer or theme of a template | 500 |
+| Elements written while a file is filled | 2 000 000 |
+| Problems reported by a file that is filled | 50 |
 | Styles of a template | 5 000 |
 | Pictures in the headers, footers and theme of a template | 200 |
 | Columns of a table | 63 |

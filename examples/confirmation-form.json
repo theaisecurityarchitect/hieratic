@@ -1,0 +1,135 @@
+{
+  "hieratic": 1,
+  "lang": "en-GB",
+  "info": {
+    "title": "Order confirmation (form)",
+    "author": "Nordlicht Systems"
+  },
+  "page": {
+    "header": [
+      {
+        "type": "paragraph",
+        "align": "right",
+        "size": "8pt",
+        "text": "Order {{order.number}} · {{customer.name}}"
+      }
+    ],
+    "footer": [
+      {
+        "type": "paragraph",
+        "align": "center",
+        "size": "8pt",
+        "text": [
+          "page ",
+          {
+            "type": "page_number"
+          },
+          " of ",
+          {
+            "type": "page_count"
+          }
+        ]
+      }
+    ]
+  },
+  "content": [
+    {
+      "type": "paragraph",
+      "text": [
+        "{{customer.name}}",
+        {
+          "type": "linebreak"
+        },
+        "{{customer.address}}"
+      ]
+    },
+    {
+      "type": "paragraph",
+      "align": "right",
+      "text": "{{order.date}}"
+    },
+    {
+      "type": "heading",
+      "level": 1,
+      "text": "Order confirmation {{order.number}}"
+    },
+    {
+      "type": "paragraph",
+      "text": "Dear {{customer.contact}}, thank you for your order. We confirm it as follows."
+    },
+    {
+      "type": "table",
+      "header": [
+        [
+          "No.",
+          "Item",
+          "Quantity",
+          "Price"
+        ]
+      ],
+      "columns": [
+        "12mm",
+        "1fr",
+        "24mm",
+        "28mm"
+      ],
+      "rows": [
+        [
+          "{{#items}}{{@index}}",
+          "{{name}}{{#note}} ({{note}}){{/note}}",
+          "{{quantity}}",
+          "{{price}}{{/items}}"
+        ],
+        [
+          "",
+          "Total",
+          "",
+          "{{order.total}}"
+        ]
+      ]
+    },
+    {
+      "type": "paragraph",
+      "text": "{{^items}}No items were ordered.{{/items}}"
+    },
+    {
+      "type": "paragraph",
+      "text": "{{#delivery}}"
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Delivery"
+    },
+    {
+      "type": "paragraph",
+      "text": "We deliver on {{date}} to {{place}}.{{#express}} The delivery is sent by express.{{/express}}"
+    },
+    {
+      "type": "paragraph",
+      "text": "{{/delivery}}"
+    },
+    {
+      "type": "paragraph",
+      "text": "{{#remarks}}"
+    },
+    {
+      "type": "list",
+      "items": [
+        "{{.}}"
+      ]
+    },
+    {
+      "type": "paragraph",
+      "text": "{{/remarks}}"
+    },
+    {
+      "type": "paragraph",
+      "text": "Kind regards"
+    },
+    {
+      "type": "paragraph",
+      "text": "{{signed_by}}, Nordlicht Systems"
+    }
+  ]
+}

@@ -290,3 +290,33 @@ fn pictures_are_handed_over_by_name() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_form_is_written_and_then_filled() {
+    let dir = std::env::temp_dir().join(format!("hieratic-cli-fill-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let form = dir.join("form.docx");
+    let form_path = form.to_str().unwrap();
+    let (code, _, err) = run(
+        &["render", "-", "-o", form_path],
+        br#"{"hieratic": 1, "content": ["Dear {{name}},", {"type": "list", "items": ["{{#things}}{{.}}{{/things}}"]}]}"#,
+    );
+    assert_eq!(code, 0, "{err}");
+    let job =
+        br#"{"hieratic": 1, "fill": "form.docx", "data": {"name": "Ada", "things": ["one"]}}"#;
+    let (code, out, err) = run(&["render", "-", "-o", "-", "--file", form_path], job);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with(b"PK"));
+    let (code, _, err) = run(&["check", "-", "--file", form_path], job);
+    assert_eq!((code, err.trim()), (0, "ok"));
+    // A value the form asks for and the data lacks is a problem of the
+    // document, told with its place.
+    let (code, out, err) = run(
+        &["render", "-", "-o", "-", "--file", form_path],
+        br#"{"hieratic": 1, "fill": "form.docx", "data": {"things": []}}"#,
+    );
+    assert_eq!(code, 1);
+    assert!(out.is_empty());
+    assert!(err.contains("/fill") && err.contains("name"), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -649,13 +649,11 @@ fn settings(
     if endnotes {
         note_settings(&mut x, "endnote", &doc.endnotes);
     }
-    let own_compat = !carry(&mut x, "w:compat");
-    if own_compat {
-        x.open("w:compat", &[]);
-    }
-    // Without this Word opens the file in the mode of an older version.
-    if own_compat {
-        x.empty(
+    // Without the mode Word opens the file in that of an older version,
+    // so a template that names none gets it too.
+    let mode = {
+        let mut m = Xml::fragment();
+        m.empty(
             "w:compatSetting",
             &[
                 ("w:name", "compatibilityMode"),
@@ -663,7 +661,24 @@ fn settings(
                 ("w:val", "15"),
             ],
         );
-        x.close("w:compat");
+        m.finish()
+    };
+    match template.and_then(|t| t.setting("w:compat")) {
+        Some(found) if found.contains("w:name=\"compatibilityMode\"") => {
+            x.raw(&found);
+        }
+        Some(found) => match found.strip_suffix("</w:compat>") {
+            Some(open) => {
+                x.raw(open).raw(&mode).raw("</w:compat>");
+            }
+            // An empty element.
+            None => {
+                x.open("w:compat", &[]).raw(&mode).close("w:compat");
+            }
+        },
+        None => {
+            x.open("w:compat", &[]).raw(&mode).close("w:compat");
+        }
     }
     let lang = doc.props.lang.as_ref().map_or("en-US", |l| l.0.as_str());
     if doc.props.lang.is_some() || !carry(&mut x, "w:themeFontLang") {

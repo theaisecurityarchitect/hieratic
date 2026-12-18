@@ -19,7 +19,7 @@ fn assets() -> hieratic::Files {
     files
 }
 
-const EXAMPLES: [&str; 10] = [
+const EXAMPLES: [&str; 12] = [
     "letter",
     "contract",
     "report",
@@ -30,21 +30,53 @@ const EXAMPLES: [&str; 10] = [
     "review",
     "letterhead",
     "offer",
+    "confirmation-form",
+    "confirmation",
 ];
+
+/// The files an example names besides pictures: other examples, rendered.
+fn with_made_files(name: &str, files: &mut hieratic::Files) {
+    match name {
+        // The offer is written into the letterhead.
+        "offer" => assert!(files.insert("letterhead.docx", example("letterhead"))),
+        // The confirmation is the form, filled.
+        "confirmation" => {
+            assert!(files.insert("confirmation-form.docx", example("confirmation-form")));
+        }
+        _ => {}
+    }
+}
 
 fn example(name: &str) -> Vec<u8> {
     let path = format!("{}/../../examples/{name}.json", env!("CARGO_MANIFEST_DIR"));
     let json = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let mut files = assets();
-    // The offer is written into the letterhead.
-    if name == "offer" {
-        assert!(files.insert("letterhead.docx", example("letterhead")));
-    }
+    with_made_files(name, &mut files);
     let options = hieratic::Options {
         files,
         ..hieratic::Options::default()
     };
     hieratic::render(&json, &options).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+#[test]
+fn confirmation_from_the_form() {
+    let p = Package::open(&example("confirmation"));
+    p.assert_sound();
+    let text = p.text();
+    assert!(!text.contains("{{"), "{text}");
+    assert!(text.contains("Order confirmation 2027-0311"));
+    assert!(text.contains("Till with card reader (model T3)"));
+    assert!(text.contains(
+        "We deliver on 2 April 2027 to 3 Mill Lane, Leith. The delivery is sent by express."
+    ));
+    assert!(!text.contains("No items were ordered."));
+    assert_eq!(p.document().descendants("w:tr").len(), 5);
+    let header = p.xml("word/header1.xml");
+    assert_eq!(
+        common::text_of(&header),
+        "Order 2027-0311 · Harbour Bakery Ltd"
+    );
 }
 
 #[test]
@@ -176,9 +208,7 @@ fn examples_pass_the_check() {
         let path = format!("{}/../../examples/{name}.json", env!("CARGO_MANIFEST_DIR"));
         let json = std::fs::read(path).unwrap();
         let mut files = assets();
-        if name == "offer" {
-            assert!(files.insert("letterhead.docx", example("letterhead")));
-        }
+        with_made_files(name, &mut files);
         assert_eq!(
             hieratic::check_with_files(&json, &hieratic::Limits::default(), &files),
             vec![],

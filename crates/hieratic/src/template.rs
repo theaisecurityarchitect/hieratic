@@ -17,19 +17,318 @@ use crate::xml::{self, Element, Node, XmlLimits};
 use crate::zip::{self, ZipLimits};
 
 /// The most bytes a template may have, packed.
-pub const MAX_TEMPLATE_BYTES: usize = 64 << 20;
+pub const MAX_TEMPLATE_BYTES: usize = 32 << 20;
 /// The most headers and footers taken from a template.
 const MAX_MARGIN_PARTS: usize = 6;
 /// The most styles a template may have.
 const MAX_TEMPLATE_STYLES: usize = 5000;
 /// The most pictures the headers, footers and theme of a template hold.
 const MAX_TEMPLATE_MEDIA: usize = 200;
+/// The most relationships one part of a template may have.
+const MAX_PART_LINKS: usize = 500;
+/// The most bytes one picture of a template may have.
+const MAX_MEDIA_BYTES: usize = 32 << 20;
+/// Where the numbers of bookmarks and drawings of a template start, far
+/// from those of the document.
+const FIRST_TEMPLATE_ID: u32 = 0x5000_0000;
 
 const REL_DOCUMENT: &str = "/officeDocument";
 const REL_IMAGE: &str = "/image";
 const REL_HYPERLINK: &str = "/hyperlink";
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+
+/// The short names Word writes its languages with. Everything here tells
+/// elements apart by these names, so a part that gives one of the
+/// languages another short name, or one of the names to another language,
+/// is not read: it could hide a field or an object from every check.
+const PREFIXES: &[(&str, &str)] = &[
+    ("w", W),
+    ("a", A),
+    (
+        "r",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    ),
+    ("v", "urn:schemas-microsoft-com:vml"),
+    ("o", "urn:schemas-microsoft-com:office:office"),
+    ("w10", "urn:schemas-microsoft-com:office:word"),
+    (
+        "wp",
+        "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+    ),
+    (
+        "pic",
+        "http://schemas.openxmlformats.org/drawingml/2006/picture",
+    ),
+    (
+        "mc",
+        "http://schemas.openxmlformats.org/markup-compatibility/2006",
+    ),
+    (
+        "m",
+        "http://schemas.openxmlformats.org/officeDocument/2006/math",
+    ),
+    (
+        "w14",
+        "http://schemas.microsoft.com/office/word/2010/wordml",
+    ),
+    (
+        "w15",
+        "http://schemas.microsoft.com/office/word/2012/wordml",
+    ),
+    (
+        "wp14",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing",
+    ),
+    (
+        "wps",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+    ),
+    (
+        "wpg",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+    ),
+    (
+        "wpc",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
+    ),
+];
+
+/// Whether every language in the part has the short name Word gives it,
+/// on every element. See [`PREFIXES`].
+pub(crate) fn usual_prefixes(root: &Element) -> bool {
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        for (key, value) in &e.attrs {
+            // A language without a short name would rename everything
+            // below.
+            if key == "xmlns" {
+                return false;
+            }
+            let Some(prefix) = key.strip_prefix("xmlns:") else {
+                continue;
+            };
+            if PREFIXES
+                .iter()
+                .any(|(p, uri)| (*p == prefix) != (*uri == value))
+            {
+                return false;
+            }
+        }
+        stack.extend(e.elements());
+    }
+    true
+}
+
+/// "is" or "are", for a message about `what`.
+fn verb(what: &str) -> &'static str {
+    if what.ends_with('s') { "are" } else { "is" }
+}
+
+fn odd(what: &str) -> String {
+    format!(
+        "{what} of the template {} written in a way Hieratic does not read; open the template in Word and save it again",
+        verb(what)
+    )
+}
+
+/// The elements of styles and lists that are taken over, without the
+/// short name of Word's language. Anything else in those parts stays
+/// behind.
+const STYLE_PARTS: &[&str] = &[
+    // The parts themselves.
+    "docDefaults",
+    "rPrDefault",
+    "pPrDefault",
+    "latentStyles",
+    "lsdException",
+    "style",
+    "abstractNum",
+    "num",
+    "lvl",
+    "lvlOverride",
+    "startOverride",
+    "numIdMacAtCleanup",
+    // A style.
+    "name",
+    "aliases",
+    "basedOn",
+    "next",
+    "link",
+    "autoRedefine",
+    "hidden",
+    "uiPriority",
+    "semiHidden",
+    "unhideWhenUsed",
+    "qFormat",
+    "locked",
+    "personal",
+    "personalCompose",
+    "personalReply",
+    "rsid",
+    "pPr",
+    "rPr",
+    "tblPr",
+    "trPr",
+    "tcPr",
+    "tblStylePr",
+    // A list.
+    "nsid",
+    "multiLevelType",
+    "tmpl",
+    "styleLink",
+    "numStyleLink",
+    "start",
+    "numFmt",
+    "lvlRestart",
+    "isLgl",
+    "suff",
+    "lvlText",
+    "legacy",
+    "lvlJc",
+    "abstractNumId",
+    // A paragraph.
+    "pStyle",
+    "keepNext",
+    "keepLines",
+    "pageBreakBefore",
+    "framePr",
+    "widowControl",
+    "numPr",
+    "ilvl",
+    "numId",
+    "suppressLineNumbers",
+    "pBdr",
+    "top",
+    "left",
+    "bottom",
+    "right",
+    "between",
+    "bar",
+    "start",
+    "end",
+    "shd",
+    "tabs",
+    "tab",
+    "suppressAutoHyphens",
+    "kinsoku",
+    "wordWrap",
+    "overflowPunct",
+    "topLinePunct",
+    "autoSpaceDE",
+    "autoSpaceDN",
+    "bidi",
+    "adjustRightInd",
+    "snapToGrid",
+    "spacing",
+    "ind",
+    "contextualSpacing",
+    "mirrorIndents",
+    "suppressOverlap",
+    "jc",
+    "textDirection",
+    "textAlignment",
+    "textboxTightWrap",
+    "outlineLvl",
+    // Text.
+    "rStyle",
+    "rFonts",
+    "b",
+    "bCs",
+    "i",
+    "iCs",
+    "caps",
+    "smallCaps",
+    "strike",
+    "dstrike",
+    "outline",
+    "shadow",
+    "emboss",
+    "imprint",
+    "noProof",
+    "vanish",
+    "webHidden",
+    "color",
+    "w",
+    "kern",
+    "position",
+    "sz",
+    "szCs",
+    "highlight",
+    "u",
+    "effect",
+    "bdr",
+    "fitText",
+    "vertAlign",
+    "rtl",
+    "cs",
+    "em",
+    "lang",
+    "eastAsianLayout",
+    "specVanish",
+    "oMath",
+    // A table, its rows and cells.
+    "tblStyle",
+    "tblpPr",
+    "tblOverlap",
+    "bidiVisual",
+    "tblStyleRowBandSize",
+    "tblStyleColBandSize",
+    "tblW",
+    "tblCellSpacing",
+    "tblInd",
+    "tblBorders",
+    "insideH",
+    "insideV",
+    "tblLayout",
+    "tblCellMar",
+    "tblLook",
+    "gridBefore",
+    "gridAfter",
+    "wBefore",
+    "wAfter",
+    "cantSplit",
+    "trHeight",
+    "tblHeader",
+    "tcW",
+    "gridSpan",
+    "vMerge",
+    "tcBorders",
+    "tl2br",
+    "tr2bl",
+    "noWrap",
+    "tcMar",
+    "tcFitText",
+    "vAlign",
+    "hideMark",
+];
+
+/// Whether a short name stands for one of the languages of Word that only
+/// say how text looks.
+fn looks_only(prefix: &str) -> bool {
+    matches!(prefix, "w" | "w14" | "w15") || prefix.starts_with("w16")
+}
+
+/// Leaves in the styles or lists of a template only what says how text
+/// looks: no pictures, no objects, nothing that points at another part.
+fn keep_looks(root: &mut Element) {
+    each_mut(root, &mut |e| {
+        e.attrs.retain(|(k, _)| match k.split_once(':') {
+            Some(("xmlns" | "mc", _)) => true,
+            Some((prefix, _)) => looks_only(prefix),
+            None => k == "Requires",
+        });
+        e.children.retain(|n| match n {
+            Node::Element(c) => match c.name.split_once(':') {
+                Some(("w", name)) => STYLE_PARTS.contains(&name),
+                Some(("mc", name)) => matches!(name, "AlternateContent" | "Choice" | "Fallback"),
+                Some((prefix, _)) => looks_only(prefix),
+                None => false,
+            },
+            _ => true,
+        });
+    });
+}
 
 /// Styles every Word file has, under the names Word gives them and the
 /// identifiers Hieratic writes.
@@ -174,6 +473,9 @@ pub struct Template {
     /// The names of the styles in lower case, which is how Word tells
     /// them apart.
     pub lower_names: BTreeSet<String>,
+    /// The kinds of style the template has a default style for, in the
+    /// words of Word.
+    pub default_kinds: BTreeSet<String>,
     /// The numbering definitions.
     pub numbering: Option<Element>,
     /// The highest number of an abstract definition and of a list.
@@ -221,14 +523,17 @@ fn expect_root(e: &Element, name: &str, what: &str) -> Result<(), String> {
         ("xmlns:w", W)
     };
     match e.attr(prefix) {
-        Some(found) if found == uri && e.name == name => Ok(()),
+        Some(found) if found == uri && e.name == name => Ok::<(), String>(()),
         Some(found) if found.starts_with("http://purl.oclc.org/ooxml/") => Err(
             "the template is stored as \"Strict Open XML\"; save it as a usual Word document (.docx) or template (.dotx)"
                 .into(),
         ),
-        _ => Err(format!(
-            "{what} of the template are written in a way Hieratic does not read; open the template in Word and save it again"
-        )),
+        _ => Err(odd(what)),
+    }?;
+    if usual_prefixes(e) {
+        Ok(())
+    } else {
+        Err(odd(what))
     }
 }
 
@@ -241,11 +546,7 @@ fn declare(root: &mut Element, what: &str) -> Result<(), String> {
         }
         match root.attr(key) {
             Some(found) if found == *uri => {}
-            Some(_) => {
-                return Err(format!(
-                    "{what} of the template is written in a way Hieratic does not read; open the template in Word and save it again"
-                ));
-            }
+            Some(_) => return Err(odd(what)),
             None => root.attrs.push(((*key).to_owned(), (*uri).to_owned())),
         }
     }
@@ -302,15 +603,15 @@ fn theme_model(theme: &Element) -> Theme {
 }
 
 /// A relationship as it stands in a `.rels` part.
-struct Rel {
-    id: String,
-    kind: String,
-    target: String,
-    external: bool,
+pub(crate) struct Rel {
+    pub(crate) id: String,
+    pub(crate) kind: String,
+    pub(crate) target: String,
+    pub(crate) external: bool,
 }
 
 /// The relationships of the part `part`, if it has any.
-fn rels_of(files: &BTreeMap<String, Vec<u8>>, part: &str) -> Result<Vec<Rel>, String> {
+pub(crate) fn rels_of(files: &BTreeMap<String, Vec<u8>>, part: &str) -> Result<Vec<Rel>, String> {
     let (folder, file) = part.rsplit_once('/').unwrap_or(("", part));
     let name = if folder.is_empty() {
         format!("_rels/{file}.rels")
@@ -320,7 +621,16 @@ fn rels_of(files: &BTreeMap<String, Vec<u8>>, part: &str) -> Result<Vec<Rel>, St
     let Some(data) = files.get(&name) else {
         return Ok(Vec::new());
     };
-    let root = xml::parse_bytes(data, limits()).map_err(|e| format!("{name}: {e}"))?;
+    let root = xml::parse_bytes(data, limits())
+        .map_err(|e| format!("the file cannot be read: {name}: {e}"))?;
+    let mut ids: BTreeSet<&str> = BTreeSet::new();
+    for e in root.elements().filter(|e| local(&e.name) == "Relationship") {
+        if !ids.insert(e.attr("Id").unwrap_or_default()) {
+            return Err(format!(
+                "the file cannot be read: {name} gives two relationships the same name"
+            ));
+        }
+    }
     Ok(root
         .elements()
         .filter(|e| local(&e.name) == "Relationship")
@@ -336,7 +646,7 @@ fn rels_of(files: &BTreeMap<String, Vec<u8>>, part: &str) -> Result<Vec<Rel>, St
 }
 
 /// The name of the part a relationship of `part` points at.
-fn resolve(part: &str, target: &str) -> Option<String> {
+pub(crate) fn resolve(part: &str, target: &str) -> Option<String> {
     let mut pieces: Vec<&str> = if target.starts_with('/') {
         Vec::new()
     } else {
@@ -360,13 +670,38 @@ fn resolve(part: &str, target: &str) -> Option<String> {
 /// Looks at a picture of a template. Besides what a document may name,
 /// templates often hold the older Windows formats.
 fn media_kind(data: &[u8]) -> Result<(&'static str, &'static str), String> {
+    if data.len() > MAX_MEDIA_BYTES {
+        return Err(format!(
+            "it has {} bytes; the limit is {MAX_MEDIA_BYTES}",
+            data.len()
+        ));
+    }
     if data.get(40..44) == Some(b" EMF") && data.starts_with(&[1, 0, 0, 0]) {
-        return Ok(("emf", "image/x-emf"));
+        return if emf_sound(data) {
+            Ok(("emf", "image/x-emf"))
+        } else {
+            Err("the EMF picture is damaged".into())
+        };
     }
     if data.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]) {
-        return Ok(("wmf", "image/x-wmf"));
+        return if wmf_sound(data) {
+            Ok(("wmf", "image/x-wmf"))
+        } else {
+            Err("the WMF picture is damaged".into())
+        };
     }
-    let info = picture::probe(data, 30_000)?;
+    if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") {
+        return Err(
+            "it is a TIFF picture; Hieratic takes PNG, JPEG, GIF, BMP, SVG, EMF and WMF, so store the picture in the template in one of those"
+                .into(),
+        );
+    }
+    let info = picture::probe(data, 30_000).map_err(|e| {
+        e.replace(
+            "PNG, JPEG, GIF, BMP or SVG",
+            "PNG, JPEG, GIF, BMP, SVG, EMF or WMF",
+        )
+    })?;
     Ok(match info.format {
         Format::Png => ("png", "image/png"),
         Format::Jpeg => ("jpeg", "image/jpeg"),
@@ -374,6 +709,74 @@ fn media_kind(data: &[u8]) -> Result<(&'static str, &'static str), String> {
         Format::Bmp => ("bmp", "image/bmp"),
         Format::Svg => ("svg", "image/svg+xml"),
     })
+}
+
+fn le32(data: &[u8], at: usize) -> Option<usize> {
+    let b = data.get(at..at.checked_add(4)?)?;
+    usize::try_from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok()
+}
+
+fn le16(data: &[u8], at: usize) -> Option<u16> {
+    let b = data.get(at..at.checked_add(2)?)?;
+    Some(u16::from_le_bytes([b[0], b[1]]))
+}
+
+/// Whether an EMF picture is a row of whole records that ends as it
+/// should. What the records draw is for Word to read.
+fn emf_sound(data: &[u8]) -> bool {
+    let Some(total) = le32(data, 48).filter(|t| *t <= data.len()) else {
+        return false;
+    };
+    let (mut at, mut last) = (0usize, 0usize);
+    while at < total {
+        let (Some(kind), Some(size)) = (le32(data, at), le32(data, at + 4)) else {
+            return false;
+        };
+        if size < 8 || size % 4 != 0 || size > total - at {
+            return false;
+        }
+        // The first record is the header, and only the first.
+        if (kind == 1) != (at == 0) {
+            return false;
+        }
+        last = kind;
+        at += size;
+    }
+    // The last record says that the picture ends.
+    last == 14
+}
+
+/// The same for a WMF picture with the header that gives its size.
+fn wmf_sound(data: &[u8]) -> bool {
+    let mut sum = 0u16;
+    for i in 0..10 {
+        let Some(word) = le16(data, i * 2) else {
+            return false;
+        };
+        sum ^= word;
+    }
+    if le16(data, 20) != Some(sum)
+        || !matches!(le16(data, 22), Some(1 | 2))
+        || le16(data, 24) != Some(9)
+    {
+        return false;
+    }
+    let mut at = 22 + 18;
+    loop {
+        let (Some(words), Some(function)) = (le32(data, at), le16(data, at + 4)) else {
+            return false;
+        };
+        let Some(size) = words.checked_mul(2).filter(|s| *s >= 6) else {
+            return false;
+        };
+        if size > data.len() - at {
+            return false;
+        }
+        if function == 0 {
+            return true;
+        }
+        at += size;
+    }
 }
 
 /// Whether a web address in a template may be carried over.
@@ -474,14 +877,36 @@ fn check_code(code: &str, what: &str) -> Result<(), String> {
         .take(40)
         .collect();
     // A formula starts with the sign itself.
-    if name.is_empty() || name.starts_with('=') {
+    if code.is_empty() || name.starts_with('=') {
         return Ok(());
+    }
+    if name.is_empty() {
+        return Err(format!(
+            "{what} of the template holds a field Hieratic cannot read; such templates are not taken"
+        ));
     }
     let upper = name.to_ascii_uppercase();
     if !FIELDS.contains(&upper.as_str()) {
         return Err(format!(
             "{what} of the template holds the field \"{name}\"; fields that load, run or ask something are not taken over"
         ));
+    }
+    if matches!(
+        upper.as_str(),
+        "AUTHOR" | "TITLE" | "SUBJECT" | "KEYWORDS" | "COMMENTS"
+    ) {
+        // With a text behind it such a field does not show what the file
+        // says about itself: it changes it.
+        let mut rest = &code[name.len()..];
+        while let Some((word, quoted)) = field_word(&mut rest) {
+            if !quoted && word.starts_with('\\') {
+                field_word(&mut rest);
+            } else {
+                return Err(format!(
+                    "{what} of the template holds the field \"{name}\" with a text of its own, which would change what the file says about itself; such templates are not taken"
+                ));
+            }
+        }
     }
     if upper == "HYPERLINK" {
         // A link goes to a place in the document or to a web address.
@@ -527,9 +952,8 @@ fn check_fields(root: &Element, what: &str) -> Result<(), String> {
             // Addresses belong in the relationships, where they are
             // checked. Old drawings can carry one of their own.
             let local = local(key);
-            if !key.starts_with("r:")
-                && !key.starts_with("xmlns")
-                && matches!(local, "href" | "src" | "althref" | "movie")
+            if !key.starts_with("xmlns")
+                && matches!(local, "href" | "src" | "althref" | "movie" | "embeddedHtml")
                 && !value.trim().is_empty()
             {
                 return Err(format!(
@@ -585,12 +1009,38 @@ fn check_fields(root: &Element, what: &str) -> Result<(), String> {
                     _ => {}
                 }
             }
-            "w:object" | "w:control" | "o:OLEObject" | "w:altChunk" | "w:subDoc" => {
-                return Err(format!(
-                    "{what} of the template holds an embedded object; such templates are not taken"
-                ));
-            }
             _ => {}
+        }
+        let name = local(&e.name);
+        if matches!(
+            name,
+            "object" | "control" | "OLEObject" | "altChunk" | "subDoc" | "webVideoPr"
+        ) {
+            return Err(format!(
+                "{what} of the template holds an embedded object; such templates are not taken"
+            ));
+        }
+        if e.name.starts_with("w:")
+            && (matches!(
+                name,
+                "ins" | "del" | "moveFrom" | "moveTo" | "cellIns" | "cellDel" | "cellMerge"
+            ) || name.ends_with("Change"))
+        {
+            return Err(format!(
+                "{what} of the template holds tracked changes; accept or reject them in Word and save the template again"
+            ));
+        }
+        if matches!(
+            e.name.as_str(),
+            "w:commentReference"
+                | "w:commentRangeStart"
+                | "w:commentRangeEnd"
+                | "w:footnoteReference"
+                | "w:endnoteReference"
+        ) {
+            return Err(format!(
+                "{what} of the template holds a comment or a note; remove it in Word and save the template again"
+            ));
         }
     }
     for (code, done) in open {
@@ -599,6 +1049,74 @@ fn check_fields(root: &Element, what: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Checks that every relationship a part uses is one that was taken
+/// over, and is used for what it is: a picture as a picture, a web address
+/// as a link to click on. A picture that is loaded from an address is
+/// refused, however the address is dressed.
+fn check_uses(root: &Element, links: &[Link], what: &str) -> Result<(), String> {
+    let is = |id: &str, media: bool| {
+        links
+            .iter()
+            .any(|l| l.id == id && matches!(l.target, Target::Media(_)) == media)
+    };
+    each(root, |e| {
+        for (key, value) in &e.attrs {
+            let fine = match key.as_str() {
+                "r:embed" | "r:pict" | "o:relid" => is(value, true),
+                "r:id" => match e.name.as_str() {
+                    "w:hyperlink" | "a:hlinkClick" | "a:hlinkHover" => is(value, false),
+                    "v:imagedata" | "v:fill" | "v:stroke" => is(value, true),
+                    _ => false,
+                },
+                "r:link" | "r:href" => {
+                    return Err(format!(
+                        "{what} of the template loads something from outside the file; such templates are not taken"
+                    ));
+                }
+                other => !other.starts_with("r:"),
+            };
+            if !fine {
+                return Err(format!(
+                    "{what} of the template points at something that is not a picture or a web address, or uses one as the other; such templates are not taken"
+                ));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Gives the bookmarks and drawings of a header or footer numbers that
+/// those of the document cannot have.
+fn renumber(root: &mut Element, next: &mut u32) {
+    let mut marks: BTreeMap<String, u32> = BTreeMap::new();
+    each_mut(root, &mut |e| {
+        let key = match e.name.as_str() {
+            "w:bookmarkStart" | "w:bookmarkEnd" => "w:id",
+            "wp:docPr" => "id",
+            _ => return,
+        };
+        let pairs = key == "w:id";
+        for (k, v) in &mut e.attrs {
+            if k != key {
+                continue;
+            }
+            let new = match marks.get(v.as_str()) {
+                // The end of a bookmark has the number of its start.
+                Some(found) if pairs => *found,
+                _ => {
+                    let new = *next;
+                    *next = next.saturating_add(1);
+                    if pairs {
+                        marks.insert(v.clone(), new);
+                    }
+                    new
+                }
+            };
+            *v = new.to_string();
+        }
+    });
 }
 
 fn twips(e: &Element, key: &str) -> Option<i32> {
@@ -685,6 +1203,13 @@ impl Template {
         let parse = |name: &str| -> Result<Option<Element>, String> {
             match files.get(name) {
                 None => Ok(None),
+                Some(data)
+                    if data.starts_with(&[0xFF, 0xFE]) || data.starts_with(&[0xFE, 0xFF]) =>
+                {
+                    Err(format!(
+                        "the template cannot be read: {name} is stored as UTF-16; open the template in Word and save it again"
+                    ))
+                }
                 Some(data) => xml::parse_bytes(data, limits())
                     .map(Some)
                     .map_err(|e| format!("the template cannot be read: {name}: {e}")),
@@ -709,6 +1234,8 @@ impl Template {
         };
 
         let mut out = Self::default();
+        // The pictures that were taken already, by the name of their part.
+        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
 
         // The styles: the built-in ones get the identifiers Hieratic
         // uses, whatever the language of the Word that wrote the file.
@@ -717,16 +1244,25 @@ impl Template {
             && let Some(mut styles) = parse(&name)?
         {
             expect_root(&styles, "w:styles", "the styles")?;
-            let found: Vec<(String, String)> = styles
+            keep_looks(&mut styles);
+            // A style can have several names; the first is the one Word
+            // goes by.
+            let first_name = |e: &Element| -> String {
+                e.child("w:name")
+                    .and_then(|n| n.attr("w:val"))
+                    .and_then(|n| n.split(',').next())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned()
+            };
+            let found: Vec<(String, String, String)> = styles
                 .elements()
                 .filter(|e| e.name == "w:style")
                 .map(|e| {
                     (
                         e.attr("w:styleId").unwrap_or_default().to_owned(),
-                        e.child("w:name")
-                            .and_then(|n| n.attr("w:val"))
-                            .unwrap_or_default()
-                            .to_owned(),
+                        first_name(e),
+                        e.attr("w:type").unwrap_or("paragraph").to_owned(),
                     )
                 })
                 .collect();
@@ -735,58 +1271,82 @@ impl Template {
                     "the template has more than {MAX_TEMPLATE_STYLES} styles"
                 ));
             }
-            let mut taken: BTreeSet<String> = found.iter().map(|(id, _)| id.clone()).collect();
-            let mut fresh = 0u32;
-            for (id, name) in &found {
-                let Some(wanted) = BUILTIN_STYLES
+            // The styles Hieratic writes under identifiers of its own:
+            // identifier, name and kind.
+            let mut own: Vec<(String, String, &str)> = BUILTIN_STYLES
+                .iter()
+                .map(|(_, id, name, kind)| {
+                    let kind = match kind {
+                        StyleKind::Paragraph => "paragraph",
+                        StyleKind::Character => "character",
+                        StyleKind::Table => "table",
+                    };
+                    ((*id).to_owned(), (*name).to_owned(), kind)
+                })
+                .collect();
+            for ((name, id), kind) in BASE_STYLES.iter().zip(["character", "table", "numbering"]) {
+                own.push(((*id).to_owned(), (*name).to_owned(), kind));
+            }
+            for level in 1..=9 {
+                own.push((
+                    format!("Heading{level}Unlisted"),
+                    format!("Heading {level} Unlisted"),
+                    "paragraph",
+                ));
+            }
+            // Which style of the template is which of those: the first
+            // with the name and the kind.
+            let mut claims: BTreeMap<&str, usize> = BTreeMap::new();
+            for (i, (_, name, kind)) in found.iter().enumerate() {
+                if let Some((id, ..)) = own
                     .iter()
-                    .find(|(_, _, n, _)| n.eq_ignore_ascii_case(name))
-                    .map(|(_, id, ..)| id)
-                    .or_else(|| {
-                        BASE_STYLES
-                            .iter()
-                            .find(|(n, _)| n.eq_ignore_ascii_case(name))
-                            .map(|(_, id)| id)
-                    })
-                else {
-                    continue;
-                };
-                // Two styles with the name of one built-in style: the
-                // first is the one.
-                if renames.values().any(|v| v == wanted)
-                    || found.iter().any(|(i, n)| {
-                        i == wanted && n.eq_ignore_ascii_case(name) && !std::ptr::eq(i, id)
-                    })
+                    .find(|(_, n, k)| n.eq_ignore_ascii_case(name) && k == kind)
                 {
+                    claims.entry(id.as_str()).or_insert(i);
+                }
+            }
+            let mut taken: BTreeSet<String> = found
+                .iter()
+                .map(|(id, ..)| id.clone())
+                .chain(own.iter().map(|(id, ..)| id.clone()))
+                .collect();
+            let mut fresh = 0u32;
+            let mut first_with: BTreeSet<&str> = BTreeSet::new();
+            for (i, (id, ..)) in found.iter().enumerate() {
+                // Of two styles with one identifier the first counts.
+                if !first_with.insert(id.as_str()) {
                     continue;
                 }
-                if id == wanted {
-                    continue;
-                }
-                // Another style sits on the identifier: it moves away.
-                if taken.contains(*wanted) {
-                    let other = loop {
+                let wanted = claims.iter().find(|(_, at)| **at == i).map(|(id, _)| *id);
+                let new = match wanted {
+                    Some(wanted) => wanted.to_owned(),
+                    // Another style sits on an identifier Hieratic
+                    // writes: it moves away.
+                    None if own.iter().any(|(o, ..)| o == id) => loop {
                         fresh += 1;
                         let candidate = format!("Template{fresh}");
-                        if !taken.contains(&candidate) {
+                        if taken.insert(candidate.clone()) {
                             break candidate;
                         }
-                    };
-                    taken.insert(other.clone());
-                    renames.insert((*wanted).to_owned(), other);
+                    },
+                    None => continue,
+                };
+                if new != *id {
+                    renames.insert(id.clone(), new);
                 }
-                taken.insert((*wanted).to_owned());
-                renames.insert(id.clone(), (*wanted).to_owned());
             }
             rename_styles(&mut styles, &renames);
             for e in styles.elements().filter(|e| e.name == "w:style") {
                 let id = e.attr("w:styleId").unwrap_or_default().to_owned();
-                let name = e
-                    .child("w:name")
-                    .and_then(|n| n.attr("w:val"))
-                    .unwrap_or_default();
+                let name = first_name(e);
                 if id.is_empty() || !out.style_ids.insert(id.clone()) {
                     continue;
+                }
+                if e.attr("w:default")
+                    .is_some_and(|v| !matches!(v, "0" | "false" | "off"))
+                {
+                    out.default_kinds
+                        .insert(e.attr("w:type").unwrap_or("paragraph").to_owned());
                 }
                 let kind = match e.attr("w:type") {
                     Some("character") => StyleKind::Character,
@@ -795,11 +1355,16 @@ impl Template {
                     Some("numbering") => continue,
                     _ => StyleKind::Paragraph,
                 };
+                // A name with signs that cannot be seen is not one to
+                // write in JSON, or to print.
                 if !name.is_empty()
                     && name.chars().count() <= 255
+                    && !name
+                        .chars()
+                        .any(|c| c.is_control() || crate::model::hidden_sign(c))
                     && out.lower_names.insert(name.to_lowercase())
                 {
-                    out.style_names.insert(name.to_owned(), (id, kind));
+                    out.style_names.insert(name, (id, kind));
                 }
             }
             out.styles = Some(styles);
@@ -811,13 +1376,7 @@ impl Template {
             expect_root(&numbering, "w:numbering", "the lists")?;
             // Bullets drawn from pictures need parts of their own; the
             // bullet falls back to its sign.
-            numbering
-                .children
-                .retain(|n| !matches!(n, Node::Element(e) if e.name == "w:numPicBullet"));
-            each_mut(&mut numbering, &mut |e| {
-                e.children
-                    .retain(|n| !matches!(n, Node::Element(c) if c.name == "w:lvlPicBulletId"));
-            });
+            keep_looks(&mut numbering);
             rename_styles(&mut numbering, &renames);
             let top = |element: &str, key: &str| {
                 numbering
@@ -856,9 +1415,6 @@ impl Template {
                 e.children
                     .retain(|n| !matches!(n, Node::Element(c) if c.name.starts_with("w:embed")));
             });
-            fonts.children.retain(|n| {
-                !matches!(n, Node::Element(e) if e.children.iter().any(|c| matches!(c, Node::Element(c) if c.name.starts_with("w:embed"))))
-            });
             if plain {
                 let mut text = String::from(xml::DECLARATION);
                 fonts.write(&mut text);
@@ -870,6 +1426,7 @@ impl Template {
             && let Some(mut settings) = parse(&name)?
             && settings.name == "w:settings"
             && settings.attr("xmlns:w") == Some(W)
+            && usual_prefixes(&settings)
         {
             rename_styles(&mut settings, &renames);
             out.even_pages = settings.child("w:evenAndOddHeaders").is_some_and(on);
@@ -881,32 +1438,31 @@ impl Template {
         {
             expect_root(&theme, "a:theme", "the colours and fonts")?;
             out.theme_model = theme_model(&theme);
-            let links = out.links(&files, &name, "the theme")?;
-            let known: BTreeSet<&str> = links.iter().map(|l| l.id.as_str()).collect();
-            each(&theme, |e| {
-                for (key, value) in &e.attrs {
-                    if key.starts_with("r:") && !known.contains(value.as_str()) {
-                        return Err(
-                            "the theme of the template points at something that is not a picture; such templates are not taken"
-                                .to_owned(),
-                        );
-                    }
-                }
-                Ok(())
-            })?;
+            let links = out.links(&files, &name, "the theme", false, &mut seen)?;
+            check_uses(&theme, &links, "the theme")?;
             let mut text = String::from(xml::DECLARATION);
             theme.write(&mut text);
             out.theme = Some((text, links));
         }
 
-        // The page and its headers and footers: those of the last section,
-        // which is the one new text in Word would be written in.
-        let sect = document
-            .child("w:body")
-            .and_then(|b| b.elements().filter(|e| e.name == "w:sectPr").last());
-        if let Some(sect) = sect {
-            out.page = page_setup(sect);
-            out.title_page = sect.child("w:titlePg").is_some_and(on);
+        // The page: that of the last section, which is the one new text
+        // in Word would be written in. Its headers and footers: a section
+        // that names none has those of the section before it.
+        let mut sections: Vec<&Element> = Vec::new();
+        if let Some(body) = document.child("w:body") {
+            let mut stack = vec![body];
+            while let Some(e) = stack.pop() {
+                if e.name == "w:sectPr" {
+                    sections.push(e);
+                    continue;
+                }
+                let kids: Vec<&Element> = e.elements().collect();
+                stack.extend(kids.into_iter().rev());
+            }
+        }
+        let mut slots: BTreeMap<(bool, Pages), &Element> = BTreeMap::new();
+        for sect in &sections {
+            let mut here: BTreeSet<(bool, Pages)> = BTreeSet::new();
             for reference in sect.elements() {
                 let header = match reference.name.as_str() {
                     "w:headerReference" => true,
@@ -918,12 +1474,19 @@ impl Template {
                     Some("even") => Pages::Even,
                     _ => Pages::Usual,
                 };
-                if out.margins.len() >= MAX_MARGIN_PARTS
-                    || out
-                        .margins
-                        .iter()
-                        .any(|m| m.header == header && m.pages == pages)
-                {
+                // Of two for the same pages in one section the first
+                // counts.
+                if here.insert((header, pages)) {
+                    slots.insert((header, pages), reference);
+                }
+            }
+        }
+        let mut next_id = FIRST_TEMPLATE_ID;
+        if let Some(sect) = sections.last() {
+            out.page = page_setup(sect);
+            out.title_page = sect.child("w:titlePg").is_some_and(on);
+            for ((header, pages), reference) in slots {
+                if out.margins.len() >= MAX_MARGIN_PARTS {
                     continue;
                 }
                 let id = reference.attr("r:id").unwrap_or_default();
@@ -949,20 +1512,9 @@ impl Template {
                 }
                 check_fields(&root, what)?;
                 rename_styles(&mut root, &renames);
-                let links = out.links(&files, &part, what)?;
-                // Every relationship the part uses must be one that was
-                // taken over.
-                let known: BTreeSet<&str> = links.iter().map(|l| l.id.as_str()).collect();
-                each(&root, |e| {
-                    for (key, value) in &e.attrs {
-                        if key.starts_with("r:") && !known.contains(value.as_str()) {
-                            return Err(format!(
-                                "{what} of the template points at something that is not a picture or a web address; such templates are not taken"
-                            ));
-                        }
-                    }
-                    Ok(())
-                })?;
+                renumber(&mut root, &mut next_id);
+                let links = out.links(&files, &part, what, true, &mut seen)?;
+                check_uses(&root, &links, what)?;
                 let mut text = String::from(xml::DECLARATION);
                 // Where the content starts: behind the first tag, which
                 // is the tag of the root written without its content.
@@ -1024,9 +1576,17 @@ impl Template {
         files: &BTreeMap<String, Vec<u8>>,
         part: &str,
         what: &str,
+        web: bool,
+        seen: &mut BTreeMap<String, usize>,
     ) -> Result<Vec<Link>, String> {
         let mut links = Vec::new();
-        for rel in rels_of(files, part)? {
+        let rels = rels_of(files, part)?;
+        if rels.len() > MAX_PART_LINKS {
+            return Err(format!(
+                "{what} of the template has more than {MAX_PART_LINKS} relationships"
+            ));
+        }
+        for rel in rels {
             let valid_id = !rel.id.is_empty()
                 && rel.id.len() <= 64
                 && rel
@@ -1038,7 +1598,7 @@ impl Template {
                     "{what} of the template has a relationship with an odd name"
                 ));
             }
-            let target = if rel.kind.ends_with(REL_HYPERLINK) && rel.external {
+            let target = if web && rel.kind.ends_with(REL_HYPERLINK) && rel.external {
                 if !safe_address(&rel.target) {
                     return Err(format!(
                         "{what} of the template links to an address that is not a web address, an e-mail address or a telephone number"
@@ -1046,14 +1606,15 @@ impl Template {
                 }
                 Target::Address(rel.target.trim().to_owned())
             } else if rel.kind.ends_with(REL_IMAGE) && !rel.external {
-                let data = resolve(part, &rel.target)
-                    .and_then(|name| files.get(&name))
+                let name = resolve(part, &rel.target)
+                    .filter(|name| files.contains_key(name))
                     .ok_or_else(|| format!("a picture of {what} of the template is missing"))?;
-                let (extension, content_type) = media_kind(data)
-                    .map_err(|e| format!("a picture of {what} of the template: {e}"))?;
-                let index = match self.media.iter().position(|m| *m.data == **data) {
-                    Some(index) => index,
+                let index = match seen.get(&name) {
+                    Some(index) => *index,
                     None => {
+                        let data = &files[&name];
+                        let (extension, content_type) = media_kind(data)
+                            .map_err(|e| format!("a picture of {what} of the template: {e}"))?;
                         if self.media.len() >= MAX_TEMPLATE_MEDIA {
                             return Err(format!(
                                 "the template has more than {MAX_TEMPLATE_MEDIA} pictures in its headers and footers"
@@ -1064,6 +1625,7 @@ impl Template {
                             content_type,
                             data: data.as_slice().into(),
                         });
+                        seen.insert(name, self.media.len() - 1);
                         self.media.len() - 1
                     }
                 };

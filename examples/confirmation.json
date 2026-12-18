@@ -1,0 +1,46 @@
+{
+  "hieratic": 1,
+  "fill": "confirmation-form.docx",
+  "data": {
+    "customer": {
+      "name": "Harbour Bakery Ltd",
+      "address": "3 Mill Lane\nLeith EH6 5AA",
+      "contact": "Ms Whitcombe"
+    },
+    "order": {
+      "number": "2027-0311",
+      "date": "11 March 2027",
+      "total": "£3,780.00"
+    },
+    "items": [
+      {
+        "name": "Till with card reader",
+        "note": "model T3",
+        "quantity": 3,
+        "price": "£2,400.00"
+      },
+      {
+        "name": "Set-up and training on site",
+        "note": "",
+        "quantity": 1,
+        "price": "£900.00"
+      },
+      {
+        "name": "Support for twelve months",
+        "note": null,
+        "quantity": 1,
+        "price": "£480.00"
+      }
+    ],
+    "delivery": {
+      "date": "2 April 2027",
+      "place": "3 Mill Lane, Leith",
+      "express": true
+    },
+    "remarks": [
+      "The old tills are taken back free of charge.",
+      "Training takes about two hours."
+    ],
+    "signed_by": "J. Aldous"
+  }
+}
