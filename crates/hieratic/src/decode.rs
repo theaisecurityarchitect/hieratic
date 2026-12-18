@@ -67,6 +67,11 @@ pub struct Cx {
     pub sections: usize,
     /// How many tables of contents were read.
     pub tocs: usize,
+    /// Whether a footnote or an endnote is being read.
+    pub in_note: bool,
+    /// Where each section stands in the content: its index, or `None` if
+    /// the content is the section itself.
+    pub section_places: Vec<Option<usize>>,
     /// The names of the styles the document defines, each with the word for
     /// its kind. Known before the content is read, so that a wrong name can
     /// be reported where it is used.
@@ -94,6 +99,8 @@ impl Cx {
             timed_out: false,
             sections: 0,
             tocs: 0,
+            in_note: false,
+            section_places: Vec::new(),
             style_names: BTreeMap::new(),
             labels: BTreeMap::new(),
             refs: Vec::new(),
@@ -124,10 +131,46 @@ impl Cx {
         out
     }
 
+    /// Whether the list of problems is full. Further problems are only
+    /// counted, so there is no point in working out hints for them.
+    pub fn full(&self) -> bool {
+        self.problems.len() >= MAX_PROBLEMS
+    }
+
+    /// A hint that names the closest of `options`, unless the list of
+    /// problems is full already.
+    pub fn suggest(&self, word: &str, options: &[&str]) -> Option<String> {
+        if self.full() {
+            None
+        } else {
+            suggest(word, options)
+        }
+    }
+
+    /// Notes a problem that is not shown, and looks at the clock now and
+    /// then: a flood of problems must not outlast the time limit.
+    fn drop_problem(&mut self) {
+        self.dropped += 1;
+        if self.dropped.is_multiple_of(256) {
+            self.check_time();
+        }
+    }
+
+    /// Whether the time is up. Remembered once it is.
+    pub fn check_time(&mut self) -> bool {
+        if !self.timed_out
+            && let Some(deadline) = self.deadline
+            && std::time::Instant::now() >= deadline
+        {
+            self.timed_out = true;
+        }
+        self.timed_out
+    }
+
     /// Records a problem at the current path.
     pub fn error(&mut self, message: impl Into<String>, hint: Option<String>) {
         if self.problems.len() >= MAX_PROBLEMS {
-            self.dropped += 1;
+            self.drop_problem();
             return;
         }
         self.problems.push(Problem {
@@ -230,7 +273,7 @@ impl Cx {
     /// Records a problem at another path than the current one.
     pub fn error_at(&mut self, path: String, message: impl Into<String>, hint: Option<String>) {
         if self.problems.len() >= MAX_PROBLEMS {
-            self.dropped += 1;
+            self.drop_problem();
             return;
         }
         self.problems.push(Problem {
@@ -263,28 +306,31 @@ impl Cx {
 
     /// Notes a reference to a label, to be checked at the end.
     pub fn refer(&mut self, label: &str) {
-        if self.refs.len() < 100_000 {
-            self.refs.push((self.pointer(), label.to_owned()));
-        }
+        // Every reference is an element, and those are limited.
+        self.refs.push((self.pointer(), label.to_owned()));
     }
 
     /// Reports every reference to a label that does not exist.
     pub fn check_refs(&mut self) {
         let refs = std::mem::take(&mut self.refs);
-        let names: Vec<&str> = self.labels.keys().map(String::as_str).collect();
-        let mut problems = Vec::new();
-        for (path, label) in &refs {
-            if !self.labels.contains_key(label) {
-                problems.push((
-                    path.clone(),
-                    format!("there is no element with the label \"{}\"", shorten(label)),
-                    suggest(label, &names),
-                ));
+        // Hints compare with a bounded number of labels, and only for
+        // problems that are shown: the work does not grow with the product
+        // of references and labels.
+        let labels = std::mem::take(&mut self.labels);
+        let names: Vec<&str> = labels.keys().take(2000).map(String::as_str).collect();
+        for (path, label) in refs {
+            if labels.contains_key(&label) {
+                continue;
             }
+            let hint = self.suggest(&label, &names);
+            self.error_at(
+                path,
+                format!("there is no element with the label \"{}\"", shorten(&label)),
+                hint,
+            );
         }
-        for (path, message, hint) in problems {
-            self.error_at(path, message, hint);
-        }
+        drop(names);
+        self.labels = labels;
     }
 
     /// Whether nothing went wrong so far.
@@ -472,11 +518,28 @@ pub fn decode_map<T: Object>(map: &Map<String, Value>, cx: &mut Cx, skip: &[&str
         } else {
             key
         };
+        if key.contains('-') && map.contains_key(k) {
+            cx.key(key, |cx| {
+                cx.error(
+                    format!(
+                        "\"{}\" is given twice, also as \"{}\"",
+                        shorten(key),
+                        shorten(k)
+                    ),
+                    Some("remove one of them".into()),
+                );
+            });
+            continue;
+        }
         let known = cx.key(key, |cx| out.set_field(k, fv, cx));
         if !known {
-            let mut names = Vec::new();
-            T::field_names(&mut names);
-            let hint = suggest(k, &names);
+            let hint = if cx.full() {
+                None
+            } else {
+                let mut names = Vec::new();
+                T::field_names(&mut names);
+                suggest(k, &names)
+            };
             cx.key(key, |cx| {
                 cx.error(
                     format!("unknown property \"{}\" in {}", shorten(key), T::NAME),

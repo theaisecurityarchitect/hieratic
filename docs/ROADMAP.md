@@ -13,10 +13,11 @@ exported to PDF by Word, and the pages looked at.
 - [ ] Limits for pictures (with pictures)
 - [ ] Coverage-guided fuzzing
 - [x] The same input gives the same bytes
-- [x] Files open without a repair message in Word (checked with the four examples)
+- [x] Files open without a repair message in Word (checked with the five examples)
+- [x] An independent critical review of the stage, every finding fixed and kept as a test (done for the foundation; due again for each later stage)
 - [ ] The same check in LibreOffice and Pages
 - [ ] Validated against the published schemas (today: an own structural check of parts, references and element order in the tests)
-- [ ] The common words for content (heading, paragraph, list, table, picture, footnote) are the same as in Medu where the meaning is the same (followed while writing; a full comparison is still to do)
+- [x] The common words for content are the same as in Medu where the meaning is the same; the differences are listed in the format reference (compared for everything built so far; to be repeated with pictures and drawing)
 - [ ] The package layer shared with Kheru (`kheru-ooxml`) in place of the own small one
 
 ## 2. Text and styles
@@ -33,7 +34,7 @@ exported to PDF by Word, and the pages looked at.
 ## 3. Page
 - [x] Sections with paper size, orientation, margins, columns
 - [x] Headers and footers: first page, odd and even, page numbers
-- [ ] More fields: date, file name, author, title, section pages, the heading of the page
+- [x] More fields: date and time with a format, file name, author, title and the other properties, section and its pages, the heading of the page
 - [x] Page and column breaks, line numbers, page borders, vertical alignment
 - [ ] Watermarks, page backgrounds, cover pages
 
@@ -42,9 +43,11 @@ exported to PDF by Word, and the pages looked at.
 - [ ] Pictures: inline and floating, wrapping, cropping, alternative text; SVG with a fallback
 - [ ] Shapes, groups, charts that can be edited, with their data embedded
 - [x] Bookmarks and links, inside the document and to the web
-- [ ] Footnotes, endnotes, captions, cross-references
+- [x] Footnotes and endnotes with their numbering, restart and place; notes of several blocks
+- [x] Figures with captions that Word numbers; cross-references to headings, figures and any labelled element, by number, text or page
 - [x] Table of contents: filled in when written, and updated by Word
-- [ ] Lists of figures and tables, index
+- [x] Lists of figures and tables
+- [ ] Index
 - [ ] Formulas as editable Office math
 - [ ] Citations and bibliography
 

@@ -57,6 +57,12 @@ pub mod rel {
     /// A footer.
     pub const FOOTER: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer";
+    /// The footnotes.
+    pub const FOOTNOTES: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes";
+    /// The endnotes.
+    pub const ENDNOTES: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes";
     /// A link to an address outside the document.
     pub const HYPERLINK: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
@@ -66,21 +72,21 @@ pub mod rel {
 #[derive(Debug, Default, Clone)]
 pub struct Rels {
     items: Vec<(String, String, bool)>,
+    /// Where each relationship is, so that looking one up does not take
+    /// longer the more there are.
+    index: std::collections::BTreeMap<(String, String, bool), usize>,
 }
 
 impl Rels {
     /// Adds a relationship and gives its identifier. The same target of
     /// the same type is stored once.
     pub fn add(&mut self, kind: &str, target: &str, external: bool) -> String {
-        if let Some(i) = self
-            .items
-            .iter()
-            .position(|(k, t, e)| k == kind && t == target && *e == external)
-        {
+        let key = (kind.to_owned(), target.to_owned(), external);
+        if let Some(i) = self.index.get(&key) {
             return format!("rId{}", i + 1);
         }
-        self.items
-            .push((kind.to_owned(), target.to_owned(), external));
+        self.items.push(key.clone());
+        self.index.insert(key, self.items.len() - 1);
         format!("rId{}", self.items.len())
     }
 
@@ -119,9 +125,16 @@ impl Rels {
 const CT_MAIN: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
 
 /// Writes `doc` as the bytes of a DOCX file.
-pub fn write(doc: &Document, deadline: Option<std::time::Instant>) -> Result<Vec<u8>, String> {
-    let mut body = body::Body::new(doc);
-    body.deadline = deadline;
+///
+/// `max_bytes` bounds the parts together before compression, and the file.
+pub fn write(
+    doc: &Document,
+    deadline: Option<std::time::Instant>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let too_large = || format!("the file would be larger than {max_bytes} bytes");
+    let mut body = body::Body::new(doc, deadline);
+    body.max_bytes = max_bytes;
     let mut doc_rels = Rels::default();
     doc_rels.add(rel::STYLES, "styles.xml", false);
     doc_rels.add(rel::SETTINGS, "settings.xml", false);
@@ -137,6 +150,27 @@ pub fn write(doc: &Document, deadline: Option<std::time::Instant>) -> Result<Vec
     let document = x.finish();
     if body.timed_out {
         return Err("writing the document takes too long".into());
+    }
+    if body.too_large {
+        return Err(too_large());
+    }
+
+    // Footnotes and endnotes live in parts of their own.
+    let note_parts: Vec<(&str, &body::Notes)> =
+        [("footnote", &body.footnotes), ("endnote", &body.endnotes)]
+            .into_iter()
+            .filter(|(_, n)| !n.items.is_empty())
+            .collect();
+    for (kind, _) in &note_parts {
+        doc_rels.add(
+            if *kind == "footnote" {
+                rel::FOOTNOTES
+            } else {
+                rel::ENDNOTES
+            },
+            &format!("{kind}s.xml"),
+            false,
+        );
     }
 
     let has_numbering = !body.numbering.is_empty();
@@ -204,6 +238,12 @@ pub fn write(doc: &Document, deadline: Option<std::time::Instant>) -> Result<Vec
         let kind = if extra.header { "header" } else { "footer" };
         overrides.push((format!("/{}", extra.name), format!("{CT_MAIN}.{kind}+xml")));
     }
+    for (kind, _) in &note_parts {
+        overrides.push((
+            format!("/word/{kind}s.xml"),
+            format!("{CT_MAIN}.{kind}s+xml"),
+        ));
+    }
     for (name, kind) in &overrides {
         ct.empty("Override", &[("PartName", name), ("ContentType", kind)]);
     }
@@ -215,6 +255,7 @@ pub fn write(doc: &Document, deadline: Option<std::time::Instant>) -> Result<Vec
     root_rels.add(rel::APP, "docProps/app.xml", false);
 
     let mut zip = ZipWriter::new();
+    zip.max_bytes = max_bytes;
     zip.add("[Content_Types].xml", ct.finish().as_bytes())?;
     zip.add("_rels/.rels", root_rels.write().as_bytes())?;
     zip.add("word/document.xml", document.as_bytes())?;
@@ -222,7 +263,13 @@ pub fn write(doc: &Document, deadline: Option<std::time::Instant>) -> Result<Vec
     zip.add("word/styles.xml", body.styles.write(doc).as_bytes())?;
     zip.add(
         "word/settings.xml",
-        settings(doc, body.even_headers).as_bytes(),
+        settings(
+            doc,
+            body.even_headers,
+            !body.footnotes.items.is_empty(),
+            !body.endnotes.items.is_empty(),
+        )
+        .as_bytes(),
     )?;
     zip.add("word/fontTable.xml", font_table(doc).as_bytes())?;
     zip.add("word/theme/theme1.xml", theme(doc).as_bytes())?;
@@ -239,12 +286,98 @@ pub fn write(doc: &Document, deadline: Option<std::time::Instant>) -> Result<Vec
             )?;
         }
     }
+    for (kind, notes) in &note_parts {
+        zip.add(
+            &format!("word/{kind}s.xml"),
+            notes_part(kind, notes).as_bytes(),
+        )?;
+        if !notes.rels.is_empty() {
+            zip.add(
+                &format!("word/_rels/{kind}s.xml.rels"),
+                notes.rels.write().as_bytes(),
+            )?;
+        }
+    }
     zip.add("docProps/core.xml", core_props(doc).as_bytes())?;
     zip.add("docProps/app.xml", app_props(doc).as_bytes())?;
     zip.finish()
 }
 
-fn settings(doc: &Document, even_headers: bool) -> String {
+/// The part that holds the footnotes or the endnotes. The first two
+/// entries are the lines Word draws above the notes.
+fn notes_part(kind: &str, notes: &body::Notes) -> String {
+    let root = format!("w:{kind}s");
+    let note = format!("w:{kind}");
+    let mut x = Xml::new();
+    x.open(&root, NAMESPACES);
+    for (id, what, mark) in [
+        ("-1", "separator", "w:separator"),
+        ("0", "continuationSeparator", "w:continuationSeparator"),
+    ] {
+        x.open(&note, &[("w:type", what), ("w:id", id)]);
+        x.open("w:p", &[]).open("w:pPr", &[]);
+        x.empty(
+            "w:spacing",
+            &[("w:after", "0"), ("w:line", "240"), ("w:lineRule", "auto")],
+        );
+        x.close("w:pPr").open("w:r", &[]).empty(mark, &[]);
+        x.close("w:r").close("w:p").close(&note);
+    }
+    for (i, item) in notes.items.iter().enumerate() {
+        x.open(&note, &[("w:id", &(i + 1).to_string())]);
+        x.raw(item);
+        x.close(&note);
+    }
+    x.close(&root);
+    x.finish()
+}
+
+/// The settings of the footnotes or the endnotes of the document.
+fn note_settings(x: &mut Xml, kind: &str, setup: &crate::model::NoteSetup) {
+    let name = format!("w:{kind}Pr");
+    x.open(&name, &[]);
+    note_props(x, setup);
+    let note = format!("w:{kind}");
+    x.empty(&note, &[("w:id", "-1")]);
+    x.empty(&note, &[("w:id", "0")]);
+    x.close(&name);
+}
+
+/// Position, format, start and restart of notes, in the order of the
+/// schema. Word reads them from the section; the settings alone are not
+/// enough.
+pub fn note_props(x: &mut Xml, setup: &crate::model::NoteSetup) {
+    use crate::model::{NotePosition, NoteRestart};
+    if let Some(p) = setup.position {
+        x.val(
+            "w:pos",
+            match p {
+                NotePosition::PageBottom => "pageBottom",
+                NotePosition::BeneathText => "beneathText",
+                NotePosition::DocumentEnd => "docEnd",
+                NotePosition::SectionEnd => "sectEnd",
+            },
+        );
+    }
+    if let Some(n) = setup.numbering {
+        x.val("w:numFmt", n.0);
+    }
+    if let Some(n) = setup.start {
+        x.val("w:numStart", n);
+    }
+    if let Some(r) = setup.restart {
+        x.val(
+            "w:numRestart",
+            match r {
+                NoteRestart::Never => "continuous",
+                NoteRestart::Section => "eachSect",
+                NoteRestart::Page => "eachPage",
+            },
+        );
+    }
+}
+
+fn settings(doc: &Document, even_headers: bool, footnotes: bool, endnotes: bool) -> String {
     let mut x = Xml::new();
     x.open(
         "w:settings",
@@ -264,6 +397,12 @@ fn settings(doc: &Document, even_headers: bool) -> String {
         x.empty("w:evenAndOddHeaders", &[]);
     }
     x.val("w:characterSpacingControl", "doNotCompress");
+    if footnotes {
+        note_settings(&mut x, "footnote", &doc.footnotes);
+    }
+    if endnotes {
+        note_settings(&mut x, "endnote", &doc.endnotes);
+    }
     x.open("w:compat", &[]);
     // Without this Word opens the file in the mode of an older version.
     x.empty(

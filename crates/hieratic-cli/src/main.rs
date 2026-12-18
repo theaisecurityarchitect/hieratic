@@ -14,11 +14,13 @@ Usage:
   hieratic schema                                 print the JSON Schema of the format
 
 Use \"-\" as the input to read from standard input, and as the output to
-write to standard output.
+write to standard output. After \"--\" every argument is a file name, also
+one that starts with \"-\".
 
 Options:
   -o, --output <file>   where the document is written
-  --json                report problems as JSON, for programs
+  --json                report problems as JSON, for programs; on standard
+                        error if the document itself goes to standard output
   -h, --help            show this text
   -V, --version         show the version
 
@@ -41,8 +43,14 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         json: false,
     };
     let mut it = args.iter();
+    let mut only_names = false;
     while let Some(arg) = it.next() {
+        if only_names {
+            set_positional(&mut out, arg)?;
+            continue;
+        }
         match arg.as_str() {
+            "--" => only_names = true,
             "-o" | "--output" => {
                 out.output = Some(
                     it.next()
@@ -89,7 +97,26 @@ fn read_input(path: &str, limit: usize) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
-fn report(problems: &[Problem], json: bool) {
+/// Writes to standard output. A reader that has gone away is no error:
+/// `hieratic schema | head` ends quietly.
+fn print(text: &str) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(format!("cannot write standard output: {e}")),
+    }
+}
+
+/// Writes a line to standard error. Nothing can be done if that fails.
+fn complain(text: &str) {
+    let _ = writeln!(std::io::stderr().lock(), "{text}");
+}
+
+/// Reports the problems: as JSON on standard output, or on standard error
+/// if `to_stderr` says that standard output carries the document; as plain
+/// lines on standard error otherwise.
+fn report(problems: &[Problem], json: bool, to_stderr: bool) -> Result<(), String> {
     if json {
         let list: Vec<serde_json::Value> = problems
             .iter()
@@ -102,21 +129,55 @@ fn report(problems: &[Problem], json: bool) {
             })
             .collect();
         let out = serde_json::json!({ "ok": problems.is_empty(), "problems": list });
-        println!("{out:#}");
+        if to_stderr {
+            complain(&format!("{out:#}"));
+        } else {
+            print(&format!("{out:#}\n"))?;
+        }
     } else {
         for p in problems {
-            eprintln!("{p}");
+            complain(&p.to_string());
         }
     }
+    Ok(())
+}
+
+/// Whether two paths name the same existing file.
+fn same_file(a: &str, b: &str) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Writes a file so that it is there in full or not at all: first under
+/// another name beside it, then moved into place.
+fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
+    let target = std::path::Path::new(path);
+    let name = target
+        .file_name()
+        .ok_or_else(|| format!("cannot write {path}: it is not a file name"))?;
+    let mut temp_name = std::ffi::OsString::from(".");
+    temp_name.push(name);
+    temp_name.push(format!(".{}.part", std::process::id()));
+    let temp = target.with_file_name(temp_name);
+    let result = std::fs::File::create(&temp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&temp, target));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("cannot write {path}: {e}"));
+    }
+    Ok(())
 }
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
-        print!("{USAGE}");
+        print(USAGE)?;
         return Ok(ExitCode::SUCCESS);
     }
     if args.iter().any(|a| a == "-V" || a == "--version") {
-        println!("hieratic {}", env!("CARGO_PKG_VERSION"));
+        print(&format!("hieratic {}\n", env!("CARGO_PKG_VERSION")))?;
         return Ok(ExitCode::SUCCESS);
     }
     let args = parse_args(args)?;
@@ -127,17 +188,17 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             if args.input.is_some() {
                 return Err("schema takes no input".into());
             }
-            println!("{:#}", hieratic::schema());
+            print(&format!("{:#}\n", hieratic::schema()))?;
             Ok(ExitCode::SUCCESS)
         }
         "check" => {
             let input = args.input.ok_or("check needs an input file")?;
             let data = read_input(&input, limits.max_input_bytes)?;
             let problems = hieratic::check(&data, limits);
-            report(&problems, args.json);
+            report(&problems, args.json, false)?;
             if problems.is_empty() {
                 if !args.json {
-                    eprintln!("ok");
+                    complain("ok");
                 }
                 Ok(ExitCode::SUCCESS)
             } else {
@@ -147,25 +208,30 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         "render" => {
             let input = args.input.ok_or("render needs an input file")?;
             let output = args.output.ok_or("render needs -o <output.docx>")?;
+            let to_stdout = output == "-";
+            if !to_stdout && input != "-" && same_file(&input, &output) {
+                return Err(format!(
+                    "{output} is the input; the document would overwrite it"
+                ));
+            }
             let data = read_input(&input, limits.max_input_bytes)?;
             match hieratic::render(&data, &options) {
                 Ok(bytes) => {
-                    if output == "-" {
-                        std::io::stdout()
-                            .lock()
-                            .write_all(&bytes)
+                    if to_stdout {
+                        let mut out = std::io::stdout().lock();
+                        out.write_all(&bytes)
+                            .and_then(|()| out.flush())
                             .map_err(|e| format!("cannot write standard output: {e}"))?;
                     } else {
-                        std::fs::write(&output, &bytes)
-                            .map_err(|e| format!("cannot write {output}: {e}"))?;
+                        write_file(&output, &bytes)?;
                     }
                     if args.json {
-                        report(&[], true);
+                        report(&[], true, to_stdout)?;
                     }
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(e) => {
-                    report(&e.problems(), args.json);
+                    report(&e.problems(), args.json, to_stdout)?;
                     Ok(ExitCode::from(1))
                 }
             }
@@ -182,8 +248,8 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(code) => code,
         Err(message) => {
-            eprintln!("hieratic: {message}");
-            eprintln!("try: hieratic --help");
+            complain(&format!("hieratic: {message}"));
+            complain("try: hieratic --help");
             ExitCode::from(2)
         }
     }

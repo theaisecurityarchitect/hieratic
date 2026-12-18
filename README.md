@@ -44,13 +44,16 @@ let docx: Vec<u8> = hieratic::render(json, &hieratic::Options::default())?;
 ```
 
 - [The format](docs/FORMAT.md): every element and property.
-- [Examples](examples): a business letter, a contract, a report and a page
-  that shows the text and page features.
+- [Examples](examples): a business letter, a contract, a report, a study
+  with footnotes, figures and cross-references, and a page that shows the
+  text and page features.
 - [Design](docs/DESIGN.md) and [roadmap](docs/ROADMAP.md).
 
 ## State
 
-Text, styles, lists, tables, sections, headers and footers, links and tables
-of contents work and are checked in Word. Pictures, footnotes, charts,
-comments, templates from existing files and the rest are still to come. What
+Text, styles, lists, tables, sections, headers and footers, links, tables of
+contents, footnotes and endnotes, fields, figures with captions,
+cross-references and lists of figures work and are checked in Word. Pictures,
+charts, comments, templates from existing files and the rest are still to
+come. What
 works is ticked in the [roadmap](docs/ROADMAP.md).

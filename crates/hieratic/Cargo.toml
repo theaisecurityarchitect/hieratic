@@ -12,6 +12,9 @@ publish.workspace = true
 # Reading JSON. The model is decoded by hand so that every error can carry a
 # path and a suggestion.
 serde_json = { version = "1", default-features = false, features = ["std"] }
+# The traits serde_json reads through; already part of serde_json. Used to
+# refuse objects that have the same key twice.
+serde = { version = "1", default-features = false, features = ["std"] }
 # DEFLATE for the ZIP container, in pure Rust.
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 

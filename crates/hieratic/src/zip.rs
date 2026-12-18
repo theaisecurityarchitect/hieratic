@@ -56,6 +56,11 @@ struct Written {
 pub struct ZipWriter {
     out: Vec<u8>,
     entries: Vec<Written>,
+    names: std::collections::BTreeSet<String>,
+    /// The most bytes the files may have together before compression.
+    /// Zero stands for no limit of its own.
+    pub max_bytes: usize,
+    total: usize,
 }
 
 fn u16le(out: &mut Vec<u8>, v: u16) {
@@ -75,8 +80,15 @@ impl ZipWriter {
     /// Adds a file. Fails if the archive would outgrow what ZIP without
     /// ZIP64 can hold, or if the name is taken.
     pub fn add(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
-        if self.entries.iter().any(|e| e.name == name) {
+        if !self.names.insert(name.to_owned()) {
             return Err(format!("the archive already has a file named {name}"));
+        }
+        self.total = self.total.saturating_add(data.len());
+        if self.max_bytes != 0 && self.total > self.max_bytes {
+            return Err(format!(
+                "the file would be larger than {} bytes",
+                self.max_bytes
+            ));
         }
         if self.entries.len() >= 65_000 {
             return Err("the archive has too many files".into());
@@ -146,6 +158,11 @@ impl ZipWriter {
         }
         let size = u32::try_from(out.len() - start as usize)
             .map_err(|_| "the archive is too large".to_owned())?;
+        // Without ZIP64 the whole archive stays under 4 GiB, its list of
+        // files and the end record included.
+        if out.len() as u64 + 22 > u64::from(u32::MAX) {
+            return Err("the archive is too large".into());
+        }
         u32le(out, END);
         u16le(out, 0);
         u16le(out, 0);
@@ -273,9 +290,13 @@ pub fn read(data: &[u8], limits: ZipLimits) -> Result<Vec<Entry>, String> {
             limits.max_entries
         ));
     }
-    if cd_start as usize + cd_size as usize > at {
+    // Counted in 64 bits, so that the sum cannot wrap where `usize` is
+    // 32 bits wide.
+    let cd_end = u64::from(cd_start) + u64::from(cd_size);
+    if cd_end > at as u64 {
         return Err("the archive is damaged".into());
     }
+    let cd_end = cd_end as usize;
     let mut c = Cursor {
         data,
         pos: cd_start as usize,
@@ -305,6 +326,10 @@ pub fn read(data: &[u8], limits: ZipLimits) -> Result<Vec<Entry>, String> {
             .map_err(|_| "a file name is not UTF-8".to_owned())?
             .to_owned();
         c.bytes(extra_len + comment_len)?;
+        // The list of files ends where the archive says it does.
+        if c.pos > cd_end {
+            return Err("the archive is damaged".into());
+        }
         if flags & 0x0001 != 0 {
             return Err("encrypted archives are not accepted".into());
         }

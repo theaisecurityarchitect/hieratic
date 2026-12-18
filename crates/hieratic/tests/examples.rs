@@ -105,14 +105,14 @@ fn report() {
 
 #[test]
 fn the_same_input_gives_the_same_bytes() {
-    for name in ["letter", "contract", "report", "features"] {
+    for name in ["letter", "contract", "report", "features", "references"] {
         assert_eq!(example(name), example(name), "{name}");
     }
 }
 
 #[test]
 fn examples_pass_the_check() {
-    for name in ["letter", "contract", "report", "features"] {
+    for name in ["letter", "contract", "report", "features", "references"] {
         let path = format!("{}/../../examples/{name}.json", env!("CARGO_MANIFEST_DIR"));
         let json = std::fs::read(path).unwrap();
         assert_eq!(
@@ -142,6 +142,34 @@ fn features() {
             .count();
         assert_eq!(even, 2);
     }
+}
+
+#[test]
+fn references() {
+    let p = Package::open(&example("references"));
+    // Sound means, among other things: every reference, link and entry of
+    // a list points at a bookmark that is there.
+    p.assert_sound();
+    assert_eq!(
+        p.xml("word/footnotes.xml").descendants("w:footnote").len(),
+        4
+    );
+    assert_eq!(p.xml("word/endnotes.xml").descendants("w:endnote").len(), 4);
+    let text = p.text();
+    for piece in ["Figure 1", "Table 1", "Listing 1"] {
+        assert!(text.contains(piece), "{piece}");
+    }
+    let paragraphs = p.paragraphs();
+    assert!(
+        paragraphs
+            .iter()
+            .any(|t| t == "Table 1: Cost and effect of the options over ten years")
+    );
+    // The running head starts with the first heading.
+    assert_eq!(
+        common::text_of(&p.xml("word/header1.xml")),
+        "1 SummaryCooling the server room"
+    );
 }
 
 #[test]

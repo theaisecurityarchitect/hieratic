@@ -578,12 +578,14 @@ impl Package {
             }
         }
         let mut bookmark_ids = BTreeSet::new();
+        // Bookmarks are known across the parts: a link in the text may
+        // lead into a footnote.
+        let mut bookmarks = BTreeSet::new();
+        let mut anchors = Vec::new();
         for (name, root) in &roots {
             if !name.starts_with("word/") || name.ends_with(".rels") {
                 continue;
             }
-            let mut bookmarks = BTreeSet::new();
-            let mut anchors = Vec::new();
             let mut starts = Vec::new();
             let mut ends = Vec::new();
             walk(root, &mut |e| {
@@ -634,7 +636,17 @@ impl Package {
                     "w:bookmarkEnd" => ends.push(e.attr("w:id").unwrap_or("").to_owned()),
                     "w:hyperlink" => {
                         if let Some(a) = e.attr("w:anchor") {
-                            anchors.push(a.to_lowercase());
+                            anchors.push((*name, a.to_lowercase()));
+                        }
+                    }
+                    // Fields that point at a bookmark.
+                    "w:instrText" => {
+                        let code = e.text();
+                        let mut words = code.split_whitespace();
+                        if matches!(words.next(), Some("REF" | "PAGEREF"))
+                            && let Some(target) = words.next()
+                        {
+                            anchors.push((*name, target.to_lowercase()));
                         }
                     }
                     "w:tc" => {
@@ -681,11 +693,6 @@ impl Package {
                     }
                 }
             });
-            for a in anchors {
-                if !bookmarks.contains(&a) {
-                    out.push(format!("{name}: a link to the missing bookmark {a}"));
-                }
-            }
             let mut s = starts.clone();
             s.sort();
             let mut e = ends.clone();
@@ -697,6 +704,11 @@ impl Package {
                 if !bookmark_ids.insert(id.clone()) {
                     out.push(format!("{name}: the bookmark id {id} is there twice"));
                 }
+            }
+        }
+        for (name, a) in anchors {
+            if !bookmarks.contains(&a) {
+                out.push(format!("{name}: a link to the missing bookmark {a}"));
             }
         }
         // The body ends with the section properties.
@@ -745,4 +757,10 @@ pub fn problems(json: &str) -> Vec<String> {
         .iter()
         .map(ToString::to_string)
         .collect()
+}
+
+/// The text of an element: all its `w:t` joined.
+#[allow(dead_code)]
+pub fn text_of(e: &Element) -> String {
+    e.descendants("w:t").iter().map(|t| t.text()).collect()
 }

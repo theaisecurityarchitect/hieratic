@@ -50,9 +50,12 @@ fn the_document_itself() {
 
 #[test]
 fn unknown_words_come_with_a_suggestion() {
-    assert_eq!(
-        one(&doc(r#"[{"type": "paragraf", "text": "x"}]"#)),
-        "/content/0/type: there is no element \"paragraf\" (did you mean \"paragraph\"? allowed: paragraph, heading, list, enum, table, pagebreak, colbreak, section, toc, quote, code, divider, space, span, strong, emph, underline, strike, highlight, sub, super, smallcaps, upper, link, linebreak, tab, page_number, page_count)"
+    let p = one(&doc(r#"[{"type": "paragraf", "text": "x"}]"#));
+    assert!(
+        p.starts_with(
+            "/content/0/type: there is no element \"paragraf\" (did you mean \"paragraph\"? allowed: paragraph, heading, list, enum, table,"
+        ),
+        "{p}"
     );
     let p = one(&doc(r#"[{"type": "paragraph", "txt": "x"}]"#));
     assert!(
@@ -533,4 +536,27 @@ fn many_small_lists_stay_small() {
             .count(),
         1
     );
+}
+
+#[test]
+fn notes_have_their_place() {
+    let nested = problems(
+        r#"{"hieratic": 1, "content": [["a", {"type": "footnote", "text": ["x", {"type": "endnote", "text": "y"}]}]]}"#,
+    );
+    assert_eq!(nested.len(), 1, "{nested:?}");
+    assert!(nested[0].contains("/content/0/1/text/1") && nested[0].contains("inside another note"));
+
+    let margin = problems(
+        r#"{"hieratic": 1, "page": {"first-footer": [["a", {"type": "footnote", "text": "x"}]]}, "content": []}"#,
+    );
+    assert_eq!(margin.len(), 1, "{margin:?}");
+    assert!(margin[0].contains("header or a footer"));
+
+    let empty = problems(r#"{"hieratic": 1, "content": [["a", {"type": "footnote"}]]}"#);
+    assert!(empty[0].contains("needs text"), "{empty:?}");
+
+    let setup = problems(
+        r#"{"hieratic": 1, "footnotes": {"position": "document_end", "start": 0}, "endnotes": {"restart": "page", "numbering": "x"}, "content": []}"#,
+    );
+    assert_eq!(setup.len(), 4, "{setup:?}");
 }

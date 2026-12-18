@@ -575,6 +575,9 @@ fn builtin(key: &str, id: &str, name: &str, kind: StyleKind, text_width: i32) ->
             d.quick = true;
             d.text.italic = Some(true);
         }
+        "footnote_ref" | "endnote_ref" => {
+            d.text.script = Some(crate::model::Script::Super);
+        }
         "link" => {
             d.text.color = Some(Color::Theme(10));
             d.text.underline = Some(crate::values::Underline(Some("single")));

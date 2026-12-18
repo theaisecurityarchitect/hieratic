@@ -422,3 +422,268 @@ fn a_hanging_indent_moves_the_other_lines() {
         (Some("1134"), Some("567"))
     );
 }
+
+#[test]
+fn footnotes_and_endnotes_are_parts_of_their_own() {
+    let p = render(
+        r##"{"hieratic": 1,
+        "footnotes": {"numbering": "*", "restart": "page", "position": "beneath_text"},
+        "endnotes": {"numbering": "I", "start": 3, "position": "section_end"},
+        "content": [
+            ["a", {"type": "footnote", "text": ["see ", {"type": "link", "to": "https://example.org/", "text": "there"}]},
+             "b", {"type": "endnote", "content": [{"type": "table", "rows": [["t"]]}]},
+             "c", {"type": "footnote", "content": ["one", "two"]}]
+        ]}"##,
+    );
+    p.assert_sound();
+    let doc = p.document();
+    let refs = doc.descendants("w:footnoteReference");
+    assert_eq!(
+        refs.iter().map(|r| r.attr("w:id")).collect::<Vec<_>>(),
+        [Some("1"), Some("2")]
+    );
+    assert_eq!(doc.descendants("w:endnoteReference").len(), 1);
+
+    let notes = p.xml("word/footnotes.xml");
+    let items: Vec<_> = notes
+        .elements()
+        .filter(|e| e.name == "w:footnote")
+        .collect();
+    // Two separators, then the notes.
+    assert_eq!(
+        items.iter().map(|n| n.attr("w:id")).collect::<Vec<_>>(),
+        [Some("-1"), Some("0"), Some("1"), Some("2")]
+    );
+    // Each note starts with its number, once.
+    assert_eq!(items[2].descendants("w:footnoteRef").len(), 1);
+    assert_eq!(items[3].descendants("w:footnoteRef").len(), 1);
+    let pars: Vec<_> = items[3].elements().filter(|e| e.name == "w:p").collect();
+    assert_eq!(pars.len(), 2);
+    assert_eq!(
+        val(pars[1].child("w:pPr").unwrap(), "w:pStyle"),
+        Some("FootnoteText")
+    );
+    // The link of the note belongs to the part of the notes.
+    let rels = String::from_utf8(p.parts["word/_rels/footnotes.xml.rels"].clone()).unwrap();
+    assert!(rels.contains("https://example.org/"));
+
+    // An endnote that starts with a table gets a paragraph for its number,
+    // and ends with a paragraph as Word demands.
+    let endnotes = p.xml("word/endnotes.xml");
+    let note = endnotes
+        .elements()
+        .filter(|e| e.name == "w:endnote")
+        .nth(2)
+        .unwrap();
+    let kinds: Vec<&str> = note.elements().map(|e| e.name.as_str()).collect();
+    assert_eq!(kinds, ["w:p", "w:tbl", "w:p"]);
+
+    // Word reads the numbering from the section.
+    let sect = doc.descendants("w:sectPr")[0];
+    let f = sect.child("w:footnotePr").unwrap();
+    assert_eq!(val(f, "w:pos"), Some("beneathText"));
+    assert_eq!(val(f, "w:numFmt"), Some("chicago"));
+    assert_eq!(val(f, "w:numRestart"), Some("eachPage"));
+    let e = sect.child("w:endnotePr").unwrap();
+    assert_eq!(val(e, "w:pos"), Some("sectEnd"));
+    assert_eq!(val(e, "w:numFmt"), Some("upperRoman"));
+    assert_eq!(val(e, "w:numStart"), Some("3"));
+    let settings = p.xml("word/settings.xml");
+    assert_eq!(
+        settings
+            .child("w:footnotePr")
+            .unwrap()
+            .elements()
+            .filter(|e| e.name == "w:footnote")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn a_document_without_notes_has_no_note_parts() {
+    let p = render_content(r#"["a"]"#);
+    assert!(!p.parts.contains_key("word/footnotes.xml"));
+    assert!(!p.parts.contains_key("word/endnotes.xml"));
+    assert!(p.xml("word/settings.xml").child("w:footnotePr").is_none());
+}
+
+fn field_codes(e: &hieratic::xml::Element) -> Vec<String> {
+    e.descendants("w:instrText")
+        .iter()
+        .map(|i| i.text().trim().to_owned())
+        .collect()
+}
+
+#[test]
+fn fields_are_filled_in_by_word() {
+    let p = render(
+        r##"{"hieratic": 1, "info": {"title": "T", "author": ["A", "B"], "company": "C"},
+        "page": {"header": [[{"type": "running_heading"}, {"type": "running-heading", "level": 2, "numbered": false}]]},
+        "content": [[
+            {"type": "field", "name": "date", "format": "d MMMM yyyy"},
+            {"type": "field", "name": "time"},
+            {"type": "field", "name": "title", "bold": true},
+            {"type": "field", "name": "author"},
+            {"type": "field", "name": "company"},
+            {"type": "field", "name": "file-name"},
+            {"type": "field", "name": "section_pages"}
+        ]]}"##,
+    );
+    let doc = p.document();
+    assert_eq!(
+        field_codes(&doc),
+        [
+            "DATE \\@ \"d MMMM yyyy\"",
+            "TIME",
+            "TITLE",
+            "AUTHOR",
+            "DOCPROPERTY Company",
+            "FILENAME",
+            "SECTIONPAGES"
+        ]
+    );
+    // What is known is shown until Word works the field out.
+    let text = p.text();
+    assert!(
+        text.contains('T') && text.contains("A; B") && text.contains('C'),
+        "{text}"
+    );
+    // A field begins and ends; one without a result has no separator.
+    let chars: Vec<_> = doc
+        .descendants("w:fldChar")
+        .iter()
+        .map(|c| c.attr("w:fldCharType").unwrap().to_owned())
+        .collect();
+    assert_eq!(chars.iter().filter(|c| *c == "begin").count(), 7);
+    assert_eq!(chars.iter().filter(|c| *c == "end").count(), 7);
+    assert_eq!(chars.iter().filter(|c| *c == "separate").count(), 4);
+    // Headings are named by their level, in any language of Word.
+    assert_eq!(
+        field_codes(&p.xml("word/header1.xml")),
+        ["STYLEREF 1", "STYLEREF 2"]
+    );
+}
+
+#[test]
+fn a_running_head_starts_with_the_first_heading() {
+    let p = render(
+        r##"{"hieratic": 1, "styles": {"heading": {"numbering": "1.1"}},
+        "page": {"header": [[{"type": "running_heading"}]]},
+        "content": [{"type": "heading", "level": 2, "text": "Below"}, {"type": "heading", "text": "First"}, {"type": "heading", "text": "Second"}]}"##,
+    );
+    let header = p.xml("word/header1.xml");
+    assert_eq!(field_codes(&header), ["STYLEREF 1 \\n", "STYLEREF 1"]);
+    assert_eq!(common::text_of(&header), "1 First");
+}
+
+#[test]
+fn figures_references_and_their_lists() {
+    let p = render(
+        r##"{"hieratic": 1, "lang": "de-DE", "styles": {"heading": {"numbering": "1.1"}},
+        "content": [
+            {"type": "toc", "target": "figure", "title": "Abbildungen"},
+            {"type": "toc", "target": "table"},
+            {"type": "heading", "text": "Eins", "label": "h1"},
+            {"type": "figure", "label": "f1", "caption": "Ein Bild", "content": "x"},
+            {"type": "figure", "label": "t1", "caption": "Eine Tabelle", "content": {"type": "table", "rows": [["a"]]}},
+            {"type": "figure", "kind": "listing", "caption": "Code", "content": {"type": "code", "text": "x"}},
+            {"type": "figure", "caption": "Noch ein Bild", "content": "y"},
+            {"type": "paragraph", "label": "p1", "text": "Ziel"},
+            [{"type": "ref", "to": "h1"}, "|", {"type": "ref", "to": "h1", "form": "text"}, "|",
+             {"type": "ref", "to": "f1"}, "|", {"type": "ref", "to": "#t1"}, "|",
+             {"type": "ref", "to": "p1"}, "|", {"type": "ref", "to": "f1", "form": "page"}]
+        ]}"##,
+    );
+    let doc = p.document();
+    let body = doc.child("w:body").unwrap();
+    // The words follow the language; each kind is counted on its own.
+    let captions: Vec<String> = doc
+        .descendants("w:p")
+        .iter()
+        .filter(|par| {
+            par.child("w:pPr")
+                .and_then(|p| p.child("w:pStyle"))
+                .and_then(|s| s.attr("w:val"))
+                == Some("Caption")
+        })
+        .map(|par| common::text_of(par))
+        .collect();
+    assert_eq!(
+        captions,
+        [
+            "Abbildung 1: Ein Bild",
+            "Tabelle 1: Eine Tabelle",
+            "Listing 1: Code",
+            "Abbildung 2: Noch ein Bild"
+        ]
+    );
+    let codes = field_codes(&doc);
+    assert!(
+        codes.contains(&"TOC \\h \\z \\c \"Abbildung\"".to_owned()),
+        "{codes:?}"
+    );
+    assert!(
+        codes.contains(&"TOC \\h \\z \\c \"Tabelle\"".to_owned()),
+        "{codes:?}"
+    );
+    assert!(
+        codes.contains(&"SEQ Abbildung \\* ARABIC".to_owned()),
+        "{codes:?}"
+    );
+    assert!(
+        codes.contains(&"SEQ Listing \\* ARABIC".to_owned()),
+        "{codes:?}"
+    );
+    // The caption of a table stands above it, that of a figure below.
+    let kinds: Vec<&str> = body.elements().map(|e| e.name.as_str()).collect();
+    let table = kinds.iter().position(|k| *k == "w:tbl").unwrap();
+    let before = body.elements().nth(table - 1).unwrap();
+    assert!(common::text_of(before).starts_with("Tabelle 1"));
+    // References are fields; what they show at first is what Word will
+    // show: the number, the text, the name of the figure.
+    let refs: Vec<&String> = codes
+        .iter()
+        .filter(|c| c.starts_with("REF ") || (c.starts_with("PAGEREF ") && !c.contains("_Toc")))
+        .collect();
+    assert_eq!(
+        refs,
+        [
+            "REF h1 \\r \\h",
+            "REF h1 \\h",
+            "REF f1 \\h",
+            "REF t1 \\h",
+            "PAGEREF p1 \\h",
+            "PAGEREF f1 \\h"
+        ]
+    );
+    let last = common::text_of(doc.descendants("w:p").last().unwrap());
+    assert_eq!(last, "1|Eins|Abbildung 1|Tabelle 1||");
+    // The lists show the captions.
+    let text = p.text();
+    assert!(text.contains("Abbildung 2: Noch ein Bild"));
+}
+
+#[test]
+fn figures_are_numbered_as_asked() {
+    let p = render(
+        r##"{"hieratic": 1, "content": [
+            {"type": "figure", "numbering": "I", "caption": "One", "content": "x", "label": "missing-not"},
+            {"type": "figure", "numbering": "I", "caption": "Two", "content": "x"},
+            {"type": "figure", "numbering": "none", "caption": "Bare", "content": "x"},
+            {"type": "contents", "target": "figure"},
+            [{"type": "reference", "to": "missing-not", "form": "normal"}]
+        ]}"##,
+    );
+    let doc = p.document();
+    assert_eq!(
+        field_codes(&doc)[..2],
+        ["SEQ Figure \\* ROMAN", "SEQ Figure \\* ROMAN"]
+    );
+    let paragraphs = p.paragraphs();
+    assert!(
+        paragraphs.iter().any(|t| t == "Figure II: Two"),
+        "{paragraphs:?}"
+    );
+    assert!(paragraphs.iter().any(|t| t == "Bare"));
+}

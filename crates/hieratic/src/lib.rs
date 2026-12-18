@@ -21,6 +21,7 @@ pub mod decode;
 pub mod docx;
 pub mod model;
 pub mod numbering;
+mod strict;
 pub mod values;
 pub mod xml;
 pub mod zip;
@@ -131,12 +132,22 @@ impl std::error::Error for Error {}
 
 /// Reads and checks a document.
 pub fn parse(json: &[u8], limits: &Limits) -> Result<Document, Error> {
+    parse_until(json, limits, deadline(limits))
+}
+
+fn parse_until(
+    json: &[u8],
+    limits: &Limits,
+    deadline: Option<std::time::Instant>,
+) -> Result<Document, Error> {
     if json.len() > limits.max_input_bytes {
         return Err(Error::TooLarge {
             limit: limits.max_input_bytes,
         });
     }
-    let value: serde_json::Value = serde_json::from_slice(json).map_err(|e| Error::Json {
+    // Some programs put a byte order mark in front of UTF-8.
+    let json = json.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(json);
+    let value = strict::from_slice(json).map_err(|e| Error::Json {
         line: e.line(),
         column: e.column(),
         message: {
@@ -146,7 +157,7 @@ pub fn parse(json: &[u8], limits: &Limits) -> Result<Document, Error> {
         },
     })?;
     let mut cx = decode::Cx::new(limits.max_depth, limits.max_elements);
-    cx.set_deadline(deadline(limits));
+    cx.set_deadline(deadline);
     let doc = Document::from_value(&value, &mut cx);
     if cx.timed_out() {
         return Err(Error::Limit(format!(
@@ -177,13 +188,24 @@ pub fn check(json: &[u8], limits: &Limits) -> Vec<Problem> {
 /// Renders a document written in JSON as the bytes of a DOCX file. The same
 /// input gives the same bytes.
 pub fn render(json: &[u8], options: &Options) -> Result<Vec<u8>, Error> {
-    let doc = parse(json, &options.limits)?;
-    render_document(&doc, options)
+    // Reading and writing share one time limit.
+    let deadline = deadline(&options.limits);
+    let doc = parse_until(json, &options.limits, deadline)?;
+    write_until(&doc, options, deadline)
 }
 
 /// Renders a checked document as the bytes of a DOCX file.
 pub fn render_document(doc: &Document, options: &Options) -> Result<Vec<u8>, Error> {
-    let bytes = docx::write(doc, deadline(&options.limits)).map_err(Error::Limit)?;
+    write_until(doc, options, deadline(&options.limits))
+}
+
+fn write_until(
+    doc: &Document,
+    options: &Options,
+    deadline: Option<std::time::Instant>,
+) -> Result<Vec<u8>, Error> {
+    let bytes =
+        docx::write(doc, deadline, options.limits.max_output_bytes).map_err(Error::Limit)?;
     if bytes.len() > options.limits.max_output_bytes {
         return Err(Error::Limit(format!(
             "the file would be larger than {} bytes",

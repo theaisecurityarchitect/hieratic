@@ -32,7 +32,12 @@ hieratic check minutes.json          # lists what is wrong, writes nothing
 
 - **Elements** are objects with a `"type"`. Unknown types and unknown
   properties are errors; the message names the closest known word.
-- **Keys** may be written with `-` in place of `_`.
+- **Keys** may be written with `-` in place of `_`. A key that stands twice
+  in one object is an error, in either spelling: programs disagree on which
+  of the two counts.
+- **Labels** (`label`) name an element so that a `link`, a `ref` or a list
+  can point at it. A label is unique in the document and cannot stand in a
+  header or a footer. Pointing at a label that does not exist is an error.
 - **Content** (of the document, a cell, a list item, a header) is a string,
   one element, or an array in which **every entry is one block**. Inside
   that array a string is a paragraph and a nested array is one paragraph made
@@ -70,6 +75,7 @@ hieratic check minutes.json          # lists what is wrong, writes nothing
 | `page` | The page setup, see [Pages](#pages). |
 | `theme` | `body_font`, `heading_font`, the colours `dark1`, `light1`, `dark2`, `light2`, `accent1` to `accent6`, `hyperlink`, `followed_hyperlink`, and a `name`. |
 | `styles` | Styles by name, see [Styles](#styles). |
+| `footnotes`, `endnotes` | How the notes are numbered and where they stand, see [Notes](#notes). |
 | `content` | The content. |
 | text and paragraph properties | Set at the document, they are the defaults of the whole document, for example `"font"`, `"size"`, `"lang"`, `"line_spacing"`, `"justify"`. |
 
@@ -120,13 +126,14 @@ code blocks.
 | Element | Other spellings | Properties of its own |
 | --- | --- | --- |
 | `paragraph` | `par`, `p` | `text`, `style`, `label` |
-| `heading` | `h` | `text`, `level` (1 to 9), `numbered`, `outlined`, `style`, `label` |
+| `heading` | `h`, `h1` | `text`, `level` (1 to 9), `numbered`, `outlined`, `style`, `label` |
 | `list` | `bullets`, `bullet_list` | `items`, `marker` (one, or one for each level), `indent`, `body_indent`, `tight`, `spacing`, text properties |
 | `enum` | `numbered_list`, `ordered_list` | `items`, `numbering`, `start`, `full`, `indent`, `body_indent`, `tight`, `spacing`, text properties |
 | `table` | | see [Tables](#tables) |
 | `quote` | `blockquote` | `content`, `attribution` |
 | `code` | `raw` | `text`; spaces and line breaks are kept |
-| `toc` | `outline`, `table_of_contents` | `title`, `depth` |
+| `toc` | `outline`, `contents`, `table_of_contents` | `title`, `depth`, `target` |
+| `figure` | | see [Figures and captions](#figures-and-captions) |
 | `divider` | `hr`, `rule` | `stroke`, `above`, `below` |
 | `space` | `vspace`, `v` | `amount` |
 | `pagebreak` | `page_break` | |
@@ -177,6 +184,38 @@ the field is marked as out of date, and Word updates it when the file is
 opened. Depending on its settings, Word may ask before it does so. At most
 16 tables of contents fit in one document.
 
+With `"target"` the same element lists the figures of one kind in place of
+the headings: `{"type": "toc", "title": "Figures", "target": "figure"}`, and
+`"target": "table"` for the tables. These are Word's lists of figures, built from
+the captions.
+
+### Figures and captions
+
+```json
+{
+  "type": "figure",
+  "label": "fees",
+  "caption": "Monthly fees",
+  "content": {"type": "table", "rows": [["Monitoring", "£240"]]}
+}
+```
+
+A figure is content with a caption that Word numbers: "Table 1: Monthly
+fees". The number is a real caption number, so it stays right when figures
+are added or moved in Word, and the lists of figures find it.
+
+| Property | Meaning |
+| --- | --- |
+| `content` | What the figure shows: a table, a piece of code, any blocks. |
+| `caption` | The text of the caption. |
+| `kind` | What is counted together: `"figure"`, `"table"`, or a word of your own such as `"listing"` (small letters, digits and `_`). A figure that holds nothing but a table is a `"table"`. |
+| `supplement` | The word before the number. By default the word for the kind in the language of the document (`lang`); known for English, German, French, Spanish, Italian, Portuguese, Dutch, Polish, Swedish and Danish. A kind of your own is written with a capital: "Listing". |
+| `numbering` | `"1"` (default), `"i"`, `"I"`, `"a"`, `"A"`, or `"none"` for a caption without a number. |
+| `caption_position` | `"bottom"`, or `"top"`, which is the default for tables. |
+| `label` | A name for references. |
+
+The caption is kept on the page of its content.
+
 ## Inline elements
 
 | Element | Other spellings | Meaning |
@@ -191,6 +230,88 @@ opened. Depending on its settings, Word may ask before it does so. At most
 | `linebreak` | `br`, `line_break` | |
 | `tab` | | |
 | `page_number`, `page_count` | `pagenumber`, `pagecount` | Fields that Word fills in. |
+| `footnote`, `endnote` | | `text`, or `content` for a note of several blocks. See [Notes](#notes). |
+| `field` | | `name`, `format`, and text properties. See [Fields](#fields). |
+| `running_heading` | | `level`, `numbered`, and text properties. See [Fields](#fields). |
+| `ref` | `reference` | `to`, `form`, and text properties. See [References](#references). |
+
+The address of a link is checked, because it ends up as something a reader
+clicks on: no control characters, no characters that hide or reverse text,
+no spaces, quotes or angle brackets, and `%` only in front of two hexadecimal
+digits. Letters outside ASCII are percent-encoded.
+
+### Notes
+
+```json
+["The room draws 63 kW", {"type": "footnote", "text": "Measured in May."}, "."]
+```
+
+Footnotes and endnotes are real notes: Word numbers them, moves them with
+the text and keeps them on the right page. A note with `content` holds
+several blocks, for example paragraphs, a list or a table. A note cannot
+stand in a header, a footer or another note.
+
+`footnotes` and `endnotes` at the document set how they look:
+
+| Property | Meaning |
+| --- | --- |
+| `numbering` | `"1"`, `"i"`, `"I"`, `"a"`, `"A"`, or `"*"` for the signs *, †, ‡, §. |
+| `start` | The number of the first note, 1 to 16383. |
+| `restart` | `"never"`, `"section"`, or for footnotes `"page"`. |
+| `position` | Footnotes: `"page_bottom"` or `"beneath_text"`. Endnotes: `"document_end"` or `"section_end"`. |
+
+The styles `footnote`, `endnote`, `footnote_ref` and `endnote_ref` set the
+text of the notes and the raised numbers.
+
+### Fields
+
+`{"type": "field", "name": "title"}` is text that Word works out and keeps up
+to date.
+
+| `name` | Shows |
+| --- | --- |
+| `date`, `time` | Today's date and the time, whenever the document is opened. |
+| `created`, `saved`, `printed` | When the document was created, last saved and last printed in Word. A document that Word has not saved yet has no such date, and Word shows a row of zeros and X. |
+| `author`, `title`, `subject`, `keywords`, `company` | The properties of the document (`info`). |
+| `file_name` | The name of the file. |
+| `section`, `section_pages` | The number of the section, and how many pages it has. |
+
+Dates and times take a `format` in Word's own notation, such as
+`"d MMMM yyyy"` or `"yyyy-MM-dd HH:mm"`.
+
+`{"type": "running_heading"}` is a field of its own, for headers and
+footers: the heading the page belongs to, which is the first heading that
+starts on the page, or else the last one before it. `level` chooses the level
+of the headings (1 by default). Where headings are numbered the number
+stands in front; `"numbered": false` leaves it out.
+
+What Hieratic knows is written into the fields, so the text is there in
+programs that do not work fields out: the properties, and for a running
+heading the first heading of the document. Word replaces it page by page.
+
+One thing seen in Word for Mac 16.118: when a document of up to three pages
+is turned into a PDF by a script straight after opening, Word shows the last
+heading on every page and can cut the text of the header short. The same
+happens with a copy that Word itself has saved, so it does not come from the
+file. Documents of four pages and more came out right every time.
+
+### References
+
+```json
+["See ", {"type": "ref", "to": "fees"}, " on page ", {"type": "ref", "to": "fees", "form": "page"}, "."]
+```
+
+A reference points at an element with a `label`. It is a field as well: Word
+keeps it right when numbers and pages change, and a click leads to the
+element. Hieratic fills in what it can work out (numbers and texts); page
+numbers are filled in by Word when the document is opened.
+
+| `form` | Shows |
+| --- | --- |
+| `"normal"` (default) | The number of a numbered heading ("2.1"), the text of a heading without a number, the name and number of a figure ("Table 1"), and the page for anything else. |
+| `"number"` | The number of a heading; otherwise as `"normal"`. |
+| `"text"` | The text of the heading or the paragraph, or the name and number of a figure. |
+| `"page"` | The page the element is on. |
 
 ## Tables
 
@@ -241,7 +362,7 @@ first page of the document alone.
 | `gutter`, `two_sided` | Extra space for binding; mirrored margins for left and right pages. |
 | `columns`, `column_gutter`, `column_rule` | Text columns, the space between them, and a line between them. |
 | `header`, `footer` | Content at the top and bottom of every page. An empty array removes one in a section. |
-| `first_header`, `first_footer` | For the first page. |
+| `first_header`, `first_footer` | For the first page. If only one of the two is given, the other side keeps the usual header or footer; an empty array leaves it empty. |
 | `even_header`, `even_footer` | For even pages. Word switches this on for the whole document; a side that is not given repeats the usual header or footer. |
 | `header_distance`, `footer_distance` | Their distance from the edge of the page. |
 | `numbering`, `number_start`, `number_align` | How pages are numbered (`"1"`, `"i"`, `"I"`, `"a"`, `"A"`) and from which number. Without a footer, the page gets one with the page number. |
@@ -274,8 +395,9 @@ real Word style, so it shows up in the style gallery and can be changed there.
 
 - A style named like a built-in one changes it: `normal`, `title`, `subtitle`,
   `heading1` to `heading9`, `quote`, `code`, `caption`, `list`, `header`,
-  `footer`, `toc_heading`, `toc1` to `toc9`, the character styles `strong`,
-  `emph`, `link`, `code_inline`, and the table style `table`.
+  `footer`, `toc_heading`, `toc1` to `toc9`, `toc_figures`, `footnote`,
+  `endnote`, the character styles `strong`, `emph`, `link`, `code_inline`,
+  `footnote_ref`, `endnote_ref`, and the table style `table`.
 - `heading` and `toc` set all levels at once; `paragraph` is another word for
   `normal`.
 - Any other name makes a new style. `kind` is `"paragraph"` (default),
@@ -300,7 +422,11 @@ real Word style, so it shows up in the style gallery and can be changed there.
 | Levels of a list | 9 |
 | Problems reported at once | 100 |
 
-The first five can be set through `Limits` in the library.
+The first five can be set through `Limits` in the library. The size of the
+document written is counted before compression, so a small input cannot make
+the program build something huge in memory. The time covers reading and
+writing together. A UTF-8 byte order mark at the start of the input is
+skipped.
 
 ## Where the words differ from Medu
 
@@ -323,5 +449,12 @@ Word document is:
   cells of a table.
 - Not there yet: the drawing elements (`rect`, `ellipse`, `line`, `box`,
   `stack`, `pad`, `grid`), `terms`, and the paper colour.
-- Only here: `section`, `toc`, `quote`, `code`, `tab`, styles, the theme,
-  headers for first and even pages, line numbers.
+- A `ref` has no `supplement` of its own: Word shows the caption's own
+  words ("Table 1"). Its `form` knows `"number"` and `"text"` besides
+  `"normal"` and `"page"`.
+- A `figure` has no `gap`, `above`, `below` and `outlined`: the caption is a
+  paragraph in the style `caption`, and Word's lists of figures take every
+  caption of a kind.
+- A `quote` is always a block.
+- Only here: `section`, `tab`, `field`, `footnote`, `endnote`, their settings,
+  styles, the theme, headers for first and even pages, line numbers.

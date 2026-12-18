@@ -366,6 +366,9 @@ fn page_setup_and_sections() {
         kinds,
         [
             "w:headerReference:default",
+            // A first page of its own keeps the usual header for the side
+            // that is not given.
+            "w:headerReference:first",
             "w:headerReference:even",
             "w:footerReference:default",
             "w:footerReference:first",
@@ -406,7 +409,7 @@ fn page_setup_and_sections() {
     assert!(settings.child("w:evenAndOddHeaders").is_some());
     // Page number fields in the footer.
     let footer = String::from_utf8(p.parts["word/footer1.xml"].clone()).unwrap();
-    assert!(footer.contains("w:instr=\" PAGE \""));
+    assert!(footer.contains("> PAGE </w:instrText>"));
 }
 
 #[test]

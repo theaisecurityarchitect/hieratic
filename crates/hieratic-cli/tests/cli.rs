@@ -110,3 +110,103 @@ fn wrong_usage_ends_with_status_two() {
     assert_eq!(code, 0);
     assert!(String::from_utf8(out).unwrap().contains("Usage:"));
 }
+
+#[test]
+fn a_reader_that_goes_away_is_no_crash() {
+    for args in [&["schema"][..], &["--help"], &["check", "-", "--json"]] {
+        let mut child = hieratic()
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Nobody reads what the program writes.
+        drop(child.stdout.take());
+        let _ = child.stdin.take().unwrap().write_all(BAD);
+        let out = child.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_ne!(out.status.code(), Some(101), "{args:?}: {err}");
+        assert!(!err.contains("panicked"), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn the_report_does_not_mix_with_the_document() {
+    let (code, out, err) = run(&["render", "-", "-o", "-", "--json"], GOOD);
+    assert_eq!(code, 0, "{err}");
+    // The archive ends with its end record: nothing follows it.
+    let end = out.len() - 22;
+    assert_eq!(&out[end..end + 4], b"PK\x05\x06");
+    let report: serde_json::Value = serde_json::from_str(&err).unwrap();
+    assert_eq!(report["ok"], true);
+    let (code, out, err) = run(&["render", "-", "-o", "-", "--json"], BAD);
+    assert_eq!(code, 1);
+    assert!(out.is_empty());
+    let report: serde_json::Value = serde_json::from_str(&err).unwrap();
+    assert_eq!(report["ok"], false);
+}
+
+#[test]
+fn the_input_is_never_overwritten_and_files_are_whole() {
+    let dir = std::env::temp_dir().join(format!("hieratic-cli-b-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("in.json");
+    std::fs::write(&input, GOOD).unwrap();
+    let path = input.to_str().unwrap();
+    let (code, _, err) = run(&["render", path, "-o", path], b"");
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("is the input"), "{err}");
+    assert_eq!(std::fs::read(&input).unwrap(), GOOD);
+    // A document with problems leaves an older output alone.
+    let output = dir.join("out.docx");
+    std::fs::write(&output, b"old").unwrap();
+    let bad = dir.join("bad.json");
+    std::fs::write(&bad, BAD).unwrap();
+    let (code, _, _) = run(
+        &[
+            "render",
+            bad.to_str().unwrap(),
+            "-o",
+            output.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, 1);
+    assert_eq!(std::fs::read(&output).unwrap(), b"old");
+    // A good one replaces it, and no helper file stays behind.
+    let (code, _, err) = run(&["render", path, "-o", output.to_str().unwrap()], b"");
+    assert_eq!(code, 0, "{err}");
+    assert!(std::fs::read(&output).unwrap().starts_with(b"PK"));
+    let names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(names.iter().all(|n| !n.ends_with(".part")), "{names:?}");
+    // A folder that is not there: an error, and status two.
+    let (code, _, _) = run(
+        &[
+            "render",
+            path,
+            "-o",
+            dir.join("no/such/out.docx").to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn names_that_start_with_a_dash() {
+    let dir = std::env::temp_dir().join(format!("hieratic-cli-c-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("-in.json"), GOOD).unwrap();
+    let out = hieratic()
+        .current_dir(&dir)
+        .args(["check", "--", "-in.json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

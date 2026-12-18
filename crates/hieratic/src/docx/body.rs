@@ -8,8 +8,8 @@ use crate::docx::props::{ParExtra, RunExtra, border, ppr, rpr, shading};
 use crate::docx::styles::{HEADING_NUM_ID, Styles};
 use crate::docx::{Rels, rel};
 use crate::model::{
-    Block, Case, Cell, Code, Divider, Document, Heading, Highlight, Inl, Inline, Link, PageSetup,
-    Par, ParProps, Quote, Row, Script, Slot, Space, Table, TextProps, Toc,
+    Block, Case, Cell, Code, Divider, Document, Figure, Heading, Highlight, Inl, Inline, Link,
+    PageSetup, Par, ParProps, Quote, Row, Script, Slot, Space, Table, TextProps, Toc,
 };
 use crate::numbering::Pattern;
 use crate::values::{
@@ -36,6 +36,13 @@ pub struct BlockCx {
     pub tight: bool,
     /// The space between the entries of the list around, if it names one.
     pub gap: Option<Size>,
+    /// The size of the text of the note the blocks are in. Paragraphs take
+    /// it from the style of the note; lists and tables have styles of
+    /// their own and are told.
+    pub note_size: Option<Size>,
+    /// Whether paragraphs stay on the page of what follows: the content of
+    /// a figure with its caption below.
+    pub sticky: bool,
     /// The bullets of the levels of the list around, for lists inside it
     /// that name none.
     pub markers: Vec<String>,
@@ -57,6 +64,55 @@ pub struct TocEntry {
     pub bookmark: String,
 }
 
+/// What a label points at.
+#[derive(Debug, Clone)]
+enum Target {
+    /// A heading, with its number if it has one, and its text.
+    Heading(Option<String>, String),
+    /// A figure: its name and number, such as "Figure 3".
+    Figure(String),
+    /// A paragraph or a table.
+    Other,
+}
+
+/// What is known about a figure before it is written.
+#[derive(Debug, Clone)]
+struct FigureInfo {
+    /// The word before the number.
+    supplement: String,
+    /// The name of the sequence Word counts the figures of this kind in.
+    seq: String,
+    /// The number as it is shown and the name of its format in a field,
+    /// if the figure is numbered.
+    number: Option<(String, &'static str)>,
+    /// The bookmark at the caption, for lists of figures.
+    bookmark: String,
+}
+
+/// One caption, for lists of figures.
+#[derive(Debug, Clone)]
+struct FigureEntry {
+    kind: String,
+    seq: String,
+    text: String,
+    bookmark: String,
+}
+
+/// The name of the sequence for a kind of figure: the word before the
+/// number, so that Word's own dialogs recognise the captions.
+fn seq_name(supplement: &str, kind: &str) -> String {
+    let name: String = supplement
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .take(30)
+        .collect();
+    if name.chars().next().is_some_and(char::is_alphabetic) {
+        name
+    } else {
+        kind.to_owned()
+    }
+}
+
 /// A header or footer, ready to be stored.
 pub struct Extra {
     /// The name of the part, such as `word/header1.xml`.
@@ -69,8 +125,23 @@ pub struct Extra {
     pub header: bool,
 }
 
+/// The footnotes or the endnotes of a document.
+#[derive(Default)]
+pub struct Notes {
+    /// The content of each note, as XML.
+    pub items: Vec<String>,
+    /// The relationships of the part, for links in notes.
+    pub rels: Rels,
+}
+
 /// Writes the content of one document.
 pub struct Body<'a> {
+    /// The footnotes.
+    pub footnotes: Notes,
+    /// The endnotes.
+    pub endnotes: Notes,
+    /// The mark a note still has to show at its start.
+    note_mark: Option<&'static str>,
     doc: &'a Document,
     /// The styles of the document.
     pub styles: Styles,
@@ -82,6 +153,9 @@ pub struct Body<'a> {
     bookmarks: BTreeMap<String, String>,
     next_id: u32,
     toc: Vec<TocEntry>,
+    targets: BTreeMap<String, Target>,
+    figure_info: BTreeMap<*const Figure, FigureInfo>,
+    figures: Vec<FigureEntry>,
     heading_marks: BTreeMap<*const Heading, String>,
     heading_pattern: Option<Pattern>,
     page_break: bool,
@@ -91,7 +165,14 @@ pub struct Body<'a> {
     pub deadline: Option<std::time::Instant>,
     /// Whether writing gave up because it took too long.
     pub timed_out: bool,
+    /// The most bytes the parts may have together, before compression.
+    pub max_bytes: usize,
+    /// Whether writing gave up because the parts grew too large.
+    pub too_large: bool,
+    /// The bytes of the parts that are finished: headers, footers, notes.
+    stored_bytes: usize,
     written: usize,
+    next_check: usize,
     header_count: usize,
     footer_count: usize,
     /// Whether any section has headers for even pages.
@@ -102,8 +183,21 @@ fn walk<'d>(blocks: &'d [Block], f: &mut impl FnMut(&'d Block)) {
     for block in blocks {
         f(block);
         match block {
+            Block::Par(p) => walk_notes(&p.text.0, f),
+            Block::Heading(h) => walk_notes(&h.text.0, f),
             Block::Section(s) => walk(&s.content.0, f),
-            Block::Quote(q) => walk(&q.content.0, f),
+            Block::Quote(q) => {
+                walk(&q.content.0, f);
+                if let Some(a) = &q.attribution {
+                    walk_notes(&a.0, f);
+                }
+            }
+            Block::Figure(g) => {
+                walk(&g.content.0, f);
+                if let Some(c) = &g.caption {
+                    walk_notes(&c.0, f);
+                }
+            }
             Block::List(l) => l.items.iter().for_each(|i| walk(&i.0, f)),
             Block::Enum(e) => e.items.iter().for_each(|i| walk(&i.0, f)),
             Block::Table(t) => {
@@ -118,31 +212,59 @@ fn walk<'d>(blocks: &'d [Block], f: &mut impl FnMut(&'d Block)) {
     }
 }
 
-/// A bookmark name Word accepts, made from a label: letters, digits and
-/// underscores, a letter first, at most 40 characters.
-fn bookmark_name(label: &str, taken: &mut std::collections::BTreeSet<String>) -> String {
-    let mut base: String = label
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '_' })
-        .take(30)
-        .collect();
-    if !base.chars().next().is_some_and(char::is_alphabetic) {
-        base.insert(0, 'b');
+/// Visits the blocks of the notes in a line of text.
+fn walk_notes<'d>(items: &'d [Inl], f: &mut impl FnMut(&'d Block)) {
+    for item in items {
+        match item {
+            Inl::Span(s) => walk_notes(&s.text.0, f),
+            Inl::Link(l) => walk_notes(&l.text.0, f),
+            Inl::Footnote(n) | Inl::Endnote(n) => walk(&n.content.0, f),
+            _ => {}
+        }
     }
-    // Word tells bookmarks apart without regard to case.
-    let mut name = base.clone();
-    let mut n = 1u32;
-    while !taken.insert(name.to_lowercase()) {
-        n += 1;
-        name = format!("{base}_{n}");
+}
+
+/// Gives out bookmark names Word accepts, each once.
+#[derive(Default)]
+struct BookmarkNames {
+    taken: std::collections::BTreeSet<String>,
+    /// The last number tried for each name, so that many labels that
+    /// start alike do not start counting at one again each time.
+    next: BTreeMap<String, u32>,
+}
+
+impl BookmarkNames {
+    /// A bookmark name made from a label: letters, digits and
+    /// underscores, a letter first, at most 40 characters.
+    fn name(&mut self, label: &str) -> String {
+        let mut base: String = label
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '_' })
+            .take(30)
+            .collect();
+        if !base.chars().next().is_some_and(char::is_alphabetic) {
+            base.insert(0, 'b');
+        }
+        // Word tells bookmarks apart without regard to case.
+        let lower = base.to_lowercase();
+        if self.taken.insert(lower.clone()) {
+            return base;
+        }
+        let n = self.next.entry(lower).or_insert(1);
+        loop {
+            *n += 1;
+            let name = format!("{base}_{n}");
+            if self.taken.insert(name.to_lowercase()) {
+                return name;
+            }
+        }
     }
-    name
 }
 
 impl<'a> Body<'a> {
     /// Prepares the writer: styles, bookmarks and the entries of tables of
     /// contents.
-    pub fn new(doc: &'a Document) -> Self {
+    pub fn new(doc: &'a Document, deadline: Option<std::time::Instant>) -> Self {
         let styles = Styles::new(doc);
         let heading_pattern = doc
             .styles
@@ -165,25 +287,92 @@ impl<'a> Body<'a> {
             debug_assert_eq!(id, HEADING_NUM_ID);
         }
         let mut bookmarks = BTreeMap::new();
-        let mut taken = std::collections::BTreeSet::new();
+        let mut names = BookmarkNames::default();
+        let mut timed_out = false;
+        let mut seen = 0usize;
         let mut toc = Vec::new();
         let mut heading_marks = BTreeMap::new();
         let mut counters = [0u32; 9];
+        let mut targets = BTreeMap::new();
+        let mut figure_info = BTreeMap::new();
+        let mut figures: Vec<FigureEntry> = Vec::new();
+        let mut figure_counts: BTreeMap<String, u32> = BTreeMap::new();
+        let lang = doc.props.lang.as_ref().map(|l| l.0.as_str());
         walk(&doc.content.0, &mut |block| {
             let label = match block {
                 Block::Par(p) => p.label.as_ref(),
                 Block::Heading(h) => h.label.as_ref(),
                 Block::Table(t) => t.label.as_ref(),
+                Block::Figure(g) => g.label.as_ref(),
                 _ => None,
             };
+            // This pass is work as well: it looks at the clock.
+            seen += 1;
+            if seen.is_multiple_of(1024)
+                && let Some(deadline) = deadline
+            {
+                timed_out |= std::time::Instant::now() >= deadline;
+            }
+            if timed_out {
+                return;
+            }
             if let Some(label) = label {
-                let name = bookmark_name(&label.0, &mut taken);
+                let name = names.name(&label.0);
                 bookmarks.insert(label.0.clone(), name);
+                targets.insert(label.0.clone(), Target::Other);
+            }
+            if let Block::Figure(g) = block {
+                let supplement = g.supplement(lang);
+                let seq = seq_name(&supplement, g.kind());
+                let number = g.number_format().map(|format| {
+                    use crate::model::PageNumbering as P;
+                    use crate::numbering::Counter as C;
+                    let n = figure_counts.entry(seq.clone()).or_insert(0);
+                    *n += 1;
+                    let (counter, switch) = match format {
+                        P::Decimal => (C::Decimal, "ARABIC"),
+                        P::LowerRoman => (C::LowerRoman, "roman"),
+                        P::UpperRoman => (C::UpperRoman, "ROMAN"),
+                        P::LowerLetter => (C::LowerLetter, "alphabetic"),
+                        P::UpperLetter => (C::UpperLetter, "ALPHABETIC"),
+                    };
+                    (counter.format(*n), switch)
+                });
+                let name = match &number {
+                    Some((n, _)) => format!("{supplement} {n}"),
+                    None => supplement.clone(),
+                };
+                let bookmark = format!("_Toc{:09}", toc.len() + figures.len() + 1);
+                let caption = g.caption.as_ref().map(Inline::plain);
+                figures.push(FigureEntry {
+                    kind: g.kind().to_owned(),
+                    seq: seq.clone(),
+                    text: match (&caption, &number) {
+                        (Some(c), Some(_)) => format!("{name}: {c}"),
+                        (Some(c), None) => c.clone(),
+                        (None, _) => name.clone(),
+                    },
+                    bookmark: bookmark.clone(),
+                });
+                if let Some(label) = &g.label {
+                    targets.insert(label.0.clone(), Target::Figure(name));
+                }
+                figure_info.insert(
+                    std::ptr::from_ref::<Figure>(g),
+                    FigureInfo {
+                        supplement,
+                        seq,
+                        number,
+                        bookmark,
+                    },
+                );
             }
             if let Block::Heading(h) = block {
                 let level = usize::from(h.level.clamp(1, 9));
                 let number = match &heading_pattern {
-                    Some(pattern) if h.numbered && h.outlined => {
+                    // A heading with a style of its own is not in the
+                    // numbering of the heading styles.
+                    Some(pattern) if h.numbered && h.outlined && h.style.is_none() => {
                         counters[level - 1] += 1;
                         for c in &mut counters[level..] {
                             *c = 0;
@@ -192,8 +381,14 @@ impl<'a> Body<'a> {
                     }
                     _ => None,
                 };
+                if let Some(label) = &h.label {
+                    targets.insert(
+                        label.0.clone(),
+                        Target::Heading(number.clone(), h.text.plain()),
+                    );
+                }
                 if h.outlined {
-                    let bookmark = format!("_Toc{:09}", toc.len() + 1);
+                    let bookmark = format!("_Toc{:09}", toc.len() + figures.len() + 1);
                     heading_marks.insert(std::ptr::from_ref(h), bookmark.clone());
                     toc.push(TocEntry {
                         level: h.level,
@@ -205,6 +400,9 @@ impl<'a> Body<'a> {
             }
         });
         Self {
+            footnotes: Notes::default(),
+            endnotes: Notes::default(),
+            note_mark: None,
             doc,
             styles,
             numbering,
@@ -213,14 +411,21 @@ impl<'a> Body<'a> {
             bookmarks,
             next_id: 1,
             toc,
+            targets,
+            figure_info,
+            figures,
             heading_marks,
             heading_pattern,
             page_break: false,
             col_break: false,
             after_table: None,
-            deadline: None,
-            timed_out: false,
+            deadline,
+            timed_out,
+            max_bytes: usize::MAX,
+            too_large: false,
+            stored_bytes: 0,
             written: 0,
+            next_check: 0,
             header_count: 0,
             footer_count: 0,
             // Word switches odd and even pages on for the whole document.
@@ -378,6 +583,7 @@ impl<'a> Body<'a> {
         *counter += 1;
         let n = *counter;
         let name = format!("word/{}{n}.xml", if header { "header" } else { "footer" });
+        self.stored_bytes = self.stored_bytes.saturating_add(xml.len());
         self.extras.push(Extra {
             name,
             xml,
@@ -417,12 +623,20 @@ impl<'a> Body<'a> {
             .as_ref()
             .or(setup.header.as_ref().filter(|_| even));
         let even_footer = setup.even_footer.as_ref().or(footer.filter(|_| even));
+        // The same holds for the first page: Word gives it a header and a
+        // footer of its own as soon as one of the two is set.
+        let title = setup.first_header.is_some() || setup.first_footer.is_some();
+        let first_header = setup
+            .first_header
+            .as_ref()
+            .or(setup.header.as_ref().filter(|_| title));
+        let first_footer = setup.first_footer.as_ref().or(footer.filter(|_| title));
         let kinds = [
             ("default", setup.header.as_ref(), true),
-            ("first", setup.first_header.as_ref(), true),
+            ("first", first_header, true),
             ("even", even_header, true),
             ("default", footer, false),
-            ("first", setup.first_footer.as_ref(), false),
+            ("first", first_footer, false),
             ("even", even_footer, false),
         ];
         for (kind, content, header) in kinds {
@@ -445,6 +659,16 @@ impl<'a> Body<'a> {
                 },
                 &[("w:type", kind), ("r:id", &id)],
             );
+        }
+        for (name, notes) in [
+            ("w:footnotePr", &self.doc.footnotes),
+            ("w:endnotePr", &self.doc.endnotes),
+        ] {
+            if *notes != crate::model::NoteSetup::default() {
+                x.open(name, &[]);
+                super::note_props(&mut x, notes);
+                x.close(name);
+            }
         }
         if let Some(start) = setup.start
             && !first
@@ -592,13 +816,7 @@ impl<'a> Body<'a> {
         let count = blocks.len();
         for (i, block) in blocks.iter().enumerate() {
             let sect = if i + 1 == count { sect } else { None };
-            self.written += 1;
-            if self.written.is_multiple_of(256)
-                && let Some(deadline) = self.deadline
-            {
-                self.timed_out |= std::time::Instant::now() >= deadline;
-            }
-            if self.timed_out {
+            if self.tick(x) {
                 return;
             }
             // Two tables in a row would grow together in Word: a paragraph
@@ -620,6 +838,15 @@ impl<'a> Body<'a> {
                         // A table has no space of its own in Word: a
                         // paragraph of that height stands in for it.
                         self.space(x, &Space { amount: above });
+                    }
+                    // The label of a table is a bookmark in front of it.
+                    if let Some(name) = t
+                        .label
+                        .as_ref()
+                        .and_then(|l| self.bookmarks.get(&l.0).cloned())
+                    {
+                        let id = self.bookmark_start(x, &name);
+                        Self::bookmark_end(x, id);
                     }
                     self.table(x, rels, t, cx);
                     self.after_table = Some(t.below.map_or(8.0, |b| b.0.0));
@@ -649,9 +876,29 @@ impl<'a> Body<'a> {
                 Block::Code(c) => self.code(x, c, cx),
                 Block::Divider(d) => self.divider(x, d, cx),
                 Block::Space(s) => self.space(x, s),
+                Block::Figure(g) => {
+                    self.figure(x, rels, g, cx);
+                    // A figure may end in a table.
+                    continue;
+                }
             }
             self.after_table = None;
         }
+    }
+
+    /// Counts a step of the work and tells whether to stop: the time is
+    /// up, or the parts have outgrown the limit. `x` is the part being
+    /// written.
+    fn tick(&mut self, x: &Xml) -> bool {
+        self.written += 1;
+        if self.written >= self.next_check {
+            self.next_check = self.written + 64;
+            if let Some(deadline) = self.deadline {
+                self.timed_out |= std::time::Instant::now() >= deadline;
+            }
+            self.too_large |= self.stored_bytes.saturating_add(x.len()) > self.max_bytes;
+        }
+        self.timed_out || self.too_large
     }
 
     /// Opens a paragraph and writes its properties. Pending breaks are
@@ -678,6 +925,9 @@ impl<'a> Body<'a> {
         }
         if cx.tight && par.tight.is_none() {
             par.tight = Some(true);
+        }
+        if cx.sticky && par.sticky.is_none() {
+            par.sticky = Some(true);
         }
         if par.tabs.is_none() {
             par.tabs = cx.tabs.clone();
@@ -712,6 +962,9 @@ impl<'a> Body<'a> {
         };
         x.open("w:p", &[]);
         ppr(x, &par, text.dir, &extra, theme);
+        if let Some(kind) = self.note_mark.take() {
+            note_mark(x, kind);
+        }
         if self.col_break {
             x.open("w:r", &[])
                 .empty("w:br", &[("w:type", "column")])
@@ -933,7 +1186,10 @@ impl<'a> Body<'a> {
         let gap = gap.or(cx.gap);
         // A space of its own between the entries wins over "tight".
         let tight = tight && gap.is_none();
-        let list_text = cx.text.merged(props);
+        let mut list_text = cx.text.merged(props);
+        if list_text.size.is_none() {
+            list_text.size = cx.note_size;
+        }
         // A list inside an item of another list is its next level. It
         // shares the numbering definition if its level is still free or
         // has the same shape; otherwise it gets a definition of its own.
@@ -996,6 +1252,8 @@ impl<'a> Body<'a> {
                 list: Some((num_id, depth as u8)),
                 tight,
                 gap,
+                note_size: None,
+                sticky: cx.sticky,
                 markers: markers.clone(),
                 tabs: None,
             };
@@ -1087,6 +1345,9 @@ impl<'a> Body<'a> {
             ..RunExtra::default()
         };
         for item in items {
+            if self.tick(x) {
+                return;
+            }
             match item {
                 Inl::Text(t) => run_text(x, t, base, extra, theme),
                 Inl::Span(span) => {
@@ -1107,10 +1368,226 @@ impl<'a> Body<'a> {
                     rpr(x, base, extra, theme);
                     x.empty("w:tab", &[]).close("w:r");
                 }
-                Inl::PageNumber => simple_field(x, "PAGE", "1", base, extra, theme),
-                Inl::PageCount => simple_field(x, "NUMPAGES", "1", base, extra, theme),
+                Inl::PageNumber => field(x, "PAGE", "1", false, base, extra, theme),
+                Inl::PageCount => field(x, "NUMPAGES", "1", false, base, extra, theme),
+                Inl::Field(f) => {
+                    let props = base.merged(&f.props);
+                    let (code, shown, dirty) = field_code(f, self.doc);
+                    field(x, &code, &shown, dirty, &props, extra, theme);
+                }
+                Inl::RunningHeading(h) => {
+                    // Built-in heading styles can be named by their level,
+                    // in any language of Word. Until Word works the fields
+                    // out they show the first heading of the level, as a
+                    // document saved by Word does.
+                    let props = base.merged(&h.props);
+                    let level = h.level.clamp(1, 9);
+                    let first = self.toc.iter().find(|e| e.level == level);
+                    if h.numbered && self.heading_pattern.is_some() {
+                        let number = first.and_then(|e| e.number.clone()).unwrap_or_default();
+                        let code = format!("STYLEREF {level} \\n");
+                        field(x, &code, &number, false, &props, extra, theme);
+                        run_text(x, " ", &props, extra, theme);
+                    }
+                    let title = first.map(|e| e.title.clone()).unwrap_or_default();
+                    let code = format!("STYLEREF {level}");
+                    field(x, &code, &title, false, &props, extra, theme);
+                }
+                Inl::Ref(r) => self.reference(x, r, base, extra),
+                Inl::Footnote(n) => self.note(x, n, "footnote"),
+                Inl::Endnote(n) => self.note(x, n, "endnote"),
             }
         }
+    }
+
+    /// Writes the reference to a note and stores the note itself.
+    fn note(&mut self, x: &mut Xml, note: &crate::model::Note, kind: &'static str) {
+        let footnote = kind == "footnote";
+        let (ref_style, text_style) = if footnote {
+            ("FootnoteReference", "FootnoteText")
+        } else {
+            ("EndnoteReference", "EndnoteText")
+        };
+        let count = if footnote {
+            self.footnotes.items.len()
+        } else {
+            self.endnotes.items.len()
+        };
+        let id = (count + 1).to_string();
+        x.open("w:r", &[]).open("w:rPr", &[]);
+        x.val("w:rStyle", ref_style).close("w:rPr");
+        x.empty(&format!("w:{kind}Reference"), &[("w:id", &id)]);
+        x.close("w:r");
+
+        let blocks = &note.content.0;
+        let style_key = if footnote { "footnote" } else { "endnote" };
+        let cx = BlockCx {
+            style: Some(text_style.to_owned()),
+            avail: self.doc.page.column_width(),
+            note_size: Some(
+                self.doc
+                    .styles
+                    .get(style_key)
+                    .and_then(|s| s.props.size)
+                    .unwrap_or(Size(Length::pt(9.0))),
+            ),
+            ..BlockCx::default()
+        };
+        let mut inner = Xml::fragment();
+        let mut rels = std::mem::take(if footnote {
+            &mut self.footnotes.rels
+        } else {
+            &mut self.endnotes.rels
+        });
+        // What is pending in the text around does not belong to the note.
+        let breaks = (self.page_break, self.col_break);
+        (self.page_break, self.col_break) = (false, false);
+        let after_table = self.after_table.take();
+        if matches!(blocks.first(), Some(Block::Par(_))) {
+            self.note_mark = Some(kind);
+        } else {
+            // The number needs a paragraph to stand in.
+            inner.open("w:p", &[]).open("w:pPr", &[]);
+            inner.val("w:pStyle", text_style).close("w:pPr");
+            note_mark(&mut inner, kind);
+            inner.close("w:p");
+        }
+        self.blocks(&mut inner, &mut rels, blocks, &cx, None);
+        self.flush_breaks(&mut inner);
+        if ends_without_paragraph(blocks) {
+            tiny_par(&mut inner);
+        }
+        self.note_mark = None;
+        self.after_table = after_table;
+        (self.page_break, self.col_break) = breaks;
+        let notes = if footnote {
+            &mut self.footnotes
+        } else {
+            &mut self.endnotes
+        };
+        notes.rels = rels;
+        let inner = inner.finish();
+        notes.items.push(inner);
+        self.stored_bytes = self
+            .stored_bytes
+            .saturating_add(notes.items.last().map_or(0, String::len));
+    }
+
+    /// Writes a reference to a labelled element as a field.
+    fn reference(&mut self, x: &mut Xml, r: &crate::model::Ref, base: &TextProps, extra: RunExtra) {
+        use crate::model::RefForm as S;
+        let props = base.merged(&r.props);
+        let Some(mark) = self.bookmarks.get(&r.to) else {
+            return;
+        };
+        let (code, shown) = match (r.form, self.targets.get(&r.to)) {
+            (S::Normal | S::Number, Some(Target::Heading(Some(number), _))) => {
+                (format!("REF {mark} \\r \\h"), number.clone())
+            }
+            (S::Normal | S::Number | S::Text, Some(Target::Heading(_, title))) => {
+                (format!("REF {mark} \\h"), title.clone())
+            }
+            (S::Normal | S::Number | S::Text, Some(Target::Figure(name))) => {
+                (format!("REF {mark} \\h"), name.clone())
+            }
+            (S::Text, _) => (format!("REF {mark} \\h"), String::new()),
+            _ => (format!("PAGEREF {mark} \\h"), String::new()),
+        };
+        field(x, &code, &shown, true, &props, extra, &self.doc.theme);
+    }
+
+    /// Writes a figure: its content and its caption.
+    fn figure(&mut self, x: &mut Xml, rels: &mut Rels, g: &Figure, cx: &BlockCx) {
+        let Some(info) = self.figure_info.get(&std::ptr::from_ref(g)).cloned() else {
+            return;
+        };
+        let captioned = g.caption.is_some() || info.number.is_some();
+        let above = g.caption_above();
+        if !captioned
+            && let Some(name) = g
+                .label
+                .as_ref()
+                .and_then(|l| self.bookmarks.get(&l.0).cloned())
+        {
+            // Without a caption the label marks the place of the figure.
+            let id = self.bookmark_start(x, &name);
+            Self::bookmark_end(x, id);
+        }
+        if captioned && above {
+            self.caption(x, rels, g, &info, cx, true);
+        }
+        let inner = BlockCx {
+            sticky: cx.sticky || (captioned && !above),
+            ..cx.clone()
+        };
+        self.blocks(x, rels, &g.content.0, &inner, None);
+        if captioned && !above {
+            self.flush_breaks(x);
+            self.caption(x, rels, g, &info, cx, false);
+        }
+    }
+
+    fn caption(
+        &mut self,
+        x: &mut Xml,
+        rels: &mut Rels,
+        g: &Figure,
+        info: &FigureInfo,
+        cx: &BlockCx,
+        above: bool,
+    ) {
+        let par = ParProps {
+            sticky: above.then_some(true),
+            ..ParProps::default()
+        };
+        let text = cx.text.clone();
+        let outer = BlockCx {
+            sticky: false,
+            ..cx.clone()
+        };
+        self.open_par(x, Some("Caption"), &text, &par, &outer, None, None);
+        let theme = &self.doc.theme;
+        let toc_id = self.bookmark_start(x, &info.bookmark);
+        let label = g
+            .label
+            .as_ref()
+            .and_then(|l| self.bookmarks.get(&l.0).cloned());
+        // The label covers the name and the number, so that a reference
+        // shows "Figure 3"; without a number it covers the caption.
+        let label_id = label.map(|name| self.bookmark_start(x, &name));
+        let mut label_open = label_id;
+        if let Some((n, switch)) = &info.number {
+            run_text(
+                x,
+                &format!("{} ", info.supplement),
+                &text,
+                RunExtra::default(),
+                theme,
+            );
+            field(
+                x,
+                &format!("SEQ {} \\* {switch}", info.seq),
+                n,
+                false,
+                &text,
+                RunExtra::default(),
+                theme,
+            );
+            if let Some(id) = label_open.take() {
+                Self::bookmark_end(x, id);
+            }
+            if g.caption.is_some() {
+                run_text(x, ": ", &text, RunExtra::default(), theme);
+            }
+        }
+        if let Some(c) = &g.caption {
+            self.inline(x, rels, &c.0, &text, None);
+        }
+        if let Some(id) = label_open {
+            Self::bookmark_end(x, id);
+        }
+        Self::bookmark_end(x, toc_id);
+        x.close("w:p");
     }
 
     fn link(&mut self, x: &mut Xml, rels: &mut Rels, link: &Link, base: &TextProps) {
@@ -1118,7 +1595,11 @@ impl<'a> Body<'a> {
         let mut attrs: Vec<(&str, String)> = Vec::new();
         match link.internal() {
             Some(label) => {
-                let name = self.bookmarks.get(label).cloned().unwrap_or_default();
+                let Some(name) = self.bookmarks.get(label).cloned() else {
+                    // Nothing to point at: the text stays, the link goes.
+                    self.inline(x, rels, &link.text.0, &props, None);
+                    return;
+                };
                 attrs.push(("w:anchor", name));
             }
             None => attrs.push(("r:id", rels.add(rel::HYPERLINK, &link.to, true))),
@@ -1138,16 +1619,61 @@ impl<'a> Body<'a> {
     // -----------------------------------------------------------------------
 
     fn toc(&mut self, x: &mut Xml, toc: &Toc, cx: &BlockCx) {
-        let entries: Vec<TocEntry> = self
-            .toc
-            .iter()
-            .filter(|e| e.level <= toc.depth)
-            .cloned()
-            .collect();
+        // A list of figures of one kind, or the headings.
+        let kind = toc
+            .target
+            .as_deref()
+            .filter(|k| !matches!(*k, "heading" | "headings"));
+        let entries: Vec<TocEntry> = match kind {
+            Some(kind) => self
+                .figures
+                .iter()
+                .filter(|f| f.kind == kind)
+                .map(|f| TocEntry {
+                    level: 1,
+                    number: None,
+                    title: f.text.clone(),
+                    bookmark: f.bookmark.clone(),
+                })
+                .collect(),
+            None => self
+                .toc
+                .iter()
+                .filter(|e| e.level <= toc.depth)
+                .cloned()
+                .collect(),
+        };
+        let instr = match kind {
+            Some(kind) => {
+                // The sequence the captions of this kind are counted in.
+                let seq = self
+                    .figures
+                    .iter()
+                    .find(|f| f.kind == kind)
+                    .map(|f| f.seq.clone())
+                    .unwrap_or_else(|| {
+                        let probe = Figure {
+                            kind: Some(kind.to_owned()),
+                            ..Figure::default()
+                        };
+                        let lang = self.doc.props.lang.as_ref().map(|l| l.0.as_str());
+                        seq_name(&probe.supplement(lang), kind)
+                    });
+                format!(" TOC \\h \\z \\c \"{seq}\" ")
+            }
+            None => format!(" TOC \\o \"1-{}\" \\h \\z \\u ", toc.depth),
+        };
         x.open("w:sdt", &[])
             .open("w:sdtPr", &[])
             .open("w:docPartObj", &[]);
-        x.val("w:docPartGallery", "Table of Contents");
+        x.val(
+            "w:docPartGallery",
+            if kind.is_some() {
+                "Table of Figures"
+            } else {
+                "Table of Contents"
+            },
+        );
         x.empty("w:docPartUnique", &[]);
         x.close("w:docPartObj")
             .close("w:sdtPr")
@@ -1162,7 +1688,6 @@ impl<'a> Body<'a> {
                 .close("w:r");
             x.close("w:p");
         }
-        let instr = format!(" TOC \\o \"1-{}\" \\h \\z \\u ", toc.depth);
         let field_start = |x: &mut Xml| {
             // Marked as out of date, so that Word works out the page
             // numbers when it opens the document.
@@ -1179,7 +1704,14 @@ impl<'a> Body<'a> {
         };
         let tab_at = cx.avail.to_string();
         for (i, entry) in entries.iter().enumerate() {
-            let style = format!("TOC{}", entry.level.clamp(1, 9));
+            if self.tick(x) {
+                return;
+            }
+            let style = if kind.is_some() {
+                "TableofFigures".to_owned()
+            } else {
+                format!("TOC{}", entry.level.clamp(1, 9))
+            };
             x.open("w:p", &[])
                 .open("w:pPr", &[])
                 .val("w:pStyle", &style);
@@ -1357,6 +1889,12 @@ impl<'a> Body<'a> {
             .inset
             .map_or(216, |s| s.left.0.twips() + s.right.0.twips());
         for (r, row) in rows.iter().enumerate() {
+            // Rows of empty cells are no blocks, but they are work and
+            // bytes all the same.
+            self.written += ncols;
+            if self.tick(x) {
+                return;
+            }
             let is_header = r < header_rows;
             x.open("w:tr", &[]);
             let mut trpr = Xml::fragment();
@@ -1381,6 +1919,7 @@ impl<'a> Body<'a> {
                 let slot = grid[r].get(c).copied().unwrap_or(Slot::Empty);
                 let (cell, span, merge): (Option<&Cell>, usize, Option<&str>) = match slot {
                     Slot::Start(i) => {
+                        let i = usize::from(i);
                         let cell = &row.cells[i].0;
                         let merge = (cell.rowspan > 1).then_some("restart");
                         (Some(cell), usize::from(cell.colspan), merge)
@@ -1450,6 +1989,9 @@ impl<'a> Body<'a> {
                 match cell {
                     Some(cell) => {
                         let mut text = cx.text.merged(&t.props).merged(&cell.props);
+                        if text.size.is_none() {
+                            text.size = cx.note_size;
+                        }
                         if is_header && !t.grid && t.style.is_none() && text.is_bold().is_none() {
                             text.bold = Some(true);
                         }
@@ -1461,6 +2003,8 @@ impl<'a> Body<'a> {
                             text,
                             align: cell.align.or(t.column_align.get(c).copied()),
                             gap: None,
+                            note_size: None,
+                            sticky: cx.sticky,
                             indent: 0,
                             avail: (width - own_pad).max(360),
                             list: None,
@@ -1513,6 +2057,21 @@ fn ends_without_paragraph(blocks: &[Block]) -> bool {
 }
 
 /// An empty paragraph one point high.
+/// The number of a note at the start of its text, and a space after it.
+fn note_mark(x: &mut Xml, kind: &str) {
+    let (style, mark) = if kind == "footnote" {
+        ("FootnoteReference", "w:footnoteRef")
+    } else {
+        ("EndnoteReference", "w:endnoteRef")
+    };
+    x.open("w:r", &[]).open("w:rPr", &[]);
+    x.val("w:rStyle", style).close("w:rPr");
+    x.empty(mark, &[]).close("w:r");
+    x.open("w:r", &[])
+        .leaf("w:t", &[("xml:space", "preserve")], " ")
+        .close("w:r");
+}
+
 fn tiny_par(x: &mut Xml) {
     x.open("w:p", &[]).open("w:pPr", &[]);
     x.empty(
@@ -1664,19 +2223,81 @@ pub fn run_text(
 
 /// Writes a field whose value Word works out, with a value to show until
 /// it does.
-pub fn simple_field(
+/// Writes a field: its code, and what it shows until Word works it out.
+/// A field marked `dirty` is worked out when Word opens the document.
+pub fn field(
     x: &mut Xml,
     code: &str,
     shown: &str,
+    dirty: bool,
     props: &TextProps,
     extra: RunExtra,
     theme: &crate::model::Theme,
 ) {
-    x.open("w:fldSimple", &[("w:instr", &format!(" {code} "))]);
+    // The long form with separate runs, as Word writes it itself: it
+    // is worked out anew on every page of a header.
+    let mut begin = vec![("w:fldCharType", "begin")];
+    if dirty {
+        begin.push(("w:dirty", "true"));
+    }
     x.open("w:r", &[]);
     rpr(x, props, extra, theme);
-    x.leaf("w:t", &[], shown);
-    x.close("w:r").close("w:fldSimple");
+    x.empty("w:fldChar", &begin).close("w:r");
+    x.open("w:r", &[]);
+    rpr(x, props, extra, theme);
+    x.leaf(
+        "w:instrText",
+        &[("xml:space", "preserve")],
+        &format!(" {code} "),
+    );
+    x.close("w:r");
+    // A field without a result has no separator either: Word shows
+    // stray letters of the code on the first page otherwise.
+    if !shown.is_empty() {
+        x.open("w:r", &[]);
+        rpr(x, props, extra, theme);
+        x.empty("w:fldChar", &[("w:fldCharType", "separate")])
+            .close("w:r");
+        x.open("w:r", &[]);
+        rpr(x, props, extra, theme);
+        x.leaf("w:t", &[("xml:space", "preserve")], shown);
+        x.close("w:r");
+    }
+    x.open("w:r", &[]);
+    rpr(x, props, extra, theme);
+    x.empty("w:fldChar", &[("w:fldCharType", "end")])
+        .close("w:r");
+}
+
+/// The code of a field, what it shows at first, and whether Word has to
+/// work it out when it opens the document.
+fn field_code(f: &crate::model::Field, doc: &Document) -> (String, String, bool) {
+    use crate::model::FieldName as N;
+    let info = &doc.info;
+    let picture = |code: &str| match &f.format {
+        // The format was checked: no quotes and no backslashes.
+        Some(format) => format!("{code} \\@ \"{format}\""),
+        None => code.to_owned(),
+    };
+    let text = |s: &Option<String>| s.clone().unwrap_or_default();
+    match f.name.unwrap_or(N::Date) {
+        // Word works dates out again whenever it opens the document.
+        N::Date => (picture("DATE"), String::new(), false),
+        N::Time => (picture("TIME"), String::new(), false),
+        N::Created => (picture("CREATEDATE"), String::new(), true),
+        N::Saved => (picture("SAVEDATE"), String::new(), true),
+        N::Printed => (picture("PRINTDATE"), String::new(), true),
+        N::Author => ("AUTHOR".into(), info.author.0.join("; "), false),
+        N::Title => ("TITLE".into(), text(&info.title), false),
+        N::Subject => ("SUBJECT".into(), text(&info.subject), false),
+        N::Keywords => ("KEYWORDS".into(), info.keywords.0.join(", "), false),
+        N::Company => ("DOCPROPERTY Company".into(), text(&info.company), false),
+        N::FileName => ("FILENAME".into(), String::new(), true),
+        N::SectionPages => ("SECTIONPAGES".into(), "1".into(), false),
+        N::Section => ("SECTION".into(), "1".into(), false),
+        // Built-in heading styles can be named by their level, in any
+        // language of Word.
+    }
 }
 
 /// The direction of a paragraph, for callers outside this module.

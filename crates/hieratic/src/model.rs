@@ -1,6 +1,7 @@
 //! The document model: what a document written in JSON may contain.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use serde_json::{Map, Value, json};
 
@@ -129,11 +130,40 @@ pub const BUILTIN_STYLES: &[(&str, &str, &str, StyleKind)] = &[
     ("toc7", "TOC7", "toc 7", StyleKind::Paragraph),
     ("toc8", "TOC8", "toc 8", StyleKind::Paragraph),
     ("toc9", "TOC9", "toc 9", StyleKind::Paragraph),
+    (
+        "toc_figures",
+        "TableofFigures",
+        "table of figures",
+        StyleKind::Paragraph,
+    ),
     ("strong", "Strong", "Strong", StyleKind::Character),
     ("emph", "Emphasis", "Emphasis", StyleKind::Character),
     ("link", "Hyperlink", "Hyperlink", StyleKind::Character),
+    (
+        "footnote_ref",
+        "FootnoteReference",
+        "footnote reference",
+        StyleKind::Character,
+    ),
+    (
+        "endnote_ref",
+        "EndnoteReference",
+        "endnote reference",
+        StyleKind::Character,
+    ),
     ("code_inline", "CodeChar", "Code Char", StyleKind::Character),
     ("table", "TableGrid", "Table Grid", StyleKind::Table),
+];
+
+/// Names of styles that every Word document has, in small letters.
+const RESERVED_STYLE_NAMES: &[&str] = &[
+    "default paragraph font",
+    "defaultparagraphfont",
+    "normal table",
+    "table normal",
+    "tablenormal",
+    "no list",
+    "nolist",
 ];
 
 /// Style names that set several built-in styles at once.
@@ -165,22 +195,39 @@ fn decode_style(v: &Value, want: StyleKind, cx: &mut Cx) -> Option<String> {
     } else {
         s.as_str()
     };
-    let mut names: Vec<&str> = cx
-        .style_names
-        .iter()
-        .filter(|(k, kind)| **kind == want.word() && !is_builtin_style(k))
-        .map(|(k, _)| k.as_str())
-        .collect();
-    names.extend(
-        BUILTIN_STYLES
+    // The names for the hint, worked out only when a hint is shown.
+    let hint = |cx: &Cx| {
+        if cx.full() {
+            return None;
+        }
+        let mut names: Vec<&str> = cx
+            .style_names
             .iter()
-            .filter(|(.., kind)| *kind == want)
-            .map(|(k, ..)| *k),
-    );
+            .filter(|(k, kind)| **kind == want.word() && !is_builtin_style(k))
+            .map(|(k, _)| k.as_str())
+            .collect();
+        names.extend(
+            BUILTIN_STYLES
+                .iter()
+                .filter(|(.., kind)| *kind == want)
+                .map(|(k, ..)| *k),
+        );
+        suggest(name, &names)
+    };
+    if GROUP_STYLES.contains(&name) {
+        // "heading" and "toc" set several styles at once; they are not
+        // styles a paragraph can have.
+        let hint = hint(cx);
+        cx.error(
+            format!("\"{name}\" stands for several styles at once and cannot be used as one"),
+            hint,
+        );
+        return None;
+    }
     match style_kind_of(name, cx) {
         Some(kind) if kind == want => Some(name.to_owned()),
         Some(kind) => {
-            let hint = suggest(name, &names);
+            let hint = hint(cx);
             cx.error(
                 format!(
                     "\"{}\" is a {} style; a {} style is needed here",
@@ -193,7 +240,7 @@ fn decode_style(v: &Value, want: StyleKind, cx: &mut Cx) -> Option<String> {
             None
         }
         None => {
-            let hint = suggest(name, &names);
+            let hint = hint(cx);
             cx.error(
                 format!("there is no style named \"{}\"", shorten(name)),
                 hint,
@@ -250,6 +297,17 @@ impl Decode for Label {
             cx.expected("a label", v);
             return None;
         };
+        let here = format!("{}/", cx.pointer());
+        if MARGIN_KEYS
+            .iter()
+            .any(|k| here.contains(k) || here.contains(&k.replace('_', "-")))
+        {
+            cx.error(
+                "a label cannot stand in a header or a footer",
+                Some("label an element in the text of the document".into()),
+            );
+            return None;
+        }
         cx.define_label(s);
         Some(Self(s.clone()))
     }
@@ -628,6 +686,16 @@ pub enum Inl {
     PageNumber,
     /// The number of pages.
     PageCount,
+    /// A note at the bottom of the page.
+    Footnote(Box<Note>),
+    /// A note at the end of the document.
+    Endnote(Box<Note>),
+    /// A field that Word fills in: a date, the title and so on.
+    Field(Box<Field>),
+    /// The heading current on the page.
+    RunningHeading(Box<RunningHeading>),
+    /// A reference to a labelled element.
+    Ref(Box<Ref>),
 }
 
 /// A run of text within a paragraph.
@@ -647,7 +715,13 @@ impl Inline {
                     Inl::Span(s) => walk(&s.text.0, out),
                     Inl::Link(l) => walk(&l.text.0, out),
                     Inl::Linebreak | Inl::Tab => out.push(' '),
-                    Inl::PageNumber | Inl::PageCount => {}
+                    Inl::PageNumber
+                    | Inl::PageCount
+                    | Inl::Footnote(_)
+                    | Inl::Endnote(_)
+                    | Inl::Field(_)
+                    | Inl::RunningHeading(_)
+                    | Inl::Ref(_) => {}
                 }
             }
         }
@@ -687,6 +761,136 @@ object! {
     flatten(props: TextProps)
 }
 
+keyword! {
+    /// What a field shows.
+    pub enum FieldName {
+        /// The date of today, whenever the document is opened.
+        Date = "date" | "today",
+        /// The time, whenever the document is opened.
+        Time = "time" | "now",
+        /// The date the document was created in Word.
+        Created = "created" | "create_date",
+        /// The date the document was last saved.
+        Saved = "saved" | "save_date",
+        /// The date the document was last printed.
+        Printed = "printed" | "print_date",
+        /// The author from the properties of the document.
+        Author = "author",
+        /// The title from the properties of the document.
+        Title = "title",
+        /// The subject from the properties of the document.
+        Subject = "subject",
+        /// The keywords from the properties of the document.
+        Keywords = "keywords",
+        /// The company from the properties of the document.
+        Company = "company",
+        /// The name of the file.
+        FileName = "file_name" | "filename",
+        /// The number of pages of the section.
+        SectionPages = "section_pages",
+        /// The number of the section.
+        Section = "section",
+    }
+}
+
+impl FieldName {
+    /// Whether the field shows a date or a time.
+    pub fn is_date(self) -> bool {
+        matches!(
+            self,
+            Self::Date | Self::Time | Self::Created | Self::Saved | Self::Printed
+        )
+    }
+}
+
+object! {
+    /// A field: text that Word works out, and keeps up to date.
+    pub struct Field {
+        /// What the field shows: date, time, created, saved, printed, author, title, subject, keywords, company, file_name, section_pages or section.
+        pub name: Option<FieldName>,
+        /// For dates and times: the picture, as in Word, for example "d MMMM yyyy" or "HH:mm".
+        pub format: Option<String>,
+    }
+    flatten(props: TextProps)
+    required(name)
+}
+
+object! {
+    /// The heading that is current on a page, for headers and footers: the
+    /// first heading that starts on the page, or else the last one before
+    /// it. Word works it out page by page.
+    pub struct RunningHeading {
+        /// The level of heading looked for, 1 to 9.
+        pub level: u8 = 1,
+        /// Whether the number of the heading is shown with it, when headings are numbered.
+        pub numbered: bool = true,
+    }
+    flatten(props: TextProps)
+}
+
+impl Field {
+    fn check(&self, cx: &mut Cx) {
+        let Some(name) = self.name else { return };
+        if let Some(format) = &self.format {
+            cx.key("format", |cx| {
+                if !name.is_date() {
+                    cx.error(
+                        "only dates and times have a format",
+                        Some("remove \"format\"".into()),
+                    );
+                } else if format.is_empty()
+                    || format.chars().count() > 60
+                    || !format
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || " .,/-:;'()".contains(c))
+                {
+                    cx.error(
+                        "a date format has 1 to 60 letters, digits, spaces and the signs . , / - : ; ' ( )",
+                        Some("write for example \"d MMMM yyyy\" or \"yyyy-MM-dd HH:mm\"".into()),
+                    );
+                }
+            });
+        }
+    }
+}
+
+keyword! {
+    /// What a reference shows.
+    pub enum RefForm {
+        /// The number of a numbered heading, the text of another heading, the name and number of a figure, and the page for anything else.
+        Normal = "normal" | "auto",
+        /// The number of a heading. Otherwise as "normal".
+        Number = "number",
+        /// The text of the element: the heading, the paragraph, or the name and number of a figure.
+        Text = "text",
+        /// The page the element is on.
+        Page = "page",
+    }
+}
+
+object! {
+    /// A reference to a labelled element. It is a field: Word keeps it up
+    /// to date when the document changes, and a click leads to the element.
+    pub struct Ref {
+        /// The label of the element.
+        pub to: String,
+        /// What is shown: "normal", "number", "text" or "page".
+        pub form: RefForm,
+    }
+    flatten(props: TextProps)
+    required(to)
+}
+
+object! {
+    /// A footnote or an endnote. Word numbers the notes and places them.
+    pub struct Note {
+        /// The note as blocks, for notes of several paragraphs.
+        pub content: Content,
+        /// The note as one paragraph of text, in place of "content".
+        pub text: Option<Inline>,
+    }
+}
+
 object! {
     /// A link to a web address or to a labelled element.
     pub struct Link {
@@ -711,23 +915,108 @@ impl Link {
     }
 }
 
+/// Checks the address of a link and gives it back in the form it is
+/// stored in: letters outside ASCII are written as bytes with "%".
+fn link_address(to: &str) -> Result<String, &'static str> {
+    const HINT: &str = "write an address that starts with https:, http:, mailto: or tel: and has no spaces, or \"#\" and a label of this document";
+    let lower = to.to_ascii_lowercase();
+    let Some(scheme) = LINK_SCHEMES.iter().find(|s| lower.starts_with(**s)) else {
+        return Err(HINT);
+    };
+    let rest = &to[scheme.len()..];
+    if to.len() > 2048 || to.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(HINT);
+    }
+    if rest.trim_matches('/').is_empty() {
+        return Err("the address ends after its first word; write all of it");
+    }
+    // Signs that turn text around or cannot be seen make an address look
+    // like another one.
+    let hidden = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{00AD}');
+    if to.chars().any(hidden) {
+        return Err("the address holds signs that cannot be seen; remove them");
+    }
+    if to.chars().any(|c| "\\\"<>^`{|}".contains(c)) {
+        return Err("an address has no \\ \" < > ^ ` { | }; write them as % and two hex digits");
+    }
+    // "%" starts two hex digits.
+    let bytes = to.as_bytes();
+    for (i, b) in bytes.iter().enumerate() {
+        if *b == b'%'
+            && !(bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
+        {
+            return Err(
+                "in an address \"%\" is followed by two hex digits; write a plain % as %25",
+            );
+        }
+    }
+    // Square brackets only around an IPv6 host.
+    if to.contains(['[', ']']) {
+        let host = rest
+            .strip_prefix("//")
+            .map(|r| r.split(['/', '?', '#']).next().unwrap_or(""));
+        let ok = host.is_some_and(|h| {
+            let h = h.rsplit('@').next().unwrap_or(h);
+            h.starts_with('[')
+                && h.find(']').is_some_and(|end| {
+                    h[1..end]
+                        .chars()
+                        .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
+                        && h[1..end].contains(':')
+                        && (h[end + 1..].is_empty() || h[end + 1..].starts_with(':'))
+                })
+                && to.matches('[').count() == 1
+                && to.matches(']').count() == 1
+        });
+        if !ok {
+            return Err(
+                "square brackets stand only around an IPv6 address; write them as %5B and %5D elsewhere",
+            );
+        }
+    }
+    let mut out = String::with_capacity(to.len());
+    for c in to.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            let mut buf = [0u8; 4];
+            for b in c.encode_utf8(&mut buf).bytes() {
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    if out.len() > 2048 {
+        return Err(HINT);
+    }
+    Ok(out)
+}
+
 fn check_link(link: &mut Link, cx: &mut Cx) {
     let to = link.to.trim().to_owned();
     if let Some(label) = to.strip_prefix('#') {
         cx.key("to", |cx| cx.refer(label));
-    } else {
-        let lower = to.to_ascii_lowercase();
-        let allowed = LINK_SCHEMES.iter().any(|s| lower.starts_with(s));
-        if !allowed || to.len() > 2048 || to.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        link.to = to;
+        return;
+    }
+    match link_address(&to) {
+        Ok(address) => {
+            // The text shown stays as written.
+            if link.text.0.is_empty() {
+                link.text.0.push(Inl::Text(to));
+            }
+            link.to = address;
+        }
+        Err(hint) => {
             cx.key("to", |cx| {
                 cx.error(
                     format!("\"{}\" cannot be the target of a link", shorten(&to)),
-                    Some("write an address that starts with https:, http:, mailto: or tel: and has no spaces, or \"#\" and a label of this document".into()),
+                    Some(hint.into()),
                 );
             });
+            link.to = to;
         }
     }
-    link.to = to;
 }
 
 const INLINE_ALIASES: &[(&str, &str)] = &[
@@ -750,6 +1039,7 @@ const INLINE_ALIASES: &[(&str, &str)] = &[
     ("pagenumber", "page_number"),
     ("pagecount", "page_count"),
     ("raw", "code"),
+    ("reference", "ref"),
 ];
 
 const INLINE_ONLY: &[(&str, &str)] = &[
@@ -758,6 +1048,17 @@ const INLINE_ONLY: &[(&str, &str)] = &[
     ("tab", "A tab."),
     ("page_number", "The number of the current page."),
     ("page_count", "The number of pages."),
+    ("footnote", "A note at the bottom of the page."),
+    ("endnote", "A note at the end of the document."),
+    (
+        "field",
+        "A field that Word fills in: a date, the title, the name of the file.",
+    ),
+    (
+        "running_heading",
+        "The heading current on a page, for headers and footers.",
+    ),
+    ("ref", "A reference to a labelled element."),
 ];
 
 const BLOCK_ELEMENTS: &[(&str, &str)] = &[
@@ -774,12 +1075,14 @@ const BLOCK_ELEMENTS: &[(&str, &str)] = &[
     ("code", "A block of code."),
     ("divider", "A horizontal line."),
     ("space", "Vertical space."),
+    ("figure", "Content with a numbered caption."),
 ];
 
 const BLOCK_ALIASES: &[(&str, &str)] = &[
     ("par", "paragraph"),
     ("p", "paragraph"),
     ("h", "heading"),
+    ("h1", "heading"),
     ("bullet_list", "list"),
     ("bullets", "list"),
     ("numbered_list", "enum"),
@@ -788,6 +1091,7 @@ const BLOCK_ALIASES: &[(&str, &str)] = &[
     ("column_break", "colbreak"),
     ("outline", "toc"),
     ("table_of_contents", "toc"),
+    ("contents", "toc"),
     ("blockquote", "quote"),
     ("raw", "code"),
     ("hr", "divider"),
@@ -880,7 +1184,43 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
             decode_map::<Empty>(map, cx, &["type"]);
             Some(Inl::PageCount)
         }
+        "field" => {
+            let field: Field = decode_map(map, cx, &["type"]);
+            field.check(cx);
+            Some(Inl::Field(Box::new(field)))
+        }
+        "running_heading" => {
+            let h: RunningHeading = decode_map(map, cx, &["type"]);
+            if !(1..=9).contains(&h.level) {
+                cx.key("level", |cx| {
+                    cx.error("headings have the levels 1 to 9", None);
+                });
+            }
+            Some(Inl::RunningHeading(Box::new(h)))
+        }
+        "ref" => {
+            let r: Ref = decode_map(map, cx, &["type"]);
+            let label = r.to.trim_start_matches('#').to_owned();
+            cx.key("to", |cx| cx.refer(&label));
+            Some(Inl::Ref(Box::new(Ref { to: label, ..r })))
+        }
+        "footnote" | "endnote" => {
+            let note = decode_note(map, cx)?;
+            Some(if tag == "footnote" {
+                Inl::Footnote(Box::new(note))
+            } else {
+                Inl::Endnote(Box::new(note))
+            })
+        }
         kind if SPAN_KINDS.iter().any(|(k, _)| *k == kind) => {
+            if map.contains_key("kind") {
+                cx.key("kind", |cx| {
+                    cx.error(
+                        "the kind of a piece of text is its \"type\"",
+                        Some(format!("remove \"kind\"; this element is a \"{kind}\"")),
+                    );
+                });
+            }
             let mut span: Span = decode_map(map, cx, &["type", "kind"]);
             span.kind = kind.to_owned();
             Some(Inl::Span(span))
@@ -899,10 +1239,73 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
     }
 }
 
+/// The keys under "page" that hold headers and footers.
+const MARGIN_KEYS: &[&str] = &[
+    "/page/header/",
+    "/page/footer/",
+    "/page/first_header/",
+    "/page/first_footer/",
+    "/page/even_header/",
+    "/page/even_footer/",
+];
+
+fn decode_note(map: &Map<String, Value>, cx: &mut Cx) -> Option<Note> {
+    if cx.in_note {
+        cx.error(
+            "a note cannot stand inside another note",
+            Some("put its text into the note it stands in".into()),
+        );
+        return None;
+    }
+    let here = format!("{}/", cx.pointer());
+    if MARGIN_KEYS
+        .iter()
+        .any(|k| here.contains(k) || here.contains(&k.replace('_', "-")))
+    {
+        cx.error(
+            "a note cannot stand in a header or a footer",
+            Some("Word allows notes in the text of the document only".into()),
+        );
+        return None;
+    }
+    cx.in_note = true;
+    let mut note: Note = decode_map(map, cx, &["type", "text"]);
+    if let Some(text) = map.get("text") {
+        if map.contains_key("content") {
+            cx.key("text", |cx| {
+                cx.error(
+                    "a note has \"text\" or \"content\", not both",
+                    Some("remove one of them".into()),
+                );
+            });
+        } else if let Some(inline) = cx.key("text", |cx| Inline::decode(text, cx)) {
+            note.content = Content(vec![par_of(inline)]);
+        }
+    }
+    cx.in_note = false;
+    if note.content.0.is_empty() {
+        cx.error(
+            "a note needs text",
+            Some("write for example {\"type\": \"footnote\", \"text\": \"…\"}".into()),
+        );
+        return None;
+    }
+    Some(note)
+}
+
 fn decode_inline_into(v: &Value, cx: &mut Cx, out: &mut Vec<Inl>) {
     match v {
-        Value::String(s) => out.push(Inl::Text(s.clone())),
-        Value::Number(n) => out.push(Inl::Text(n.to_string())),
+        // Every piece of text becomes a run in the file and counts.
+        Value::String(s) => {
+            if cx.count_element() {
+                out.push(Inl::Text(s.clone()));
+            }
+        }
+        Value::Number(n) => {
+            if cx.count_element() {
+                out.push(Inl::Text(n.to_string()));
+            }
+        }
         Value::Array(items) => {
             cx.nested(|cx| {
                 for (i, item) in items.iter().enumerate() {
@@ -935,9 +1338,16 @@ impl Decode for Inline {
                 let span = Span::schema(defs);
                 options.push(element_schema(kind, doc, span));
             }
-            options.push(element_schema("link", "A link.", Link::schema(defs)));
-            for (kind, doc) in &INLINE_ONLY[1..] {
-                options.push(element_schema(kind, doc, Empty::schema(defs)));
+            for (kind, doc) in INLINE_ONLY {
+                let body = match *kind {
+                    "link" => Link::schema(defs),
+                    "footnote" | "endnote" => Note::schema(defs),
+                    "field" => Field::schema(defs),
+                    "running_heading" => RunningHeading::schema(defs),
+                    "ref" => Ref::schema(defs),
+                    _ => Empty::schema(defs),
+                };
+                options.push(element_schema(kind, doc, body));
             }
             options.push(json!({ "type": "array", "items": { "$ref": "#/$defs/Inline" } }));
             json!({
@@ -997,6 +1407,8 @@ pub enum Block {
     Divider(Divider),
     /// Vertical space.
     Space(Space),
+    /// Content with a numbered caption.
+    Figure(Box<Figure>),
 }
 
 /// A sequence of blocks.
@@ -1103,7 +1515,156 @@ object! {
         pub title: Option<String>,
         /// How many heading levels are listed.
         pub depth: u8 = 3,
+        /// What is listed: "heading" by default, or the figures of one kind, such as "figure" or "table".
+        pub target: Option<String>,
     }
+}
+
+keyword! {
+    /// Where the caption of a figure stands.
+    pub enum CaptionPosition {
+        /// Under the content.
+        Below = "below" | "bottom",
+        /// Over the content.
+        Above = "above" | "top",
+    }
+}
+
+object! {
+    /// Content with a numbered caption: a picture, a table, a piece of
+    /// code. Word numbers the captions, and a list of figures collects them.
+    pub struct Figure {
+        /// What the figure shows.
+        pub content: Content,
+        /// The caption.
+        pub caption: Option<Inline>,
+        /// The kind, which is counted on its own: "figure", "table", or a word of your own such as "listing". A figure that holds only a table is a "table".
+        pub kind: Option<String>,
+        /// The word before the number, such as "Figure". By default the word for the kind in the language of the document.
+        pub supplement: Option<String>,
+        /// How the figure is numbered: "1" by default, "i", "I", "a" or "A"; "none" leaves the number out.
+        pub numbering: Option<FigureNumbering>,
+        /// Where the caption stands: "below", or "above", which is the default for tables.
+        pub caption_position: Option<CaptionPosition>,
+        /// A name by which the figure can be referred to.
+        pub label: Option<Label>,
+    }
+    required(content)
+}
+
+/// How a figure is numbered; `None` inside means not at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FigureNumbering(pub Option<PageNumbering>);
+
+impl Decode for FigureNumbering {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        if let Value::String(s) = v
+            && s.trim().eq_ignore_ascii_case("none")
+        {
+            return Some(Self(None));
+        }
+        PageNumberingSpec::decode(v, cx).map(|n| Self(Some(n.0)))
+    }
+
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "description": "How figures are numbered: \"1\", \"i\", \"I\", \"a\", \"A\", or \"none\".", "enum": ["1", "i", "I", "a", "A", "none"] })
+    }
+}
+
+/// The words for figures and tables in the languages Hieratic knows.
+const SUPPLEMENTS: &[(&str, &str, &str)] = &[
+    ("en", "Figure", "Table"),
+    ("de", "Abbildung", "Tabelle"),
+    ("fr", "Figure", "Tableau"),
+    ("es", "Figura", "Tabla"),
+    ("it", "Figura", "Tabella"),
+    ("pt", "Figura", "Tabela"),
+    ("nl", "Figuur", "Tabel"),
+    ("pl", "Rysunek", "Tabela"),
+    ("sv", "Figur", "Tabell"),
+    ("da", "Figur", "Tabel"),
+];
+
+impl Figure {
+    /// The kind: given, or worked out from the content.
+    pub fn kind(&self) -> &str {
+        match &self.kind {
+            Some(k) => k,
+            None if matches!(self.content.0.as_slice(), [Block::Table(_)]) => "table",
+            None => "figure",
+        }
+    }
+
+    /// The word before the number, for a document in the language `lang`.
+    pub fn supplement(&self, lang: Option<&str>) -> String {
+        if let Some(s) = &self.supplement {
+            return s.clone();
+        }
+        let kind = self.kind();
+        let lang = lang.unwrap_or("en").to_ascii_lowercase();
+        let words = SUPPLEMENTS
+            .iter()
+            .find(|(l, ..)| lang.starts_with(l))
+            .unwrap_or(&SUPPLEMENTS[0]);
+        match kind {
+            "figure" => words.1.to_owned(),
+            "table" => words.2.to_owned(),
+            other => {
+                let mut c = other.chars();
+                c.next().map_or_else(String::new, |f| {
+                    f.to_uppercase()
+                        .chain(c)
+                        .collect::<String>()
+                        .replace('_', " ")
+                })
+            }
+        }
+    }
+
+    /// The format of the number, or `None` for a figure without a number.
+    pub fn number_format(&self) -> Option<PageNumbering> {
+        match self.numbering {
+            Some(FigureNumbering(n)) => n,
+            None => Some(PageNumbering::Decimal),
+        }
+    }
+
+    /// Whether the caption stands above the content.
+    pub fn caption_above(&self) -> bool {
+        match self.caption_position {
+            Some(p) => p == CaptionPosition::Above,
+            None => self.kind() == "table",
+        }
+    }
+
+    fn check(&self, cx: &mut Cx) {
+        if let Some(kind) = &self.kind
+            && !valid_kind(kind)
+        {
+            cx.key("kind", |cx| {
+                cx.error_hint(
+                    format!("\"{}\" cannot be the kind of a figure", shorten(kind)),
+                    "use up to 30 small letters, digits or \"_\", starting with a letter, such as \"figure\", \"table\" or \"listing\"",
+                );
+            });
+        }
+        if let Some(s) = &self.supplement
+            && (s.chars().count() > 40 || s.chars().any(char::is_control))
+        {
+            cx.key("supplement", |cx| {
+                cx.error("the word before the number has at most 40 characters", None);
+            });
+        }
+    }
+}
+
+/// Whether `kind` can name a kind of figure.
+pub fn valid_kind(kind: &str) -> bool {
+    kind.len() <= 30
+        && kind.starts_with(|c: char| c.is_ascii_lowercase())
+        && kind
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 object! {
@@ -1212,6 +1773,10 @@ pub struct CellSpec(pub Cell);
 
 impl Decode for CellSpec {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        // Every cell counts, also an empty one.
+        if !cx.count_element() {
+            return None;
+        }
         if let Value::Object(map) = v {
             let is_cell = match map.get("type") {
                 Some(Value::String(t)) => t == "cell",
@@ -1270,6 +1835,10 @@ pub struct RowSpec(pub Row);
 
 impl Decode for RowSpec {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        // Every row counts, also an empty one.
+        if !cx.count_element() {
+            return None;
+        }
         match v {
             Value::Array(_) => Vec::<CellSpec>::decode(v, cx).map(|cells| {
                 Self(Row {
@@ -1433,7 +2002,7 @@ object! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Slot {
     /// The cell with this index in its row starts here.
-    Start(usize),
+    Start(u8),
     /// A cell from a row above continues here; it is this many columns wide.
     Continue(u8),
     /// Nothing was given for this place.
@@ -1464,36 +2033,49 @@ impl Table {
         // For each column: how many more rows a cell from above covers, and
         // how wide that cell is.
         let mut open: Vec<(u16, u8)> = vec![(0, 0); limit];
+        // One past the last column a cell from above still covers.
+        let mut open_end = 0;
         let mut width = fixed.unwrap_or(0);
         for row in &rows {
-            let mut slots = vec![Slot::Empty; limit];
+            // A row is as wide as what hangs into it from above and its
+            // own cells need, never wider: the memory follows the table,
+            // not the largest table there could be.
+            let own: usize = row.cells.iter().map(|c| usize::from(c.0.colspan)).sum();
+            let room = fixed.unwrap_or_else(|| (open_end + own).min(limit));
+            let mut slots = vec![Slot::Empty; room];
             let mut col = 0;
             // Places taken by cells from above.
             let mut c = 0;
-            while c < limit {
+            let mut still_open = 0;
+            while c < room.min(open_end) {
                 if open[c].0 > 0 {
                     let w = usize::from(open[c].1).max(1);
                     slots[c] = Slot::Continue(open[c].1);
-                    for s in slots.iter_mut().take((c + w).min(limit)).skip(c + 1) {
+                    for s in slots.iter_mut().take((c + w).min(room)).skip(c + 1) {
                         *s = Slot::Covered;
                     }
                     for o in open.iter_mut().take((c + w).min(limit)).skip(c) {
                         o.0 -= 1;
+                        if o.0 > 0 {
+                            still_open = (c + w).min(limit);
+                        }
                     }
                     c += w;
                 } else {
                     c += 1;
                 }
             }
+            open_end = still_open;
             for (i, cell) in row.cells.iter().enumerate() {
-                while col < limit && slots[col] != Slot::Empty {
+                while col < room && slots[col] != Slot::Empty {
                     col += 1;
                 }
                 let span = usize::from(cell.0.colspan);
-                if col + span > limit || slots[col..col + span].iter().any(|s| *s != Slot::Empty) {
+                if col + span > room || slots[col..col + span].iter().any(|s| *s != Slot::Empty) {
                     break;
                 }
-                slots[col] = Slot::Start(i);
+                // At most 63 cells fit, so the index fits a byte.
+                slots[col] = Slot::Start(i as u8);
                 for s in &mut slots[col + 1..col + span] {
                     *s = Slot::Covered;
                 }
@@ -1502,6 +2084,7 @@ impl Table {
                     for o in &mut open[col + 1..col + span] {
                         *o = (cell.0.rowspan - 1, 0);
                     }
+                    open_end = open_end.max(col + span);
                 }
                 col += span;
             }
@@ -1514,7 +2097,7 @@ impl Table {
         }
         let width = width.max(1);
         for slots in &mut grid {
-            slots.truncate(width);
+            slots.resize(width, Slot::Empty);
         }
         (grid, width)
     }
@@ -1549,19 +2132,31 @@ impl Table {
                 ("rows", r - header_len)
             };
             if placed < row.cells.len() {
+                // Either the row is full, or there is room but not side
+                // by side, because cells from the rows above are in the way.
+                let taken = grid[r].iter().filter(|s| **s != Slot::Empty).count();
+                let wanted = usize::from(row.cells[placed].0.colspan);
+                let full = taken + wanted > limit;
                 cx.key(key, |cx| {
                     cx.index(index, |cx| {
                         cx.index(placed, |cx| {
-                            cx.error(
-                                format!(
-                                    "this cell does not fit: the row is full after {limit} columns"
-                                ),
-                                Some(if fixed.is_some() {
-                                    "add a column to \"columns\", or remove the cell".into()
-                                } else {
-                                    format!("a table has at most {MAX_COLUMNS} columns")
-                                }),
-                            );
+                            if full {
+                                cx.error(
+                                    format!(
+                                        "this cell does not fit: the row is full after {limit} columns"
+                                    ),
+                                    Some(if fixed.is_some() {
+                                        "add a column to \"columns\", or remove the cell".into()
+                                    } else {
+                                        format!("a table has at most {MAX_COLUMNS} columns")
+                                    }),
+                                );
+                            } else {
+                                cx.error(
+                                    "this cell does not fit: cells that span rows from above are in its way",
+                                    Some("a cell that spans columns needs free places side by side; check \"colspan\" here and \"rowspan\" in the rows above".into()),
+                                );
+                            }
                         });
                     });
                 });
@@ -1988,6 +2583,15 @@ impl PageSetup {
                 cx.key("columns", |cx| {
                     cx.error("the columns would be narrower than half an inch", None);
                 });
+            } else if let Some(gap) = self.column_gutter
+                && self.text_width() - gap.0.twips() * (i32::from(n) - 1) < i32::from(n) * 720
+            {
+                cx.key("column_gutter", |cx| {
+                    cx.error(
+                        "with this much space between them the columns would be narrower than half an inch",
+                        Some("make the space smaller, or use fewer columns".into()),
+                    );
+                });
             }
         }
         if let Some(n) = self.number_start
@@ -2107,16 +2711,22 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         "section" => {
             // Sections are entries of the content of the document itself.
             let path = cx.pointer();
-            let top = path
-                .strip_prefix("/content/")
-                .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()));
-            if !top {
+            // Either one of the entries of the content, or all of it.
+            let index = if path == "/content" {
+                Some(None)
+            } else {
+                path.strip_prefix("/content/")
+                    .filter(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+                    .map(|rest| rest.parse::<usize>().ok())
+            };
+            let Some(index) = index else {
                 cx.error(
                     "a section stands at the top level of the content",
                     Some("move it out of the element it is in".into()),
                 );
                 return None;
-            }
+            };
+            cx.section_places.push(index);
             cx.sections += 1;
             if cx.sections > MAX_SECTIONS {
                 if cx.sections == MAX_SECTIONS + 1 {
@@ -2143,6 +2753,16 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                 return None;
             }
             let t: Toc = decode_map(map, cx, skip);
+            if let Some(of) = &t.target
+                && !valid_kind(of)
+            {
+                cx.key("target", |cx| {
+                    cx.error_hint(
+                        format!("\"{}\" is not a kind of figure", shorten(of)),
+                        "write \"figure\", \"table\", or the kind you gave your figures",
+                    );
+                });
+            }
             if !(1..=9).contains(&t.depth) {
                 cx.key("depth", |cx| {
                     cx.error("a table of contents lists 1 to 9 levels", None);
@@ -2158,6 +2778,11 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         }
         "divider" => Block::Divider(decode_map(map, cx, skip)),
         "space" => Block::Space(decode_map(map, cx, skip)),
+        "figure" => {
+            let f: Figure = decode_map(map, cx, skip);
+            f.check(cx);
+            Block::Figure(Box::new(f))
+        }
         _ => return None,
     })
 }
@@ -2199,7 +2824,9 @@ fn is_inline_only(v: &Value) -> bool {
 fn decode_block(v: &Value, cx: &mut Cx) -> Option<Block> {
     match v {
         Value::String(_) | Value::Number(_) | Value::Array(_) => {
-            if !cx.count_element() {
+            // A plain string is one element; the pieces of an array are
+            // counted one by one, and the paragraph they make as well.
+            if v.is_array() && !cx.count_element() {
                 return None;
             }
             Inline::decode(v, cx).map(par_of)
@@ -2274,6 +2901,7 @@ fn block_schema(defs: &mut Defs) -> Value {
                 "code" => Code::schema(defs),
                 "divider" => Divider::schema(defs),
                 "space" => Space::schema(defs),
+                "figure" => Figure::schema(defs),
                 _ => Empty::schema(defs),
             };
             options.push(element_schema(tag, doc, body));
@@ -2508,6 +3136,112 @@ fn check_info(info: &Info, cx: &mut Cx) {
     }
 }
 
+/// How notes are numbered: the name of the format in WordprocessingML.
+/// Like a page numbering it keeps its case: "i" and "I" differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoteNumbering(pub &'static str);
+
+impl Decode for NoteNumbering {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        if let Value::String(s) = v
+            && matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "*" | "symbols" | "chicago"
+            )
+        {
+            return Some(Self("chicago"));
+        }
+        PageNumberingSpec::decode(v, cx).map(|n| Self(n.0.fmt()))
+    }
+
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "description": "How notes are numbered: \"1\", \"i\", \"I\", \"a\", \"A\", or \"*\" for the signs *, †, ‡, §.", "enum": ["1", "i", "I", "a", "A", "*"] })
+    }
+}
+
+keyword! {
+    /// When the numbers of notes start again.
+    pub enum NoteRestart {
+        /// Never: the notes are numbered through the document.
+        Never = "never" | "continuous",
+        /// In every section.
+        Section = "section",
+        /// On every page. For footnotes only.
+        Page = "page",
+    }
+}
+
+keyword! {
+    /// Where notes stand.
+    pub enum NotePosition {
+        /// Footnotes: at the bottom of the page.
+        PageBottom = "page_bottom" | "bottom",
+        /// Footnotes: right under the text.
+        BeneathText = "beneath_text" | "text",
+        /// Endnotes: at the end of the document.
+        DocumentEnd = "document_end" | "document",
+        /// Endnotes: at the end of each section.
+        SectionEnd = "section_end" | "section",
+    }
+}
+
+object! {
+    /// How the footnotes or the endnotes of the document are numbered and
+    /// where they stand. Word's own defaults apply to what is left out.
+    pub struct NoteSetup {
+        /// The numbers: "1", "i", "I", "a", "A" or "*" for the signs *, †, ‡, §.
+        pub numbering: Option<NoteNumbering>,
+        /// The number of the first note.
+        pub start: Option<u32>,
+        /// When the numbers start again: "never", "section" or, for footnotes, "page".
+        pub restart: Option<NoteRestart>,
+        /// Footnotes: "page_bottom" or "beneath_text". Endnotes: "document_end" or "section_end".
+        pub position: Option<NotePosition>,
+    }
+}
+
+impl NoteSetup {
+    fn check(&self, endnotes: bool, cx: &mut Cx) {
+        if self.start.is_some_and(|s| !(1..=16383).contains(&s)) {
+            cx.key("start", |cx| {
+                cx.error("the first note has a number from 1 to 16383", None);
+            });
+        }
+        if endnotes && self.restart == Some(NoteRestart::Page) {
+            cx.key("restart", |cx| {
+                cx.error(
+                    "endnotes cannot start again on every page",
+                    Some("use \"section\" or \"never\"".into()),
+                );
+            });
+        }
+        let wrong = match self.position {
+            Some(NotePosition::PageBottom | NotePosition::BeneathText) => endnotes,
+            Some(NotePosition::DocumentEnd | NotePosition::SectionEnd) => !endnotes,
+            None => false,
+        };
+        if wrong {
+            cx.key("position", |cx| {
+                cx.error(
+                    if endnotes {
+                        "endnotes stand at the end of the document or of the section"
+                    } else {
+                        "footnotes stand at the bottom of the page or beneath the text"
+                    },
+                    Some(
+                        if endnotes {
+                            "use \"document_end\" or \"section_end\""
+                        } else {
+                            "use \"page_bottom\" or \"beneath_text\""
+                        }
+                        .into(),
+                    ),
+                );
+            });
+        }
+    }
+}
+
 object! {
     /// A document.
     pub struct Document {
@@ -2521,6 +3255,10 @@ object! {
         pub theme: Theme,
         /// Styles by name.
         pub styles: BTreeMap<String, Style>,
+        /// How footnotes are numbered and where they stand.
+        pub footnotes: NoteSetup,
+        /// How endnotes are numbered and where they stand.
+        pub endnotes: NoteSetup,
         /// The content.
         pub content: Content,
     }
@@ -2561,6 +3299,8 @@ impl Document {
         cx.key("info", |cx| check_info(&doc.info, cx));
         cx.key("page", |cx| doc.page.check(cx));
         cx.key("theme", |cx| doc.theme.check(cx));
+        cx.key("footnotes", |cx| doc.footnotes.check(false, cx));
+        cx.key("endnotes", |cx| doc.endnotes.check(true, cx));
         check_par_props(&doc.par, cx);
         cx.key("styles", |cx| doc.check_styles(cx));
         cx.key("content", |cx| doc.check_sections(cx));
@@ -2582,6 +3322,12 @@ impl Document {
             .map(String::as_str)
             .chain(BUILTIN_STYLES.iter().map(|(k, ..)| *k))
             .collect();
+        // The first style of each name, capital letters aside.
+        let mut lowered: BTreeMap<String, &str> = BTreeMap::new();
+        for name in self.styles.keys() {
+            lowered.entry(name.trim().to_lowercase()).or_insert(name);
+        }
+        let limit = self.styles.len() + BUILTIN_STYLES.len() + 2;
         for (name, style) in &self.styles {
             cx.key(name, |cx| {
                 let builtin = BUILTIN_STYLES.iter().find(|(k, ..)| k == name);
@@ -2617,45 +3363,151 @@ impl Document {
                             cx.error_hint(msg, "write a pattern such as \"1.1\" or \"1.a)\"");
                         });
                     }
+                let group = GROUP_STYLES.contains(&name.as_str());
+                let own_kind = builtin.map_or(style.kind.unwrap_or_default(), |(.., k)| *k);
+                // Word tells styles apart by name without regard to case,
+                // and knows its built-in styles by their names.
+                let lower = name.trim().to_lowercase();
+                if name.trim().is_empty() || name.trim() != name {
+                    cx.error(
+                        "the name of a style has no spaces at its start or end and is not empty",
+                        None,
+                    );
+                } else if builtin.is_none() && !group {
+                    let word_name = BUILTIN_STYLES.iter().find(|(_, id, shown, _)| {
+                        id.to_lowercase() == lower || shown.to_lowercase() == lower
+                    });
+                    let reserved = RESERVED_STYLE_NAMES.contains(&lower.as_str())
+                        || (lower.starts_with("heading") && lower.ends_with("unlisted"));
+                    if let Some((key, ..)) = word_name {
+                        cx.error(
+                            format!("\"{}\" is the name Word gives a built-in style", shorten(name)),
+                            Some(format!("to change that style, name it \"{key}\"")),
+                        );
+                    } else if reserved {
+                        cx.error(
+                            format!("\"{}\" is a name Word keeps for itself", shorten(name)),
+                            Some("choose another name".into()),
+                        );
+                    } else if lowered.get(&lower).is_some_and(|first| *first != name.as_str()) {
+                        cx.error(
+                            format!(
+                                "the styles \"{}\" and \"{}\" differ only in capital letters",
+                                shorten(lowered[&lower]),
+                                shorten(name)
+                            ),
+                            Some("Word would take them for one style; rename one".into()),
+                        );
+                    }
+                }
                 for (key, target) in [("extends", &style.extends), ("next", &style.next)] {
                     let Some(target) = target else { continue };
                     let target = if target == "paragraph" { "normal" } else { target };
-                    if !names.contains(&target) {
-                        cx.key(key, |cx| {
+                    cx.key(key, |cx| {
+                        if group && name != "paragraph" {
                             cx.error(
-                                format!("there is no style named \"{}\"", shorten(target)),
-                                suggest(target, &names),
+                                format!("\"{name}\" sets several styles at once and has no \"{key}\""),
+                                Some(format!("set \"{key}\" in the styles themselves, such as \"{name}1\"")),
                             );
-                        });
-                    }
+                        } else if key == "extends" && matches!(name.as_str(), "normal" | "paragraph") {
+                            cx.error(
+                                "every other paragraph style builds on \"normal\"; it cannot build on one of them",
+                                Some("remove \"extends\"".into()),
+                            );
+                        } else if GROUP_STYLES.contains(&target) {
+                            cx.error(
+                                format!("\"{target}\" stands for several styles at once and cannot be used as one"),
+                                Some(format!("name one of them, such as \"{target}1\"")),
+                            );
+                        } else if !names.contains(&target) {
+                            let hint = cx.suggest(target, &names);
+                            cx.error(format!("there is no style named \"{}\"", shorten(target)), hint);
+                        } else if key == "next" && own_kind != StyleKind::Paragraph {
+                            cx.error(
+                                "only a paragraph style names the style that follows it",
+                                Some("remove \"next\"".into()),
+                            );
+                        } else {
+                            let target_kind = style_kind_of(target, cx).unwrap_or_default();
+                            let want = if key == "next" { StyleKind::Paragraph } else { own_kind };
+                            if target_kind != want {
+                                cx.error(
+                                    format!(
+                                        "\"{}\" is a {} style; a {} style is needed here",
+                                        shorten(target),
+                                        target_kind.word(),
+                                        want.word()
+                                    ),
+                                    None,
+                                );
+                            }
+                        }
+                    });
                 }
                 check_par_props(&style.par, cx);
-                // A chain of "extends" must end.
-                let mut seen = vec![name.as_str()];
-                let mut at = style.extends.as_deref();
-                while let Some(base) = at {
-                    if seen.contains(&base) {
-                        cx.key("extends", |cx| {
-                            cx.error(
-                                "the style extends itself by way of other styles",
-                                Some("break the circle".into()),
-                            );
-                        });
-                        break;
+                // A chain of "extends" must end. The styles Word builds on
+                // without being told count as well: every paragraph style
+                // builds on "normal".
+                if style.extends.is_some() && !matches!(name.as_str(), "normal" | "paragraph") {
+                    let mut at = self.base_of(name);
+                    let mut steps = 0;
+                    while let Some(base) = at {
+                        steps += 1;
+                        if base == name || steps > limit {
+                            cx.key("extends", |cx| {
+                                cx.error(
+                                    "the style extends itself by way of other styles",
+                                    Some("break the circle".into()),
+                                );
+                            });
+                            break;
+                        }
+                        at = self.base_of(base);
                     }
-                    seen.push(base);
-                    at = self.styles.get(base).and_then(|s| s.extends.as_deref());
                 }
             });
         }
     }
 
+    /// The style `name` builds on: the one it names, or the one Word
+    /// assumes.
+    fn base_of<'a>(&'a self, name: &str) -> Option<&'a str> {
+        let name = if name == "paragraph" { "normal" } else { name };
+        let style = self.styles.get(name).or_else(|| {
+            (name == "normal")
+                .then(|| self.styles.get("paragraph"))
+                .flatten()
+        });
+        if let Some(base) = style.and_then(|s| s.extends.as_deref()) {
+            return Some(if base == "paragraph" { "normal" } else { base });
+        }
+        let builtin = BUILTIN_STYLES.iter().find(|(k, ..)| *k == name);
+        let kind = builtin.map_or_else(
+            || style.and_then(|s| s.kind).unwrap_or_default(),
+            |(.., k)| *k,
+        );
+        match (name, kind) {
+            ("normal", _) => None,
+            ("toc_heading", _) => Some("heading1"),
+            (_, StyleKind::Paragraph) => Some("normal"),
+            (_, StyleKind::Table) if builtin.is_none() => Some("table"),
+            _ => None,
+        }
+    }
+
     fn check_sections(&self, cx: &mut Cx) {
-        for (i, block) in self.content.0.iter().enumerate() {
-            if let Block::Section(s) = block {
-                cx.index(i, |cx| {
-                    cx.key("page", |cx| self.page.merged(&s.page).check(cx))
-                });
+        // The place of each section in the JSON, which is not always its
+        // place among the blocks: entries that were refused are missing.
+        let places = std::mem::take(&mut cx.section_places);
+        let sections = self.content.0.iter().filter_map(|b| match b {
+            Block::Section(s) => Some(s),
+            _ => None,
+        });
+        for (s, place) in sections.zip(places) {
+            let check = |cx: &mut Cx| cx.key("page", |cx| self.page.merged(&s.page).check(cx));
+            match place {
+                Some(i) => cx.index(i, check),
+                None => check(cx),
             }
         }
     }
