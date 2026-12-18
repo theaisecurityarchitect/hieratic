@@ -171,7 +171,7 @@ fn watermarks_follow_sections_and_headers() {
                 .to_owned();
             assert_eq!(
                 letters,
-                "font-family:\"Arial\";font-size:1pt;font-weight:bold;font-style:italic"
+                "font-family:\"Arial\";font-size:12pt;font-weight:bold;font-style:italic"
             );
             // The paragraph that carries it takes next to no room.
             let first = &header.descendants("w:p")[0];
@@ -217,7 +217,7 @@ fn what_is_wrong_with_a_watermark_is_said() {
     assert_eq!(path.attr("string"), Some("A\"<&>"));
     assert_eq!(
         path.attr("style"),
-        Some("font-family:\"Arix:y\";font-size:1pt")
+        Some("font-family:\"Arix:y\";font-size:36pt")
     );
 }
 

@@ -247,6 +247,25 @@ fn pictures_are_handed_over_by_name() {
     let (code, _, err) = run(&["render", "-", "-o", "-", "--file", "logo="], doc);
     assert_eq!(code, 2);
     assert!(err.contains("no path follows"), "{err}");
+    // The option and its value in one word.
+    let joined = format!("--file=logo={png}");
+    let whole = format!("--file={png}");
+    let (code, out, err) = run(&["render", "-", "--output=-", &whole, &joined], doc);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with(b"PK"));
+    let (code, _, err) = run(&["render", "-", "-o", "-", "--file="], doc);
+    assert_eq!(code, 2);
+    assert!(err.contains("--file needs a file name"), "{err}");
+    // A name with a "/" in it is no name; the path it would make is not there.
+    let wrong = format!("img/logo={png}");
+    let (code, _, err) = run(&["render", "-", "-o", "-", "--file", &wrong], doc);
+    assert_eq!(code, 2);
+    assert!(err.contains("a name has no \"/\" in it"), "{err}");
+    // A name that is too long, and too many names, are told apart.
+    let long = format!("{}={png}", "n".repeat(300));
+    let (code, _, err) = run(&["render", "-", "-o", "-", "--file", &long], doc);
+    assert_eq!(code, 2);
+    assert!(err.contains("more than 255 bytes"), "{err}");
     // A file whose own name has a "=" is taken whole.
     std::fs::write(
         dir.join("a=b.png"),

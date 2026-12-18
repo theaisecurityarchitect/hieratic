@@ -72,6 +72,20 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                     .ok_or_else(|| format!("{arg} needs a file name"))?
                     .clone(),
             ),
+            flag if flag.starts_with("--file=") => {
+                let spec = &flag["--file=".len()..];
+                if spec.is_empty() {
+                    return Err("--file needs a file name".into());
+                }
+                out.files.push(spec.to_owned());
+            }
+            flag if flag.starts_with("--output=") => {
+                let name = &flag["--output=".len()..];
+                if name.is_empty() {
+                    return Err("--output needs a file name".into());
+                }
+                out.output = Some(name.to_owned());
+            }
             "--json" => out.json = true,
             "-" => set_positional(&mut out, arg)?,
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
@@ -146,6 +160,13 @@ fn load_files(specs: &[String], limits: &Limits) -> Result<hieratic::Files, Stri
                 }
                 (name.to_owned(), path)
             }
+            Some((name, _))
+                if name.contains(['/', '\\']) && !std::path::Path::new(spec).exists() =>
+            {
+                return Err(format!(
+                    "--file {spec}: there is no such file; and if \"{name}\" is meant as a name, a name has no \"/\" in it"
+                ));
+            }
             _ => whole()?,
         };
         if path == "-" {
@@ -172,9 +193,16 @@ fn load_files(specs: &[String], limits: &Limits) -> Result<hieratic::Files, Stri
                 data
             }
         };
+        if name.len() > hieratic::picture::MAX_FILE_NAME {
+            return Err(format!(
+                "--file {spec}: the name has more than {} bytes; put a shorter one in front, as name=path",
+                hieratic::picture::MAX_FILE_NAME
+            ));
+        }
         if !files.insert(name.clone(), data) {
             return Err(format!(
-                "--file {spec}: the name \"{name}\" is too long, or there are too many files"
+                "--file {spec}: more than {} files were handed over",
+                hieratic::picture::MAX_FILES
             ));
         }
     }

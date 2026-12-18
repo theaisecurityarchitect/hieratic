@@ -809,7 +809,7 @@ fn custom_props(doc: &Document) -> String {
         match value {
             V::Text(s) => x.leaf("vt:lpwstr", &[], s),
             V::Int(n) => x.leaf("vt:i4", &[], &n.to_string()),
-            V::Number(n) => x.leaf("vt:r8", &[], &n.to_string()),
+            V::Number(n) => x.leaf("vt:r8", &[], &crate::model::number_text(*n)),
             V::Bool(b) => x.leaf("vt:bool", &[], if *b { "true" } else { "false" }),
             V::Date(d) => x.leaf("vt:filetime", &[], d),
         };

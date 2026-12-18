@@ -817,7 +817,7 @@ keyword! {
         /// The number of the section.
         Section = "section",
         /// A property of the document's own, from "custom" in "info". Named by "property".
-        Property = "property" | "custom",
+        Property = "property",
     }
 }
 
@@ -982,7 +982,10 @@ impl Decode for Choice {
             },
         };
         let fits = |s: &str| {
-            !s.trim().is_empty() && s.chars().count() <= 255 && !s.chars().any(char::is_control)
+            !s.trim().is_empty()
+                && s.chars().count() <= 255
+                && !s.chars().any(char::is_control)
+                && storable(s)
         };
         if !fits(&choice.text) || !fits(&choice.value) {
             cx.error("a choice has 1 to 255 characters on one line", None);
@@ -1101,7 +1104,9 @@ impl Control {
         }
     }
 
-    fn check(&self, cx: &mut Cx) -> bool {
+    /// `given` says that choices were written, even if none of them
+    /// could be read: then that is the one thing to say.
+    fn check(&self, cx: &mut Cx, given: bool) -> bool {
         use ControlKind as K;
         let mut ok = true;
         let mut wrong = |cx: &mut Cx, key: &str, message: String, hint: Option<&str>| {
@@ -1114,7 +1119,10 @@ impl Control {
             ("placeholder", &self.placeholder, 255),
         ] {
             if text.as_ref().is_some_and(|t| {
-                t.trim().is_empty() || t.chars().count() > most || t.chars().any(char::is_control)
+                t.trim().is_empty()
+                    || t.chars().count() > most
+                    || t.chars().any(char::is_control)
+                    || !storable(t)
             }) {
                 wrong(
                     cx,
@@ -1125,7 +1133,7 @@ impl Control {
             }
         }
         let choices = matches!(self.kind, K::Choice | K::Combo);
-        if choices && self.options.is_empty() {
+        if choices && self.options.is_empty() && !given {
             wrong(
                 cx,
                 "options",
@@ -1280,7 +1288,10 @@ fn check_signature(
     let mut ok = true;
     for (key, text, most) in [("author", author, 255), ("initials", initials, 9)] {
         if text.as_ref().is_some_and(|t| {
-            t.trim().is_empty() || t.chars().count() > most || t.chars().any(char::is_control)
+            t.trim().is_empty()
+                || t.chars().count() > most
+                || t.chars().any(char::is_control)
+                || !storable(t)
         }) {
             cx.key(key, |cx| {
                 cx.error(format!("this has 1 to {most} characters on one line"), None);
@@ -2020,26 +2031,7 @@ fn link_address(to: &str) -> Result<String, &'static str> {
     }
     // Signs that turn text around or cannot be seen make an address look
     // like another one.
-    let hidden = |c: char| {
-        matches!(
-            c,
-            '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2069}'
-                | '\u{FEFF}'
-                | '\u{00AD}'
-                | '\u{061C}'
-                | '\u{180B}'..='\u{180F}'
-                | '\u{034F}'
-                | '\u{115F}'
-                | '\u{1160}'
-                | '\u{3164}'
-                | '\u{FFA0}'
-                | '\u{FE00}'..='\u{FE0F}'
-                | '\u{E0000}'..='\u{E0FFF}'
-        )
-    };
-    if to.chars().any(hidden) {
+    if to.chars().any(hidden_sign) {
         return Err("the address holds signs that cannot be seen; remove them");
     }
     // A web address names a host, written in ASCII.
@@ -2338,6 +2330,15 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
             Some(Inl::PageCount)
         }
         "field" => {
+            if map.get("property").is_some_and(|v| !v.is_string()) {
+                cx.key("property", |cx| {
+                    cx.error_hint(
+                        "the name of a property is a text",
+                        "write the name as it stands under info.custom, in quotes",
+                    );
+                });
+                return None;
+            }
             let field: Field = decode_map(map, cx, &["type"]);
             field.check(cx);
             Some(Inl::Field(Box::new(field)))
@@ -2386,7 +2387,13 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
         }
         "control" => {
             let control: Control = decode_map(map, cx, &["type"]);
-            control.check(cx).then(|| Inl::Control(Box::new(control)))
+            let given = map
+                .get("options")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty());
+            control
+                .check(cx, given)
+                .then(|| Inl::Control(Box::new(control)))
         }
         "footnote" | "endnote" => {
             let note = decode_note(map, cx)?;
@@ -3771,7 +3778,17 @@ impl Decode for Watermark {
                 let (picture, _) = decode_image(&image, cx, false)?;
                 return Some(Self::Picture(Box::new(picture)));
             }
-            Value::Object(_) => WatermarkText::decode(v, cx)?,
+            Value::Object(map) => {
+                // One mistake, one message.
+                if !map.contains_key("text") {
+                    cx.error_hint(
+                        "a watermark needs a \"text\" or, for a picture, a \"src\"",
+                        "write for example {\"text\": \"DRAFT\"}; false takes the watermark away",
+                    );
+                    return None;
+                }
+                WatermarkText::decode(v, cx)?
+            }
             _ => {
                 cx.expected(
                     "a watermark: a text, an object with \"text\" or \"src\", or false",
@@ -3784,12 +3801,25 @@ impl Decode for Watermark {
         let count = text.text.chars().count();
         if text.text.trim().is_empty()
             || count > MAX_WATERMARK_CHARS
-            || text.text.chars().any(char::is_control)
+            || !storable(&text.text)
+            || text.text.chars().any(|c| c.is_control() || hidden_sign(c))
         {
             cx.error_hint(
-                format!("a watermark has 1 to {MAX_WATERMARK_CHARS} characters on one line"),
+                format!(
+                    "a watermark has 1 to {MAX_WATERMARK_CHARS} characters on one line, all of them to be seen"
+                ),
                 "write a short word such as \"DRAFT\"; false takes the watermark away",
             );
+            ok = false;
+        }
+        if text
+            .font
+            .as_ref()
+            .is_some_and(|f| !storable(&f.0) || f.0.chars().any(hidden_sign))
+        {
+            cx.key("font", |cx| {
+                cx.error("the name of a font has only signs that can be seen", None);
+            });
             ok = false;
         }
         if text.opacity.is_some_and(|o| !(0.0..=1.0).contains(&o)) {
@@ -3824,13 +3854,15 @@ impl Decode for Watermark {
         json!({
             "description": "What lies behind the text of every page: a text such as \"DRAFT\", an object with \"text\" and its looks, a picture as an object with \"src\" (and width, height, fit, opacity, rotate, crop, fallback), or false for none.",
             "anyOf": [
-                { "type": "string" },
-                { "type": "boolean" },
+                { "type": "string", "minLength": 1, "maxLength": MAX_WATERMARK_CHARS },
+                { "const": false },
                 text,
                 { "type": "object", "required": ["src"], "properties": {
                     "src": { "type": "string" },
-                    "width": {}, "height": {}, "fit": {}, "opacity": { "type": "number" },
-                    "rotate": { "type": "number" }, "crop": {}, "fallback": { "type": "string" }
+                    "width": {}, "height": {}, "fit": {},
+                    "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "rotate": { "type": "number", "minimum": -360, "maximum": 360 },
+                    "crop": {}, "fallback": { "type": "string" }
                 }, "additionalProperties": false }
             ]
         })
@@ -4589,12 +4621,52 @@ impl CustomValue {
         match self {
             Self::Text(s) => s.clone(),
             Self::Int(n) => n.to_string(),
-            Self::Number(n) => n.to_string(),
+            Self::Number(n) => number_text(*n),
             Self::Bool(true) => "Y".into(),
             Self::Bool(false) => "N".into(),
             Self::Date(d) => d.get(..10).unwrap_or(d).to_owned(),
         }
     }
+}
+
+/// A number as text: written out where that is short, with an exponent
+/// where it would run to hundreds of digits.
+pub fn number_text(n: f64) -> String {
+    if n == 0.0 {
+        "0".to_owned()
+    } else if (1e-6..1e15).contains(&n.abs()) {
+        n.to_string()
+    } else {
+        format!("{n:e}")
+    }
+}
+
+/// Whether a file can hold every character of a text. The few it cannot
+/// hold would otherwise be left out without a word.
+pub fn storable(s: &str) -> bool {
+    s.chars().all(crate::xml::is_xml_char)
+}
+
+/// Whether a sign cannot be seen or turns the text around it, so that
+/// a text looks like another one.
+pub fn hidden_sign(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{034F}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{3164}'
+            | '\u{FFA0}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
 }
 
 /// The most properties of its own a document has.
@@ -4604,9 +4676,12 @@ impl Decode for CustomValue {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         match v {
             Value::String(s) => {
-                if s.chars().count() > 255 || s.chars().any(|c| c.is_control() && c != '\t') {
+                if s.chars().count() > 255
+                    || s.chars().any(|c| c.is_control() && c != '\t')
+                    || !storable(s)
+                {
                     cx.error(
-                        "the text of a property has at most 255 characters on one line",
+                        "the text of a property has at most 255 characters on one line, each of which a file can hold",
                         None,
                     );
                     return None;
@@ -4668,7 +4743,7 @@ keyword! {
     /// What readers may still do in a protected document.
     pub enum Protect {
         /// Nothing: the document is read only.
-        ReadOnly = "read_only" | "readonly",
+        ReadOnly = "read_only",
         /// Add comments.
         Comments = "comments",
         /// Change the text, with every change tracked.
@@ -4737,6 +4812,7 @@ fn check_info(info: &Info, cx: &mut Cx) {
                 if name.trim().is_empty()
                     || name.trim() != name
                     || name.chars().count() > 255
+                    || !storable(name)
                     || name
                         .chars()
                         .any(|c| c.is_control() || c == '"' || c == '\\')
@@ -5232,6 +5308,26 @@ impl Document {
                 schema.insert("minimum".into(), json!(least));
                 schema.insert("maximum".into(), json!(most));
             }
+        }
+        // The counts and lengths that are checked as well.
+        if let Some(Value::Object(custom)) = defs
+            .get_mut("Info")
+            .and_then(|d| d.get_mut("properties"))
+            .and_then(|p| p.get_mut("custom"))
+        {
+            custom.insert("maxProperties".into(), json!(MAX_CUSTOM_PROPERTIES));
+            custom.insert(
+                "propertyNames".into(),
+                json!({ "minLength": 1, "maxLength": 255 }),
+            );
+        }
+        if let Some(Value::Object(text)) = defs
+            .get_mut("WatermarkText")
+            .and_then(|d| d.get_mut("properties"))
+            .and_then(|p| p.get_mut("text"))
+        {
+            text.insert("minLength".into(), json!(1));
+            text.insert("maxLength".into(), json!(MAX_WATERMARK_CHARS));
         }
         json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",

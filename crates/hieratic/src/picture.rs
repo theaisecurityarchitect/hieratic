@@ -187,6 +187,28 @@ fn png(data: &[u8]) -> Option<Info> {
     })
 }
 
+/// Whether a PNG has picture data and its end. What follows the end does
+/// not matter.
+fn png_complete(data: &[u8]) -> bool {
+    let mut at = 8usize;
+    let mut has_data = false;
+    // Every step moves on by at least twelve bytes, so the loop ends.
+    loop {
+        let (Some(len), Some(kind)) = (be32(data, at), data.get(at + 4..at + 8)) else {
+            return false;
+        };
+        match kind {
+            b"IDAT" => has_data = true,
+            b"IEND" => return has_data && data.len() >= at + 12,
+            _ => {}
+        }
+        let Some(next) = at.checked_add(12).and_then(|n| n.checked_add(len as usize)) else {
+            return false;
+        };
+        at = next;
+    }
+}
+
 fn jpeg(data: &[u8]) -> Option<Info> {
     let mut dpi = None;
     let mut at = 2usize;
@@ -336,6 +358,10 @@ const NOTE_NAMESPACES: &[&str] = &[
     "http://web.resource.org/cc/",
     "http://purl.org/dc/elements/1.1/",
     "http://ns.adobe.com/",
+    "adobe:ns:meta/",
+    "http://www.openswatchbook.org/uri/2009/osb",
+    "http://vectornator.io",
+    "https://boxy-svg.com",
     "http://www.bohemiancoding.com/sketch/ns",
     "http://www.serif.com/",
     "http://www.figma.com/figma/ns",
@@ -355,20 +381,16 @@ fn is_note_namespace(uri: &str) -> bool {
 /// sheet and not one value, `note` that it is a note of a drawing program,
 /// where paths of files are common.
 fn svg_value(value: &str, sheet: bool, note: bool) -> Result<(), String> {
-    // White space and control characters are passed over when an address
-    // is read, so they are taken out before looking.
-    let mut text: String = value
+    // The white space and control characters of ASCII are passed over
+    // when an address is read, so they are taken out before looking.
+    // Other white space is not: it would be part of the address. Comments
+    // stay in as well: inside a text or an address they are no comments,
+    // and telling the two apart is the work of a whole CSS reader.
+    let text: String = value
         .chars()
-        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .filter(|c| !c.is_ascii_whitespace() && !c.is_ascii_control())
         .collect::<String>()
         .to_lowercase();
-    // What stands in a comment is not looked at by anyone.
-    while let Some(start) = text.find("/*") {
-        match text[start + 2..].find("*/") {
-            Some(end) => text.replace_range(start..start + 2 + end + 2, ""),
-            None => text.truncate(start),
-        }
-    }
     let loads = || {
         Err("the SVG loads or runs something; only references to its own parts, as \"url(#…)\", are allowed".to_owned())
     };
@@ -393,7 +415,9 @@ fn svg_value(value: &str, sheet: bool, note: bool) -> Result<(), String> {
     let mut rest = text.as_str();
     while let Some(at) = rest.find("url(") {
         rest = &rest[at + 4..];
-        if !rest.trim_start_matches(['\'', '"']).starts_with('#') {
+        // At most one quote stands before the name.
+        let name = rest.strip_prefix(['\'', '"']).unwrap_or(rest);
+        if !name.starts_with('#') {
             return loads();
         }
     }
@@ -414,7 +438,9 @@ fn svg_value(value: &str, sheet: bool, note: bool) -> Result<(), String> {
 
 /// Whether an address inside an SVG is a small bitmap carried along.
 fn svg_bitmap_address(value: &str) -> bool {
-    let lower = value.trim_start().to_ascii_lowercase();
+    let lower = value
+        .trim_start_matches(|c: char| c.is_ascii_whitespace())
+        .to_ascii_lowercase();
     [
         "data:image/png;base64,",
         "data:image/jpeg;base64,",
@@ -452,18 +478,26 @@ fn svg(data: &[u8]) -> Result<Info, String> {
             .ok_or("the SVG cannot be read: its first line does not end")?;
         let declaration = String::from_utf8_lossy(&after[..end]).to_ascii_lowercase();
         if let Some(at) = declaration.find("encoding") {
-            let named: String = declaration[at + 8..]
-                .chars()
-                .filter(|c| !c.is_whitespace() && !matches!(c, '=' | '"' | '\''))
-                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-                .collect();
-            if !matches!(named.as_str(), "utf-8" | "utf8" | "us-ascii" | "ascii") {
+            // The name stands between quotes after the "=".
+            let rest = declaration[at + 8..].trim_start();
+            let rest = rest.strip_prefix('=').unwrap_or(rest).trim_start();
+            let named = match rest.chars().next() {
+                Some(quote @ ('"' | '\'')) => rest[1..].split(quote).next().unwrap_or_default(),
+                _ => "",
+            };
+            if !matches!(named.trim(), "utf-8" | "utf8" | "us-ascii" | "ascii") {
                 return Err("the SVG must be stored as UTF-8".into());
             }
         }
         after = &after[end + 2..];
     }
-    if after.windows(2).any(|w| w == b"<?") {
+    // The packets Adobe programs wrap their notes in say nothing to a
+    // program that shows the picture.
+    let instruction = after
+        .windows(2)
+        .enumerate()
+        .any(|(i, w)| w == b"<?" && !after[i + 2..].starts_with(b"xpacket"));
+    if instruction {
         return Err(
             "the SVG holds a processing instruction (\"<?…?>\"); such pictures can load style sheets and are refused"
                 .into(),
@@ -499,10 +533,16 @@ fn svg(data: &[u8]) -> Result<Info, String> {
             None => (String::new(), name.to_owned()),
         }
     };
-    // Walk every element without recursion.
-    let mut stack = vec![(&root, 0usize)];
+    // Walk every element without recursion. What each one stands for
+    // when it is drawn is counted on the way: its place in `drawn`, that
+    // of the element around it, and the name it refers to.
+    let mut drawn: Vec<(usize, Option<&str>)> = Vec::new();
+    let mut named: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut stack = vec![(&root, 0usize, usize::MAX)];
     let mut first = true;
-    while let Some((e, mut scope)) = stack.pop() {
+    while let Some((e, mut scope, around)) = stack.pop() {
+        let own = drawn.len();
+        drawn.push((around, None));
         for (key, value) in &e.attrs {
             let prefix = match key.as_str() {
                 "xmlns" => "",
@@ -511,9 +551,13 @@ fn svg(data: &[u8]) -> Result<Info, String> {
                     None => continue,
                 },
             };
+            // Saying again what holds already changes nothing.
+            if resolve(&scopes, scope, prefix).unwrap_or_default() == *value && prefix != "xml" {
+                continue;
+            }
             if scopes.len() > MAX_SVG_NAMESPACES {
                 return Err(format!(
-                    "the SVG declares more than {MAX_SVG_NAMESPACES} namespaces"
+                    "the SVG declares more than {MAX_SVG_NAMESPACES} different namespaces"
                 ));
             }
             scopes.push((scope, prefix, value.as_str()));
@@ -535,9 +579,55 @@ fn svg(data: &[u8]) -> Result<Info, String> {
         let shown: String = e.name.chars().take(40).collect();
         let drawing = namespace == SVG_NS;
         if drawing && !SVG_ELEMENTS.contains(&name.as_str()) {
-            return Err(format!(
-                "the SVG has a <{shown}> element; only elements that draw are accepted, nothing that runs, moves, links or loads"
-            ));
+            let acts = matches!(
+                name.as_str(),
+                "script"
+                    | "a"
+                    | "set"
+                    | "animate"
+                    | "animateMotion"
+                    | "animateTransform"
+                    | "animateColor"
+                    | "mpath"
+                    | "discard"
+                    | "foreignObject"
+                    | "handler"
+                    | "listener"
+                    | "iframe"
+                    | "audio"
+                    | "video"
+                    | "font-face-uri"
+                    | "cursor"
+            );
+            return Err(if acts {
+                format!(
+                    "the SVG has a <{shown}> element; only elements that draw are accepted, nothing that runs, moves, links or loads"
+                )
+            } else {
+                format!(
+                    "the SVG has a <{shown}> element, which is not among the drawing elements Hieratic lets through; save the picture as plain SVG, with text turned into outlines"
+                )
+            });
+        }
+        if drawing && name == "filter" {
+            // A filter is worked out for every dot of its area.
+            for key in ["width", "height", "filterRes"] {
+                let large = e.attr(key).is_some_and(|v| {
+                    let number: String = v
+                        .trim()
+                        .chars()
+                        .take_while(|c| {
+                            c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')
+                        })
+                        .collect();
+                    number
+                        .parse::<f64>()
+                        .is_ok_and(|n| !(-10_000.0..=10_000.0).contains(&n))
+                });
+                if large {
+                    return Err("a filter of the SVG covers an area that is too large".into());
+                }
+            }
         }
         if !drawing && !is_note_namespace(&namespace) {
             return Err(format!(
@@ -580,7 +670,8 @@ fn svg(data: &[u8]) -> Result<Info, String> {
                     "the SVG has the event handler \"{shown}\"; pictures that can run something are refused"
                 ));
             }
-            if matches!(lower.as_str(), "href" | "src") && !value.trim_start().starts_with('#') {
+            let address = value.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            if matches!(lower.as_str(), "href" | "src") && !address.starts_with('#') {
                 let carries = drawing && matches!(name.as_str(), "image" | "feImage");
                 if !(carries && svg_bitmap_address(value)) {
                     return Err(
@@ -590,12 +681,67 @@ fn svg(data: &[u8]) -> Result<Info, String> {
                 }
                 continue;
             }
-            svg_value(value, false, note)?;
+            // Names and descriptions are read by nobody as a style or as
+            // an address.
+            let words = lower == "id"
+                || lower == "class"
+                || lower == "lang"
+                || lower.starts_with("aria-")
+                || lower.starts_with("data-");
+            if !words {
+                svg_value(value, false, note)?;
+            }
         }
         if drawing && name == "style" {
             svg_value(&e.text(), true, false)?;
         }
-        stack.extend(e.elements().map(|child| (child, scope)));
+        if drawing {
+            if let Some(id) = e.attr("id") {
+                named.entry(id).or_insert(own);
+            }
+            if name == "use" {
+                drawn[own].1 = e
+                    .attrs
+                    .iter()
+                    .find(|(k, _)| k == "href" || k.ends_with(":href"))
+                    .map(|(_, v)| v.trim().trim_start_matches('#'));
+            }
+        }
+        stack.extend(e.elements().map(|child| (child, scope, own)));
+    }
+    // A few elements that use each other can stand for more shapes than
+    // any program can draw. Count what the picture comes to: every
+    // element counts itself, what is inside it, and what it uses. Children
+    // come after their parents in `drawn`, so one pass from the end sums
+    // up a tree; uses of what comes later need further passes.
+    const MAX_DRAWN: u64 = 5_000_000;
+    let mut weight: Vec<u64> = vec![1; drawn.len()];
+    let mut settled = false;
+    for _ in 0..48 {
+        let mut next: Vec<u64> = vec![1; drawn.len()];
+        for i in (0..drawn.len()).rev() {
+            if let Some(target) = drawn[i].1.and_then(|name| named.get(name)) {
+                next[i] = next[i].saturating_add(weight[*target]);
+            }
+            let (around, _) = drawn[i];
+            if around != usize::MAX {
+                next[around] = next[around].saturating_add(next[i]);
+            }
+        }
+        if next.iter().any(|w| *w > MAX_DRAWN) {
+            return Err(
+                "the SVG uses its own parts over and over and comes to more shapes than can be drawn"
+                    .into(),
+            );
+        }
+        if next == weight {
+            settled = true;
+            break;
+        }
+        weight = next;
+    }
+    if !settled {
+        return Err("the parts of the SVG use each other in a circle, or too deeply".into());
     }
     let view = root.attr("viewBox").and_then(|v| {
         let n: Vec<Option<f64>> = v
@@ -652,18 +798,20 @@ pub fn probe(data: &[u8], max_side: u32) -> Result<Info, String> {
     let end = &data[..filled];
     let info = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
         let info = png(data).ok_or_else(damaged)?;
-        if !data.ends_with(b"\0\0\0\0IEND\xAE\x42\x60\x82") {
+        if !png_complete(data) {
             return Err(cut_off());
         }
         info
     } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
         let info = jpeg(data).ok_or_else(damaged)?;
-        if !end.ends_with(&[0xFF, 0xD9]) {
+        // Cameras and other programs write notes of their own behind the
+        // end of the picture.
+        if !data.windows(2).rev().any(|w| w == [0xFF, 0xD9]) {
             return Err(cut_off());
         }
         info
     } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
-        if !end.ends_with(b";") || data.len() < 14 {
+        if !end.trim_ascii_end().ends_with(b";") || data.len() < 14 {
             return Err(cut_off());
         }
         Info {
@@ -677,7 +825,10 @@ pub fn probe(data: &[u8], max_side: u32) -> Result<Info, String> {
         // file is.
         let starts = le32(data, 10).ok_or_else(damaged)? as usize;
         let stated = le32(data, 2).ok_or_else(damaged)? as usize;
-        if starts < 54 || starts >= data.len() || stated > data.len() {
+        if starts < 54 {
+            return Err(damaged());
+        }
+        if starts >= data.len() || stated > data.len() {
             return Err(cut_off());
         }
         // A negative height means that the rows run from top to bottom.
@@ -848,8 +999,13 @@ mod tests {
         bmp.extend_from_slice(&40u32.to_le_bytes());
         bmp.extend_from_slice(&7u32.to_le_bytes());
         bmp.extend_from_slice(&(-5i32).to_le_bytes());
-        // Only a header: the picture data is missing.
-        assert!(probe(&bmp, 100).unwrap_err().contains("cut off"));
+        // Only a header that names no place for the picture data.
+        assert!(probe(&bmp, 100).unwrap_err().contains("damaged"));
+        // A place is named, but nothing is there.
+        let mut short = bmp.clone();
+        short[10..14].copy_from_slice(&54u32.to_le_bytes());
+        short.resize(54, 0);
+        assert!(probe(&short, 100).unwrap_err().contains("cut off"));
         bmp.resize(54 + 4, 0);
         bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
         let size = bmp.len() as u32;
@@ -994,6 +1150,136 @@ mod tests {
         let mut carrier = png[..33].to_vec();
         carrier.extend_from_slice(&[7u8; 4096]);
         assert!(probe(&carrier, 100).is_err());
+    }
+
+    #[test]
+    fn the_fourth_review_of_svg() {
+        const HEAD: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 9 9">"#;
+        let bomb = |word: &str| {
+            let mut bomb = String::from(r##"<defs><g id="a0"><rect width="1" height="1"/></g>"##);
+            for i in 1..=10 {
+                bomb.push_str(&format!(r##"<g id="a{i}">"##));
+                for _ in 0..10 {
+                    bomb.push_str(&format!(r##"<use {word}="#a{}"/>"##, i - 1));
+                }
+                bomb.push_str("</g>");
+            }
+            bomb.push_str(&format!(r##"</defs><use {word}="#a10"/>"##));
+            bomb
+        };
+        let refused = [
+            // A comment of a style sheet must not hide an address. (Inside
+            // a word, as in "u/**/rl(", it parts the word in two, and what
+            // is left is no address to any reader of style sheets.)
+            r##"<style>a{fill:url(/**/http://evil.example/)}</style>"##.to_owned(),
+            r##"<style>/*</style><rect fill="red"/><style>*/@import "http://evil.example/";</style>"##.to_owned(),
+            r##"<rect style="fill:url(/*x*/http://evil.example/)"/>"##.to_owned(),
+            // Only plain blanks are passed over in front of "#".
+            "<rect fill=\"url(\u{a0}#g)\"/>".to_owned(),
+            "<rect fill=\"url(\u{2003}#g)\"/>".to_owned(),
+            "<rect fill=\"url(\u{feff}#g)\"/>".to_owned(),
+            // And one quotation mark at most.
+            r##"<rect fill="url(''#g)"/>"##.to_owned(),
+            r##"<rect fill="url('&quot;#g)"/>"##.to_owned(),
+            // A filter over a huge area keeps a reader busy for minutes.
+            r##"<filter id="f" width="100000" height="100000"><feGaussianBlur stdDeviation="9"/></filter>"##.to_owned(),
+            // Shapes that draw each other ten times, ten deep.
+            bomb("href"),
+            bomb("xlink:href"),
+        ];
+        for body in &refused {
+            let svg = format!("{HEAD}{body}</svg>");
+            assert!(
+                probe(svg.as_bytes(), 10_000).is_err(),
+                "{}",
+                &body[..body.len().min(200)]
+            );
+        }
+        let taken = [
+            // What looks like a comment or an address in plain text is text.
+            r##"<text>/* a note */ see http://example.org/ and url(x)</text>"##.to_owned(),
+            r##"<title>javascript: the good parts</title>"##.to_owned(),
+            // Names are not addresses.
+            r##"<rect id="http-x" class="url(x) javascript:" data-src="http://example.org/" aria-label="see http://example.org/"/>"##.to_owned(),
+            // A few shapes drawn again and again are fine.
+            r##"<defs><g id="leaf"><rect width="1" height="1"/></g></defs><use href="#leaf"/><use href="#leaf"/><use xlink:href="#leaf"/>"##.to_owned(),
+            r##"<filter id="f" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="2"/></filter>"##.to_owned(),
+            // The same namespace said again on every element is one namespace.
+            (0..400)
+                .map(|_| r#"<g xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"/>"#)
+                .collect(),
+        ];
+        for body in &taken {
+            let svg = format!("{HEAD}{body}</svg>");
+            if let Err(e) = probe(svg.as_bytes(), 10_000) {
+                panic!("{e}: {}", &body[..body.len().min(200)]);
+            }
+        }
+        const PLAIN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>"#;
+        for start in [
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="no"?>"#,
+            r#"<?xml version="1.0" standalone="yes"?>"#,
+            r#"<?xml version='1.0' encoding='utf-8' standalone='no' ?>"#,
+            r#"<?xml version="1.0" encoding="US-ASCII"?>"#,
+            "<?xml version=\"1.0\"?>\n<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><?xpacket end=\"w\"?>",
+            "<!-- made by hand -->\n",
+        ] {
+            let svg = format!("{start}{PLAIN}");
+            if let Err(e) = probe(svg.as_bytes(), 10_000) {
+                panic!("{e}: {start}");
+            }
+        }
+        for start in [
+            r#"<?xml version="1.0" encoding="UTF-16"?>"#,
+            r#"<?xml version="1.0" encoding="ISO-8859-1" standalone="no"?>"#,
+            r#"<?xml version="1.0" standalone="no" encoding="UTF-7"?>"#,
+            r#"<?xml version="1.0"?><?run x?>"#,
+        ] {
+            let svg = format!("{start}{PLAIN}");
+            assert!(probe(svg.as_bytes(), 10_000).is_err(), "{start}");
+        }
+        // Which of the two it is, is said.
+        let runs = probe(format!("{HEAD}<script/></svg>").as_bytes(), 10_000).unwrap_err();
+        assert!(runs.contains("nothing that runs"), "{runs}");
+        let unknown = probe(format!("{HEAD}<flowRoot/></svg>").as_bytes(), 10_000).unwrap_err();
+        assert!(unknown.contains("turned into outlines"), "{unknown}");
+    }
+
+    #[test]
+    fn bytes_behind_the_end_of_a_bitmap_do_no_harm() {
+        // Cameras and drawing programs leave notes behind the picture.
+        let mut png = solid_png(2, 2, [0, 0, 0, 255]);
+        png.extend_from_slice(b"\0\0\0\0 left by a program\n");
+        assert!(probe(&png, 100).is_ok());
+        // But what only says it ends, without picture data, is none.
+        let mut hollow = solid_png(2, 2, [0, 0, 0, 255])[..33].to_vec();
+        hollow.extend_from_slice(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]);
+        assert!(probe(&hollow, 100).is_err());
+
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 16];
+        jpeg.extend_from_slice(b"JFIF\0\x01\x02\x01\x01\x2C\x01\x2C\0\0");
+        jpeg.extend_from_slice(&[0xFF, 0xC0, 0, 11, 8, 0, 4, 0, 4, 1, 1, 0x11, 0]);
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        jpeg.extend_from_slice(b"\0\0padding of a camera\n\n");
+        assert!(probe(&jpeg, 100).is_ok());
+
+        assert!(probe(b"GIF89a\x10\x00\x08\x00\x00\x00\x00rest;\r\n", 100).is_ok());
+
+        let mut bmp = b"BM".to_vec();
+        bmp.extend_from_slice(&[0; 12]);
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        bmp.extend_from_slice(&7u32.to_le_bytes());
+        bmp.extend_from_slice(&5i32.to_le_bytes());
+        bmp.resize(54 + 4, 0);
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        let size = bmp.len() as u32;
+        bmp[2..6].copy_from_slice(&size.to_le_bytes());
+        bmp.extend_from_slice(&[0; 9]);
+        assert!(probe(&bmp, 100).is_ok());
+        // An offset that points into the header is damage, not a cut.
+        bmp[10..14].copy_from_slice(&20u32.to_le_bytes());
+        let damaged = probe(&bmp, 100).unwrap_err();
+        assert!(damaged.contains("damaged"), "{damaged}");
     }
 
     #[test]

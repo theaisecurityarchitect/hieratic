@@ -208,6 +208,10 @@ pub struct Body<'a> {
     footer_count: usize,
     /// Whether any section has headers for even pages.
     pub even_headers: bool,
+    /// Whether any section has a watermark. A section without a header
+    /// takes over that of the section before it, so once a watermark
+    /// hangs on a header every section says which header it has.
+    marked: bool,
     /// The picture files, each stored once.
     pub media: Vec<Media>,
     /// Where a picture is in `media`: by the place of its bytes in
@@ -502,6 +506,12 @@ impl<'a> Body<'a> {
                     _ => None,
                 }))
                 .any(|p| p.even_header.is_some() || p.even_footer.is_some()),
+            marked: std::iter::once(&doc.page)
+                .chain(doc.content.0.iter().filter_map(|b| match b {
+                    Block::Section(s) => Some(&s.page),
+                    _ => None,
+                }))
+                .any(|p| matches!(&p.watermark, Some(w) if *w != Watermark::None)),
             media: Vec::new(),
             comments: Vec::new(),
             section: section_room(&doc.page),
@@ -736,8 +746,7 @@ impl<'a> Body<'a> {
         // A watermark hangs on the header: a page without one gets an
         // empty one.
         let no_header = crate::model::Content(Vec::new());
-        let marked = matches!(&setup.watermark, Some(w) if *w != Watermark::None);
-        let usual_header = setup.header.as_ref().or(marked.then_some(&no_header));
+        let usual_header = setup.header.as_ref().or(self.marked.then_some(&no_header));
         let even_header = setup.even_header.as_ref().or(usual_header.filter(|_| even));
         let even_footer = setup.even_footer.as_ref().or(footer.filter(|_| even));
         // The same holds for the first page: Word gives it a header and a
@@ -3098,7 +3107,9 @@ fn is_anchor(p: &Par) -> bool {
 
 /// Stands for the number of a watermark shape until the header it is in
 /// is known to be a new one.
-const WATERMARK_ID: &str = "WATERMARKNUMBER";
+/// It holds a character that text never has once it is written, so it
+/// cannot be met in what the document says.
+const WATERMARK_ID: &str = "\u{0}watermark\u{0}";
 
 /// How wide a text is, in heights of its letters. A rough measure: the
 /// shape of the watermark is cut to it, and Word fits the letters in.
@@ -3142,7 +3153,11 @@ fn watermark_text(
     let gutter = setup.gutter.map_or(0, |g| g.0.twips());
     let room_w = f64::from((page_w - m.left - m.right - gutter).max(720)) / 20.0;
     let room_h = f64::from((page_h - m.top - m.bottom).max(720)) / 20.0;
-    let turn = mark.rotate.unwrap_or(-45.0).rem_euclid(360.0);
+    // Sixty-thousandths of a degree, rounded first: next to a full turn
+    // is no turn.
+    let turn = ((mark.rotate.unwrap_or(-45.0) * 60_000.0).round() as i64).rem_euclid(21_600_000)
+        as f64
+        / 60_000.0;
     let (sin, cos) = turn.to_radians().sin_cos();
     let (sin, cos) = (sin.abs(), cos.abs());
     // The shape is as high as the ink of the letters: capital letters
@@ -3155,10 +3170,10 @@ fn watermark_text(
         // As large as fits between the margins once it is turned.
         None => (room_w / (wide * cos + ink * sin)).min(room_h / (wide * sin + ink * cos)),
     };
-    let (w, h) = (
-        (wide * size).clamp(1.0, 1584.0),
-        (ink * size).clamp(1.0, 1584.0),
-    );
+    // Word takes shapes up to 22 inches. A longer text is made smaller
+    // as a whole, so that its letters keep their shape.
+    let size = size.min(1584.0 / wide.max(ink));
+    let (w, h) = ((wide * size).max(1.0), (ink * size).max(1.0));
     let color = mark
         .color
         .filter(|c| *c != crate::values::Color::Auto)
@@ -3178,7 +3193,15 @@ fn watermark_text(
     if turn == 0.0 {
         style = style.replace("rotation:0;", "");
     }
-    let mut letters = format!("font-family:\"{font}\";font-size:1pt");
+    // Word stretches the letters to the shape, whatever size is named
+    // here. But it first sets the text at the named size into the width of
+    // the shape and breaks the line where it does not fit; at 1 pt, which
+    // Word itself writes, Word for the Mac breaks as if 36 pt had been
+    // named. A third of the true height leaves room for an estimate of
+    // the width that is far off. Sizes under about 8 pt count as 8 pt, so
+    // a text of much more than a hundred letters is still broken in two.
+    let named = (h / 3.0).floor().clamp(2.0, 36.0);
+    let mut letters = format!("font-family:\"{font}\";font-size:{named}pt");
     if mark.bold {
         letters.push_str(";font-weight:bold");
     }
@@ -3189,21 +3212,16 @@ fn watermark_text(
     x.open("w:rPr", &[]).empty("w:noProof", &[]).close("w:rPr");
     x.open("w:pict", &[]);
     x.raw(SHAPE_TYPE);
-    x.open(
-        "v:shape",
-        &[
-            ("id", &format!("PowerPlusWaterMarkObject{WATERMARK_ID}")),
-            ("o:spid", &format!("_x0000_s{WATERMARK_ID}")),
-            ("type", "#_x0000_t136"),
-            ("style", &style),
-            ("o:allowincell", "f"),
-            ("fillcolor", &format!("#{color}")),
-            ("stroked", "f"),
-        ],
-    );
-    x.empty("v:fill", &[("opacity", &format!("{shows:.3}"))]);
+    // The number of the shape is set once the header is known to be a
+    // new one; until then a mark stands for it that no text can hold.
+    x.raw(&format!(
+        "<v:shape id=\"PowerPlusWaterMarkObject{WATERMARK_ID}\" o:spid=\"_x0000_s{WATERMARK_ID}\" type=\"#_x0000_t136\" style=\"{}\" o:allowincell=\"f\" fillcolor=\"#{}\" stroked=\"f\">",
+        crate::xml::escape(&style),
+        crate::xml::escape(&color),
+    ));
+    x.empty("v:fill", &[("opacity", &format!("{:.3}", shows.abs()))]);
     x.empty("v:textpath", &[("style", &letters), ("string", &mark.text)]);
-    x.close("v:shape").close("w:pict").close("w:r");
+    x.raw("</v:shape>").close("w:pict").close("w:r");
 }
 
 /// The code of a field, what it shows at first, and whether Word has to

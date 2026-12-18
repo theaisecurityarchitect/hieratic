@@ -91,7 +91,8 @@ number, `true` or `false`, or a date as `{"date": "2026-01-31"}`.
 Word lists them with the properties of the file, and the field `property`
 shows one in the text. A document has at most 200 of them; a name and a text
 have up to 255 characters, and names that differ only in capital letters are
-one name to Word.
+one name to Word. Very large and very small numbers are written with an
+exponent, as `1e300`.
 
 ## Text properties
 
@@ -285,8 +286,9 @@ the page of its section. Word takes pictures up to 22 inches; a larger one is
 made smaller as a whole.
 
 On the command line, `--file logo=path/to/file.png` parts name and path at
-the first `=`. If the whole text is the path of a file, it is taken whole,
-under its file name. A later `--file` with the same name takes the place of
+the first `=`; `--file=logo=path/to/file.png` in one word says the same. A
+name has no `/` in it and at most 255 bytes. If the whole text is the path of
+a file, it is taken whole, under its file name. A later `--file` with the same name takes the place of
 an earlier one. All files together may have 512 MiB.
 
 An SVG is read before it is taken, and only what draws is let through:
@@ -294,20 +296,30 @@ An SVG is read before it is taken, and only what draws is let through:
 - Only elements of SVG that draw: shapes, text, groups, gradients, patterns,
   clipping, masks, filters, `use`, `image`, `style`. Scripts, animations
   (`set`, `animate`), links (`a`), `foreignObject` and anything from another
-  language such as HTML are refused. Notes that drawing programs leave in
-  their own namespaces (Inkscape, Illustrator, Sketch, Figma, RDF) may stay.
+  language such as HTML are refused. So are a few things that would only
+  draw, because readers of SVG disagree about them: fonts inside the picture
+  (`font`, `glyph`) and text that flows into a shape (`flowRoot`). Turn
+  such text into outlines and remove links before saving. Notes that
+  drawing programs leave in their own namespaces (Inkscape, Illustrator,
+  Sketch, Figma, RDF, XMP) may stay.
 - Every address points into the picture itself (`#name`, `url(#name)`). An
   `image` inside may carry a PNG, JPEG or GIF as a `data:` address, nothing
   else.
 - No event handlers, no `xml:base`, no document type (remove the
-  `<!DOCTYPE …>` line), no processing instructions, and no encoding other
-  than UTF-8.
-- A style sheet has no `@` rules and no backslashes, and no attribute has a
-  backslash: both can hide an address from a check.
+  `<!DOCTYPE …>` line), no processing instructions other than the XMP
+  packet marks, and no encoding other than UTF-8 (or ASCII, which is a part
+  of it).
+- A style sheet has no `@` rules (so no `@import`, `@font-face` or `@media`)
+  and no backslashes, and no attribute has a backslash: both can hide an
+  address from a check. In front of the `#` of an address stand only plain
+  blanks and at most one quotation mark.
+- A filter covers at most 10 000 units each way, and `use` may draw at most
+  five million shapes in all, however they are nested.
 - The first element says `xmlns="http://www.w3.org/2000/svg"`.
 
 Bitmaps are not decoded, only measured. One that is cut off (a PNG without
-its end, a JPEG without its last marker) is refused.
+its picture data or its end, a JPEG without its last marker) is refused.
+Bytes that a camera or a program left behind the end do no harm.
 
 ## Inline elements
 
@@ -543,6 +555,39 @@ right tab stop at the right margin, as in Word:
 "footer": [["Nordlicht Systems", {"type": "tab"}, {"type": "tab"}, "Page ", {"type": "page_number"}]]
 ```
 
+### Watermarks
+
+```json
+"page": {"watermark": "DRAFT"}
+"page": {"watermark": {"text": "Confidential", "color": "red", "opacity": 0.25, "rotate": 0}}
+"page": {"watermark": {"src": "logo.png", "width": "60%", "opacity": 0.15}}
+```
+
+A text is set in the middle between the margins, rising to the right, in
+silver, half clear, and as large as fits. An object can say more:
+
+| Property | Meaning |
+| --- | --- |
+| `text` | The text: one line of up to 200 characters, without signs that cannot be seen or that turn the text around. |
+| `font`, `bold`, `italic` | The letters. The font of the document by default. |
+| `size` | The height of the letters. Without it the text is as large as fits between the margins. |
+| `color`, `opacity` | Silver and 0.5 by default. |
+| `rotate` | A turn clockwise, in degrees: -45 by default, 0 sets the text level. |
+| `src` | In place of `text`: a picture, named like any picture. It takes `width`, `height`, `fit`, `opacity`, `rotate`, `crop` and `fallback`. |
+
+`"watermark": false` in the page setup of a section takes the watermark away
+for that section; a section that says nothing keeps the one of the document.
+
+Word keeps watermarks in the headers. A page without a header gets an empty
+one, in every section as soon as one section has a watermark, so that it
+cannot show through into a section that has none. Next to a header's own content the watermark hangs on a paragraph
+one point high. A text or picture larger than Word allows (22 in) is made
+smaller, keeping its shape. Hieratic does not measure letters: the width of the text is
+estimated, and Word fits the letters into it, so they can come out a little
+wider or narrower than in the font. A text of much more than a hundred
+letters is set in two lines by Word for the Mac; a `size` that makes the
+text wider than the page lets it run off the paper, as in Word itself.
+
 ## Styles
 
 A style is a named set of text and paragraph properties. It is written as a
@@ -596,32 +641,6 @@ document written is counted before compression, so a small input cannot make
 the program build something huge in memory. The time covers reading and
 writing together. A UTF-8 byte order mark at the start of the input is
 skipped.
-
-### Watermarks
-
-```json
-"page": {"watermark": "DRAFT"}
-"page": {"watermark": {"text": "Confidential", "color": "red", "opacity": 0.25, "rotate": 0}}
-"page": {"watermark": {"src": "logo.png", "width": "60%", "opacity": 0.15}}
-```
-
-A text is set in the middle between the margins, rising to the right, in
-silver, half clear, and as large as fits. An object can say more:
-
-| Property | Meaning |
-| --- | --- |
-| `text` | The text: one line of up to 200 characters. |
-| `font`, `bold`, `italic` | The letters. The font of the document by default. |
-| `size` | The height of the letters. Without it the text is as large as fits between the margins. |
-| `color`, `opacity` | Silver and 0.5 by default. |
-| `rotate` | A turn clockwise, in degrees: -45 by default, 0 sets the text level. |
-| `src` | In place of `text`: a picture, named like any picture. It takes `width`, `height`, `fit`, `opacity`, `rotate`, `crop` and `fallback`. |
-
-Word keeps watermarks in the headers. A page without a header gets an empty
-one, and next to a header's own content the watermark hangs on a paragraph
-one point high. Hieratic does not measure letters: the width of the text is
-estimated, and Word fits the letters into it, so they can come out a little
-wider or narrower than in the font.
 
 ## Where the words differ from Medu
 
