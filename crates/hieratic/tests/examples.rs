@@ -19,13 +19,15 @@ fn assets() -> hieratic::Files {
     files
 }
 
-const EXAMPLES: [&str; 6] = [
+const EXAMPLES: [&str; 8] = [
     "letter",
     "contract",
     "report",
     "features",
     "references",
     "datasheet",
+    "order-form",
+    "review",
 ];
 
 fn example(name: &str) -> Vec<u8> {

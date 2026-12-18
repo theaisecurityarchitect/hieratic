@@ -85,6 +85,10 @@ pub struct Cx {
     pub pictures: Pictures,
     /// Whether a figure is being read.
     pub in_figure: bool,
+    /// Whether the text a comment is about is being read.
+    pub in_comment: bool,
+    /// How many comments and answers were read.
+    pub comments: usize,
     /// The sequences the figures of the document are counted in.
     pub figure_kinds: std::collections::BTreeSet<String>,
     /// The lists of figures: where each stands and the kind it names.
@@ -138,6 +142,8 @@ impl Cx {
             refs: Vec::new(),
             in_figure: false,
             figure_kinds: std::collections::BTreeSet::new(),
+            in_comment: false,
+            comments: 0,
             figure_lists: Vec::new(),
             property_fields: Vec::new(),
             pictures: Pictures {

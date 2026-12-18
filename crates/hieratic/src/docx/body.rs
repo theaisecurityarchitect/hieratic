@@ -143,8 +143,27 @@ pub struct Notes {
     pub rels: Rels,
 }
 
+/// A comment, ready to be stored. Its number is its place in the list.
+#[derive(Debug, Clone)]
+pub struct CommentOut {
+    /// Who wrote it.
+    pub author: String,
+    /// The initials of the author.
+    pub initials: String,
+    /// When, if a date was given.
+    pub date: Option<String>,
+    /// What it says, as the runs of a paragraph.
+    pub runs: String,
+    /// The comment this one answers.
+    pub parent: Option<usize>,
+    /// Whether the matter is settled.
+    pub done: bool,
+}
+
 /// Writes the content of one document.
 pub struct Body<'a> {
+    /// The comments, in the order of their numbers.
+    pub comments: Vec<CommentOut>,
     /// The footnotes.
     pub footnotes: Notes,
     /// The endnotes.
@@ -246,6 +265,7 @@ fn walk_notes<'d>(items: &'d [Inl], f: &mut impl FnMut(&'d Block)) {
         match item {
             Inl::Span(s) => walk_notes(&s.text.0, f),
             Inl::Link(l) => walk_notes(&l.text.0, f),
+            Inl::Comment(c) => walk_notes(&c.text.0, f),
             Inl::Footnote(n) | Inl::Endnote(n) => walk(&n.content.0, f),
             _ => {}
         }
@@ -483,6 +503,7 @@ impl<'a> Body<'a> {
                 }))
                 .any(|p| p.even_header.is_some() || p.even_footer.is_some()),
             media: Vec::new(),
+            comments: Vec::new(),
             section: section_room(&doc.page),
             media_by_place: BTreeMap::new(),
             media_by_content: BTreeMap::new(),
@@ -1528,8 +1549,213 @@ impl<'a> Body<'a> {
                 Inl::Image(p) => self.picture(x, rels, p),
                 Inl::Footnote(n) => self.note(x, n, "footnote"),
                 Inl::Endnote(n) => self.note(x, n, "endnote"),
+                Inl::Comment(c) => self.comment(x, rels, c, base, style),
+                Inl::Change(c) => {
+                    let mut inner = Xml::fragment();
+                    self.inline(&mut inner, rels, &c.text.0, base, style);
+                    let mut runs = inner.finish();
+                    if c.deleted {
+                        // Text that was taken out has an element of its
+                        // own. The text itself is escaped, so these marks
+                        // are the writer's.
+                        runs = runs
+                            .replace(
+                                "<w:t xml:space=\"preserve\">",
+                                "<w:delText xml:space=\"preserve\">",
+                            )
+                            .replace("</w:t>", "</w:delText>");
+                    }
+                    let id = self.id().to_string();
+                    let author = self.signer(c.author.as_deref());
+                    let mut attrs = vec![("w:id", id.as_str()), ("w:author", author.as_str())];
+                    if let Some(date) = &c.date {
+                        attrs.push(("w:date", date));
+                    }
+                    let name = if c.deleted { "w:del" } else { "w:ins" };
+                    x.open(name, &attrs).raw(&runs).close(name);
+                }
+                Inl::Control(c) => self.control(x, c, base, extra),
             }
         }
+    }
+
+    /// The name a comment or a change is signed with.
+    fn signer(&self, given: Option<&str>) -> String {
+        given
+            .or(self.doc.info.author.0.first().map(String::as_str))
+            .unwrap_or("Author")
+            .to_owned()
+    }
+
+    /// Writes the text a comment is about, with the marks around it, and
+    /// stores the comment and its answers.
+    fn comment(
+        &mut self,
+        x: &mut Xml,
+        rels: &mut Rels,
+        c: &crate::model::Comment,
+        base: &TextProps,
+        style: Option<&str>,
+    ) {
+        let first = self.comments.len();
+        let said = std::iter::once((&c.comment, &c.author, &c.initials, &c.date)).chain(
+            c.replies
+                .iter()
+                .map(|r| (&r.comment, &r.author, &r.initials, &r.date)),
+        );
+        for (i, (text, author, initials, date)) in said.enumerate() {
+            let author = self.signer(author.as_deref());
+            let initials = initials.clone().unwrap_or_else(|| {
+                author
+                    .split_whitespace()
+                    .filter_map(|w| w.chars().find(|c| c.is_alphanumeric()))
+                    .take(3)
+                    .collect()
+            });
+            let mut runs = Xml::fragment();
+            // A comment holds text only, so it needs no relationships.
+            let mut none = Rels::default();
+            self.inline(&mut runs, &mut none, &text.0, &TextProps::default(), None);
+            let runs = runs.finish();
+            self.stored_bytes = self.stored_bytes.saturating_add(runs.len() + 400);
+            self.comments.push(CommentOut {
+                author,
+                initials,
+                date: date.clone(),
+                runs,
+                parent: (i > 0).then_some(first),
+                done: c.resolved,
+            });
+        }
+        let ids: Vec<String> = (first..self.comments.len())
+            .map(|i| i.to_string())
+            .collect();
+        for id in &ids {
+            x.empty("w:commentRangeStart", &[("w:id", id)]);
+        }
+        self.inline(x, rels, &c.text.0, base, style);
+        for id in &ids {
+            x.empty("w:commentRangeEnd", &[("w:id", id)]);
+        }
+        for id in &ids {
+            x.open("w:r", &[])
+                .empty("w:commentReference", &[("w:id", id)])
+                .close("w:r");
+        }
+    }
+
+    /// Writes a place the reader fills in.
+    fn control(
+        &mut self,
+        x: &mut Xml,
+        c: &crate::model::Control,
+        base: &TextProps,
+        extra: RunExtra,
+    ) {
+        use crate::model::{ControlKind as K, ControlLock};
+        let theme = &self.doc.theme;
+        let mut props = base.merged(&c.props);
+        if c.kind == K::Checkbox {
+            // The font that has the boxes.
+            props.font = Some(crate::model::FontName("MS Gothic".into()));
+        }
+        let shown = c.shown();
+        let empty = shown.is_empty();
+        let id = self.id().to_string();
+        x.open("w:sdt", &[]).open("w:sdtPr", &[]);
+        rpr(x, &props, extra, theme);
+        if let Some(title) = &c.title {
+            x.val("w:alias", title);
+        }
+        if let Some(tag) = &c.tag {
+            x.val("w:tag", tag);
+        }
+        x.val("w:id", &id);
+        if let Some(lock) = c.lock {
+            x.val(
+                "w:lock",
+                match lock {
+                    ControlLock::Control => "sdtLocked",
+                    ControlLock::Content => "contentLocked",
+                    ControlLock::Both => "sdtContentLocked",
+                },
+            );
+        }
+        if empty {
+            x.empty("w:showingPlcHdr", &[]);
+        }
+        match c.kind {
+            K::Text if c.multiline => {
+                x.empty("w:text", &[("w:multiLine", "1")]);
+            }
+            K::Text => {
+                x.empty("w:text", &[]);
+            }
+            K::Choice | K::Combo => {
+                let name = if c.kind == K::Choice {
+                    "w:dropDownList"
+                } else {
+                    "w:comboBox"
+                };
+                x.open(name, &[]);
+                for o in &c.options {
+                    x.empty(
+                        "w:listItem",
+                        &[("w:displayText", &o.text), ("w:value", &o.value)],
+                    );
+                }
+                x.close(name);
+            }
+            K::Date => {
+                match c.date() {
+                    Some(date) => x.open("w:date", &[("w:fullDate", &date)]),
+                    None => x.open("w:date", &[]),
+                };
+                let lang = props
+                    .lang
+                    .as_ref()
+                    .or(self.doc.props.lang.as_ref())
+                    .map_or("en-US", |l| l.0.as_str());
+                x.val("w:dateFormat", c.date_format());
+                x.val("w:lid", lang);
+                x.val("w:storeMappedDataAs", "dateTime");
+                x.val("w:calendar", "gregorian");
+                x.close("w:date");
+            }
+            K::Checkbox => {
+                x.open("w14:checkbox", &[]);
+                x.empty(
+                    "w14:checked",
+                    &[("w14:val", if c.checked { "1" } else { "0" })],
+                );
+                x.empty(
+                    "w14:checkedState",
+                    &[("w14:val", "2612"), ("w14:font", "MS Gothic")],
+                );
+                x.empty(
+                    "w14:uncheckedState",
+                    &[("w14:val", "2610"), ("w14:font", "MS Gothic")],
+                );
+                x.close("w14:checkbox");
+            }
+        }
+        x.close("w:sdtPr").open("w:sdtContent", &[]);
+        if empty {
+            // What Word itself says in an empty control, in grey.
+            let hint = c.placeholder.as_deref().unwrap_or(match c.kind {
+                K::Choice | K::Combo => "Choose an item.",
+                K::Date => "Click or tap to enter a date.",
+                _ => "Click or tap here to enter text.",
+            });
+            let grey = TextProps {
+                color: Some(Color::hex(0x80_80_80)),
+                ..props
+            };
+            run_text(x, hint, &grey, extra, theme);
+        } else {
+            run_text(x, &shown, &props, extra, theme);
+        }
+        x.close("w:sdtContent").close("w:sdt");
     }
 
     /// Writes the reference to a note and stores the note itself.

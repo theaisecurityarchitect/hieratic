@@ -709,6 +709,13 @@ pub enum Inl {
     Ref(Box<Ref>),
     /// A picture.
     Image(Box<Picture>),
+    /// Text with a comment in the margin.
+    Comment(Box<Comment>),
+    /// Text marked as added or as taken out, for the reader to accept or
+    /// refuse.
+    Change(Box<Change>),
+    /// A place the reader fills in.
+    Control(Box<Control>),
 }
 
 /// A run of text within a paragraph.
@@ -727,6 +734,11 @@ impl Inline {
                     Inl::Text(t) => out.push_str(t),
                     Inl::Span(s) => walk(&s.text.0, out),
                     Inl::Link(l) => walk(&l.text.0, out),
+                    Inl::Comment(c) => walk(&c.text.0, out),
+                    // What was taken out is no longer part of the text.
+                    Inl::Change(c) if c.deleted => {}
+                    Inl::Change(c) => walk(&c.text.0, out),
+                    Inl::Control(c) => out.push_str(&c.shown()),
                     Inl::Linebreak | Inl::Tab => out.push(' '),
                     Inl::PageNumber
                     | Inl::PageCount
@@ -832,6 +844,532 @@ object! {
     flatten(props: TextProps)
     required(name)
 }
+
+object! {
+    /// An answer to a comment.
+    pub struct Reply {
+        /// What is said.
+        pub comment: Inline,
+        /// Who says it. By default the first author of the document.
+        pub author: Option<String>,
+        /// The initials of the author. By default the first letters of the name.
+        pub initials: Option<String>,
+        /// When it was said, as "2026-01-31" or "2026-01-31T12:00:00Z". No date by default.
+        pub date: Option<String>,
+    }
+    required(comment)
+}
+
+object! {
+    /// Text with a comment in the margin. Without text the comment stands
+    /// at a point.
+    pub struct Comment {
+        /// The text the comment is about.
+        pub text: Inline,
+        /// What is said about it: text, with spans, tabs and line breaks.
+        pub comment: Inline,
+        /// Who says it. By default the first author of the document.
+        pub author: Option<String>,
+        /// The initials of the author. By default the first letters of the name.
+        pub initials: Option<String>,
+        /// When it was said, as "2026-01-31" or "2026-01-31T12:00:00Z". No date by default.
+        pub date: Option<String>,
+        /// Whether the matter is settled: Word shows the comment greyed.
+        pub resolved: bool,
+        /// Answers, in order.
+        pub replies: Vec<Reply>,
+    }
+    required(comment)
+}
+
+/// The most answers a comment has.
+pub const MAX_REPLIES: usize = 100;
+
+object! {
+    /// Text marked as added or as taken out. Word shows it as a tracked
+    /// change, which the reader accepts or refuses.
+    pub struct Change {
+        /// The text: words, spans, tabs and line breaks.
+        pub text: Inline,
+        /// Who made the change. By default the first author of the document.
+        pub author: Option<String>,
+        /// When, as "2026-01-31" or "2026-01-31T12:00:00Z". No date by default.
+        pub date: Option<String>,
+        /// Set by the element: "deleted" takes text out, "inserted" adds it.
+        pub deleted: bool,
+    }
+    required(text)
+}
+
+keyword! {
+    /// What a control takes.
+    pub enum ControlKind {
+        /// A line of text.
+        Text = "text",
+        /// One of a list of choices.
+        Choice = "choice" | "dropdown" | "select",
+        /// One of a list of choices, or a text of the reader's own.
+        Combo = "combo" | "combobox",
+        /// A date, picked from a calendar.
+        Date = "date",
+        /// A box that is ticked or not.
+        Checkbox = "checkbox" | "check",
+    }
+}
+
+keyword! {
+    /// What is kept from the reader.
+    pub enum ControlLock {
+        /// The control cannot be removed.
+        Control = "control",
+        /// Its content cannot be changed.
+        Content = "content",
+        /// Neither.
+        Both = "both",
+    }
+}
+
+/// One choice of a control: what is shown and what is stored.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Choice {
+    /// What the reader sees.
+    pub text: String,
+    /// What is stored. The text by default.
+    pub value: String,
+}
+
+impl Decode for Choice {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let text_of = |v: &Value| match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        };
+        let choice = match v {
+            Value::Object(map) => {
+                for key in map.keys() {
+                    if key != "text" && key != "value" {
+                        cx.key(key, |cx| {
+                            cx.error("a choice has \"text\" and \"value\"", None);
+                        });
+                    }
+                }
+                let text = map.get("text").and_then(text_of);
+                let value = map.get("value").and_then(text_of);
+                match (text, value) {
+                    (Some(text), value) => Self {
+                        value: value.unwrap_or_else(|| text.clone()),
+                        text,
+                    },
+                    (None, _) => {
+                        cx.error("a choice needs a \"text\"", None);
+                        return None;
+                    }
+                }
+            }
+            other => match text_of(other) {
+                Some(text) => Self {
+                    value: text.clone(),
+                    text,
+                },
+                None => {
+                    cx.expected(
+                        "a choice: a text, or an object with \"text\" and \"value\"",
+                        v,
+                    );
+                    return None;
+                }
+            },
+        };
+        let fits = |s: &str| {
+            !s.trim().is_empty() && s.chars().count() <= 255 && !s.chars().any(char::is_control)
+        };
+        if !fits(&choice.text) || !fits(&choice.value) {
+            cx.error("a choice has 1 to 255 characters on one line", None);
+            return None;
+        }
+        Some(choice)
+    }
+
+    fn schema(_: &mut Defs) -> Value {
+        json!({
+            "description": "A choice: a text, or an object with the text shown and the value stored.",
+            "anyOf": [
+                { "type": "string" },
+                { "type": "number" },
+                { "type": "object", "required": ["text"], "properties": {
+                    "text": { "type": "string" }, "value": { "type": "string" }
+                }, "additionalProperties": false }
+            ]
+        })
+    }
+}
+
+/// The most choices a control offers.
+pub const MAX_CHOICES: usize = 500;
+
+object! {
+    /// A place the reader fills in. Word calls it a content control. It
+    /// stays usable when the document is protected with "forms".
+    pub struct Control {
+        /// What it takes: "text" (the default), "choice", "combo", "date" or "checkbox".
+        pub kind: ControlKind,
+        /// A name shown above the control while it is filled in.
+        pub title: Option<String>,
+        /// A name for programs that read the document.
+        pub tag: Option<String>,
+        /// What it holds at first: a text, the value of a choice, or a date as "2026-01-31".
+        pub value: Option<String>,
+        /// What is shown, in grey, while it is empty.
+        pub placeholder: Option<String>,
+        /// For "choice" and "combo": the choices.
+        pub options: Vec<Choice>,
+        /// For "checkbox": whether it is ticked.
+        pub checked: bool,
+        /// For "text": whether the text may have several lines.
+        pub multiline: bool,
+        /// For "date": how the date is shown, from the parts d, dd, M, MM, yy and yyyy. "yyyy-MM-dd" by default.
+        pub format: Option<String>,
+        /// What is kept from the reader: "control" (it cannot be removed), "content" (it cannot be changed) or "both".
+        pub lock: Option<ControlLock>,
+    }
+    flatten(props: TextProps)
+}
+
+/// Writes a date by a pattern of the parts d, dd, M, MM, yy and yyyy.
+/// `date` starts with "yyyy-mm-dd". Gives nothing for other letters.
+pub fn format_date(date: &str, pattern: &str) -> Option<String> {
+    let (y, m, d) = (date.get(0..4)?, date.get(5..7)?, date.get(8..10)?);
+    let short = |s: &str| s.trim_start_matches('0').to_owned();
+    let mut out = String::new();
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let run = chars[i..].iter().take_while(|x| **x == c).count();
+        match (c, run) {
+            ('d', 1) => out.push_str(&short(d)),
+            ('d', 2) => out.push_str(d),
+            ('M', 1) => out.push_str(&short(m)),
+            ('M', 2) => out.push_str(m),
+            ('y', 2) => out.push_str(&y[2..]),
+            ('y', 4) => out.push_str(y),
+            (c, _) if c.is_alphanumeric() => return None,
+            (c, n) => out.extend(std::iter::repeat_n(c, n)),
+        }
+        i += run;
+    }
+    Some(out)
+}
+
+impl Control {
+    /// The date of a date control as Word stores it.
+    pub fn date(&self) -> Option<String> {
+        self.value.as_deref().and_then(normal_date)
+    }
+
+    /// The pattern a date is shown by.
+    pub fn date_format(&self) -> &str {
+        self.format.as_deref().unwrap_or("yyyy-MM-dd")
+    }
+
+    /// What the control shows while it holds a value. Empty without one.
+    pub fn shown(&self) -> String {
+        match self.kind {
+            ControlKind::Checkbox => if self.checked { "\u{2612}" } else { "\u{2610}" }.to_owned(),
+            ControlKind::Date => self
+                .date()
+                .and_then(|d| format_date(&d, self.date_format()))
+                .unwrap_or_default(),
+            ControlKind::Choice => self
+                .value
+                .as_ref()
+                .and_then(|v| self.options.iter().find(|o| &o.value == v))
+                .map(|o| o.text.clone())
+                .unwrap_or_default(),
+            ControlKind::Combo => self
+                .value
+                .as_ref()
+                .map(|v| {
+                    self.options
+                        .iter()
+                        .find(|o| &o.value == v)
+                        .map_or_else(|| v.clone(), |o| o.text.clone())
+                })
+                .unwrap_or_default(),
+            ControlKind::Text => self.value.clone().unwrap_or_default(),
+        }
+    }
+
+    fn check(&self, cx: &mut Cx) -> bool {
+        use ControlKind as K;
+        let mut ok = true;
+        let mut wrong = |cx: &mut Cx, key: &str, message: String, hint: Option<&str>| {
+            cx.key(key, |cx| cx.error(message, hint.map(str::to_owned)));
+            ok = false;
+        };
+        for (key, text, most) in [
+            ("title", &self.title, 255),
+            ("tag", &self.tag, 64),
+            ("placeholder", &self.placeholder, 255),
+        ] {
+            if text.as_ref().is_some_and(|t| {
+                t.trim().is_empty() || t.chars().count() > most || t.chars().any(char::is_control)
+            }) {
+                wrong(
+                    cx,
+                    key,
+                    format!("this has 1 to {most} characters on one line"),
+                    None,
+                );
+            }
+        }
+        let choices = matches!(self.kind, K::Choice | K::Combo);
+        if choices && self.options.is_empty() {
+            wrong(
+                cx,
+                "options",
+                "a choice needs something to choose from".into(),
+                Some("add \"options\": [\"Yes\", \"No\"]"),
+            );
+        }
+        if !choices && !self.options.is_empty() {
+            wrong(
+                cx,
+                "options",
+                "only \"choice\" and \"combo\" have options".into(),
+                Some("add \"kind\": \"choice\", or remove \"options\""),
+            );
+        }
+        if self.options.len() > MAX_CHOICES {
+            wrong(
+                cx,
+                "options",
+                format!("a control offers at most {MAX_CHOICES} choices"),
+                None,
+            );
+        }
+        // Word tells the choices apart by what is shown and by what is stored.
+        let mut texts = std::collections::BTreeSet::new();
+        let mut values = std::collections::BTreeSet::new();
+        for (i, o) in self.options.iter().enumerate().take(MAX_CHOICES) {
+            if !texts.insert(&o.text) || !values.insert(&o.value) {
+                cx.key("options", |cx| {
+                    cx.index(i, |cx| cx.error("this choice is there twice", None));
+                });
+                ok = false;
+            }
+        }
+        let mut wrong = |cx: &mut Cx, key: &str, message: String, hint: Option<&str>| {
+            cx.key(key, |cx| cx.error(message, hint.map(str::to_owned)));
+            ok = false;
+        };
+        if let Some(value) = &self.value {
+            let long = value.chars().count() > 10_000;
+            let lines = value.chars().any(|c| c == '\n' || c == '\r');
+            let odd = value
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'));
+            match self.kind {
+                K::Checkbox => wrong(
+                    cx,
+                    "value",
+                    "a check box has no value".into(),
+                    Some("write \"checked\": true"),
+                ),
+                K::Date if self.date().is_none() => wrong(
+                    cx,
+                    "value",
+                    "the value of a date control is a date".into(),
+                    Some("write \"2026-01-31\""),
+                ),
+                K::Choice if !self.options.iter().any(|o| &o.value == value) => wrong(
+                    cx,
+                    "value",
+                    "the value is none of the choices".into(),
+                    Some(
+                        "write the value of one of the options, or use \"kind\": \"combo\", which also takes other text",
+                    ),
+                ),
+                K::Text if lines && !self.multiline => wrong(
+                    cx,
+                    "value",
+                    "the text has several lines".into(),
+                    Some("add \"multiline\": true"),
+                ),
+                K::Combo if lines => {
+                    wrong(cx, "value", "the text of a choice is one line".into(), None)
+                }
+                _ if long || odd => wrong(
+                    cx,
+                    "value",
+                    "the value has at most 10000 characters and no control characters".into(),
+                    None,
+                ),
+                _ => {}
+            }
+        }
+        if self.checked && self.kind != K::Checkbox {
+            wrong(
+                cx,
+                "checked",
+                "only a check box is ticked".into(),
+                Some("add \"kind\": \"checkbox\""),
+            );
+        }
+        if self.multiline && self.kind != K::Text {
+            wrong(
+                cx,
+                "multiline",
+                "only a text control has several lines".into(),
+                None,
+            );
+        }
+        if self.kind == K::Checkbox && self.placeholder.is_some() {
+            wrong(
+                cx,
+                "placeholder",
+                "a check box is never empty".into(),
+                Some("remove \"placeholder\""),
+            );
+        }
+        if let Some(format) = &self.format {
+            if self.kind != K::Date {
+                wrong(
+                    cx,
+                    "format",
+                    "only a date control has a format".into(),
+                    None,
+                );
+            } else if format.is_empty()
+                || format.chars().count() > 40
+                || format
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '"' | '\'' | '\\'))
+                || format_date("2026-01-31", format).is_none()
+            {
+                wrong(
+                    cx,
+                    "format",
+                    "a date format is made of the parts d, dd, M, MM, yy and yyyy with signs between them".into(),
+                    Some("write for example \"dd.MM.yyyy\" or \"yyyy-MM-dd\"; names of months are not written by Hieratic"),
+                );
+            }
+        }
+        ok
+    }
+}
+
+/// Whether text holds nothing but words, spans, tabs and line breaks.
+fn plain_only(items: &[Inl]) -> bool {
+    items.iter().all(|item| match item {
+        Inl::Text(_) | Inl::Linebreak | Inl::Tab => true,
+        Inl::Span(s) => plain_only(&s.text.0),
+        _ => false,
+    })
+}
+
+/// Checks who signs a comment or a change, and when. The date is put
+/// into the form Word stores.
+fn check_signature(
+    author: &Option<String>,
+    initials: &Option<String>,
+    date: &mut Option<String>,
+    cx: &mut Cx,
+) -> bool {
+    let mut ok = true;
+    for (key, text, most) in [("author", author, 255), ("initials", initials, 9)] {
+        if text.as_ref().is_some_and(|t| {
+            t.trim().is_empty() || t.chars().count() > most || t.chars().any(char::is_control)
+        }) {
+            cx.key(key, |cx| {
+                cx.error(format!("this has 1 to {most} characters on one line"), None);
+            });
+            ok = false;
+        }
+    }
+    if let Some(given) = date {
+        match normal_date(given) {
+            Some(normal) => *date = Some(normal),
+            None => {
+                cx.key("date", |cx| {
+                    cx.error_hint(
+                        format!("\"{}\" is not a date", shorten(given)),
+                        "write \"2026-01-31\" or \"2026-01-31T12:00:00Z\"",
+                    );
+                });
+                ok = false;
+            }
+        }
+    }
+    ok
+}
+
+fn decode_comment(map: &Map<String, Value>, cx: &mut Cx) -> Option<Comment> {
+    if cx.in_comment {
+        cx.error_hint(
+            "a comment cannot stand inside the text of another comment",
+            "put the two side by side, or write the second as one of the \"replies\"",
+        );
+        return None;
+    }
+    if cx.in_note || in_margin(cx) {
+        cx.error_hint(
+            "a comment stands in the text of the document, not in a note, a header or a footer",
+            "Word takes comments in the text only",
+        );
+        return None;
+    }
+    cx.in_comment = true;
+    let mut comment: Comment = decode_map(map, cx, &["type"]);
+    cx.in_comment = false;
+    let mut ok = check_signature(&comment.author, &comment.initials, &mut comment.date, cx);
+    let said = |text: &Inline, cx: &mut Cx| -> bool {
+        if !plain_only(&text.0) {
+            cx.error_hint(
+                "a comment holds text only: words, spans, tabs and line breaks",
+                "leave out links, notes, fields and pictures",
+            );
+            false
+        } else if text.plain().trim().is_empty() {
+            cx.error("a comment needs text", None);
+            false
+        } else {
+            true
+        }
+    };
+    if map.contains_key("comment") {
+        ok &= cx.key("comment", |cx| said(&comment.comment, cx));
+    }
+    if comment.replies.len() > MAX_REPLIES {
+        cx.key("replies", |cx| {
+            cx.error(format!("a comment has at most {MAX_REPLIES} answers"), None);
+        });
+        ok = false;
+    }
+    for (i, reply) in comment.replies.iter_mut().enumerate().take(MAX_REPLIES) {
+        ok &= cx.key("replies", |cx| {
+            cx.index(i, |cx| {
+                let signed = check_signature(&reply.author, &reply.initials, &mut reply.date, cx);
+                cx.key("comment", |cx| said(&reply.comment, cx)) && signed
+            })
+        });
+    }
+    cx.comments += 1 + comment.replies.len();
+    if cx.comments > MAX_COMMENTS {
+        if cx.comments - 1 - comment.replies.len() <= MAX_COMMENTS {
+            cx.error(
+                format!("a document has at most {MAX_COMMENTS} comments and answers"),
+                None,
+            );
+        }
+        return None;
+    }
+    ok.then_some(comment)
+}
+
+/// The most comments a document has, answers included.
+pub const MAX_COMMENTS: usize = 20_000;
 
 object! {
     /// The heading that is current on a page, for headers and footers: the
@@ -1658,6 +2196,19 @@ const INLINE_ONLY: &[(&str, &str)] = &[
     ),
     ("ref", "A reference to a labelled element."),
     ("image", "A picture."),
+    ("comment", "Text with a comment in the margin."),
+    (
+        "inserted",
+        "Text marked as added: a tracked change the reader accepts or refuses.",
+    ),
+    (
+        "deleted",
+        "Text marked as taken out: a tracked change the reader accepts or refuses.",
+    ),
+    (
+        "control",
+        "A place the reader fills in: text, a choice, a date or a check box.",
+    ),
 ];
 
 const BLOCK_ELEMENTS: &[(&str, &str)] = &[
@@ -1810,6 +2361,33 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
             Some(Inl::Ref(Box::new(Ref { to: label, ..r })))
         }
         "image" => decode_image(map, cx, false).map(|(p, _)| Inl::Image(Box::new(p))),
+        "comment" => decode_comment(map, cx).map(|c| Inl::Comment(Box::new(c))),
+        "inserted" | "deleted" => {
+            let mut change: Change = decode_map(map, cx, &["type"]);
+            change.deleted = tag == "deleted";
+            let mut ok = check_signature(&change.author, &None, &mut change.date, cx);
+            if !plain_only(&change.text.0) {
+                cx.key("text", |cx| {
+                    cx.error_hint(
+                        "a tracked change holds text only: words, spans, tabs and line breaks",
+                        "put links, notes, fields and pictures next to the change, not into it",
+                    );
+                });
+                ok = false;
+            }
+            if change.text.plain().is_empty() {
+                cx.error_hint(
+                    "a tracked change needs text",
+                    "write for example {\"type\": \"inserted\", \"text\": \"new words\"}",
+                );
+                ok = false;
+            }
+            ok.then(|| Inl::Change(Box::new(change)))
+        }
+        "control" => {
+            let control: Control = decode_map(map, cx, &["type"]);
+            control.check(cx).then(|| Inl::Control(Box::new(control)))
+        }
         "footnote" | "endnote" => {
             let note = decode_note(map, cx)?;
             Some(if tag == "footnote" {
@@ -1949,6 +2527,9 @@ impl Decode for Inline {
                     "running_heading" => RunningHeading::schema(defs),
                     "ref" => Ref::schema(defs),
                     "image" => Image::schema(defs),
+                    "comment" => Comment::schema(defs),
+                    "inserted" | "deleted" => Change::schema(defs),
+                    "control" => Control::schema(defs),
                     _ => Empty::schema(defs),
                 };
                 options.push(element_schema(kind, doc, body));
@@ -2343,6 +2924,7 @@ fn refers_to(items: &[Inl], label: &str) -> bool {
         Inl::Ref(r) => r.to == label && r.form != RefForm::Page,
         Inl::Span(s) => refers_to(&s.text.0, label),
         Inl::Link(l) => refers_to(&l.text.0, label),
+        Inl::Comment(c) => refers_to(&c.text.0, label),
         _ => false,
     })
 }

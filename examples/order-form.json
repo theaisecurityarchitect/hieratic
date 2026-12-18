@@ -1,0 +1,42 @@
+{
+  "hieratic": 1,
+  "info": {"title": "Order form", "author": "Nordlicht Systems Ltd", "subject": "Managed server room", "custom": {"Form": "NS-F-12", "Version": 2}},
+  "lang": "en-GB",
+  "font": "Arial",
+  "size": 10.5,
+  "theme": {"body_font": "Arial", "heading_font": "Arial", "accent1": "#0b5c7a"},
+  "protect": "forms",
+  "page": {
+    "margin": {"x": "25mm", "top": "30mm", "bottom": "25mm"},
+    "header": [{"type": "paragraph", "align": "right", "size": 9, "color": "#555555", "text": ["Form ", {"type": "field", "name": "property", "property": "Form"}, " · version ", {"type": "field", "name": "property", "property": "Version"}]}],
+    "footer": [{"type": "paragraph", "align": "center", "size": 9, "color": "#555555", "text": "Nordlicht Systems Ltd · 12 Harbour Road · Bristol BS1 4RW"}]
+  },
+  "styles": {
+    "title": {"size": 24, "color": "#0b5c7a", "below": "2pt"},
+    "subtitle": {"size": 11, "color": "#555555", "below": "14pt"},
+    "heading1": {"size": 13, "above": "14pt", "below": "6pt"}
+  },
+  "content": [
+    {"type": "paragraph", "style": "title", "text": "Order form"},
+    {"type": "paragraph", "style": "subtitle", "text": "Managed server room. Fill in the grey fields; everything else is fixed."},
+    {"type": "heading", "text": "Your company"},
+    {"type": "table", "columns": ["35%", "65%"], "stroke": {"rows": "0.5pt #cccccc", "bottom": "0.5pt #cccccc"}, "rows": [
+      ["Company", [{"type": "control", "title": "Company", "tag": "company", "placeholder": "Name of the company"}]],
+      ["Contact", [{"type": "control", "title": "Contact", "tag": "contact", "placeholder": "First and last name"}]],
+      ["E-mail", [{"type": "control", "title": "E-mail", "tag": "email", "placeholder": "name@company.example"}]],
+      ["Reach us by", [{"type": "control", "kind": "combo", "title": "Reach us by", "tag": "channel", "options": ["Phone", "E-mail"], "value": "E-mail"}]]
+    ]},
+    {"type": "heading", "text": "Your order"},
+    {"type": "table", "columns": ["35%", "65%"], "stroke": {"rows": "0.5pt #cccccc", "bottom": "0.5pt #cccccc"}, "rows": [
+      ["Plan", [{"type": "control", "kind": "choice", "title": "Plan", "tag": "plan", "bold": true, "options": [{"text": "Basic: working days", "value": "basic"}, {"text": "Standard: every day", "value": "standard"}, {"text": "Premium: around the clock", "value": "premium"}], "value": "standard"}]],
+      ["Number of racks", [{"type": "control", "title": "Racks", "tag": "racks", "value": "4"}]],
+      ["Start of the service", [{"type": "control", "kind": "date", "title": "Start", "tag": "start", "value": "2027-02-01", "format": "dd.MM.yyyy"}]],
+      ["Survey first", [[{"type": "control", "kind": "checkbox", "tag": "survey", "checked": true}, " Yes, start with the two-day survey"]]],
+      ["Monthly report", [[{"type": "control", "kind": "checkbox", "tag": "report"}, " Send the report to the contact above"]]]
+    ]},
+    {"type": "heading", "text": "Anything we should know"},
+    {"type": "paragraph", "text": [{"type": "control", "title": "Notes", "tag": "notes", "multiline": true, "placeholder": "Access to the building, times to avoid, machines that must not be switched off …"}]},
+    {"type": "space", "amount": "18pt"},
+    {"type": "paragraph", "size": 9, "color": "#555555", "text": "Prices and terms are those of our offer. We confirm every order in writing within two working days."}
+  ]
+}

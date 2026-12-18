@@ -327,6 +327,10 @@ its end, a JPEG without its last marker) is refused.
 | `field` | | `name`, `format`, and text properties. See [Fields](#fields). |
 | `running_heading` | | `level`, `numbered`, and text properties. See [Fields](#fields). |
 | `ref` | `reference` | `to`, `form`, and text properties. See [References](#references). |
+| `image` | `img`, `picture` | A picture in the line. See [Pictures](#pictures). |
+| `comment` | | Text with a comment in the margin. See [Comments and tracked changes](#comments-and-tracked-changes). |
+| `inserted`, `deleted` | | Text marked as a tracked change. |
+| `control` | | A place the reader fills in. See [Places to fill in](#places-to-fill-in). |
 
 The address of a link is checked, because it ends up as something a reader
 clicks on: no control characters, no characters that hide or reverse text,
@@ -391,6 +395,66 @@ is turned into a PDF by a script straight after opening, Word shows the last
 heading on every page and can cut the text of the header short. The same
 happens with a copy that Word itself has saved, so it does not come from the
 file. Documents of four pages and more came out right every time.
+
+### Comments and tracked changes
+
+```json
+["The fee is ", {"type": "comment", "text": "£400 a month",
+                 "comment": "Is this before tax?", "author": "Eleanor Whitcombe",
+                 "date": "2026-12-01", "replies": [{"comment": "Yes."}]}, "."]
+```
+
+A `comment` shows `text` in the line, with the comment beside it in the
+margin. Without `text` the comment stands at a point.
+
+| Property | Meaning |
+| --- | --- |
+| `text` | The text the comment is about: any text, also with links and notes, but no other comment. |
+| `comment` | What is said: words, spans, tabs and line breaks. |
+| `author`, `initials` | Who says it. Without a name, the first author of the document (`info`) signs, or "Author". The initials are the first letters of the name. |
+| `date` | When, as `"2026-01-31"` or `"2026-01-31T12:00:00Z"`. No date is stored unless one is given. |
+| `resolved` | `true` marks the matter as settled; Word shows the comment greyed. |
+| `replies` | Answers in order, each with `comment`, `author`, `initials`, `date`. Up to 100. |
+
+Comments stand in the text of the document: Word takes none in notes,
+headers and footers. A document has up to 20 000 comments and answers.
+
+`inserted` and `deleted` mark text as a tracked change, which the reader
+accepts or refuses in Word:
+
+```json
+["The fee is ", {"type": "deleted", "text": "£400"}, {"type": "inserted", "text": "£420"}, " a month."]
+```
+
+Both take `author` and `date` like a comment, and hold words, spans, tabs
+and line breaks. Deleted text is not part of the text any more: a heading
+is listed in the contents without it. Whole paragraphs, rows of tables and
+changes of formatting cannot be marked as tracked yet. `"track_changes":
+true` at the document makes Word track what the reader changes from then on.
+
+### Places to fill in
+
+`{"type": "control"}` is a place the reader fills in; Word calls it a
+content control. A document with `"protect": "forms"` can be changed nowhere
+else.
+
+```json
+["Plan: ", {"type": "control", "kind": "choice", "title": "Plan",
+            "options": ["Basic", {"text": "Premium (24/7)", "value": "premium"}], "value": "premium"}]
+```
+
+| Property | Meaning |
+| --- | --- |
+| `kind` | `"text"` (default), `"choice"` (one of a list), `"combo"` (one of a list, or the reader's own text), `"date"`, `"checkbox"`. |
+| `title`, `tag` | A name shown above the control while it is filled in, and a name for programs that read the document. |
+| `value` | What it holds at first: a text, the value of a choice, a date as `"2026-01-31"`. |
+| `placeholder` | What is shown in grey while it is empty. Word's own words by default, in English. |
+| `options` | For `choice` and `combo`: texts, or objects with the `text` shown and the `value` stored. Up to 500. |
+| `checked` | For `checkbox`. |
+| `multiline` | For `text`: the text may have several lines. |
+| `format` | For `date`: how the date is shown, from the parts `d`, `dd`, `M`, `MM`, `yy`, `yyyy`, such as `"dd.MM.yyyy"`. `"yyyy-MM-dd"` by default. Hieratic writes no names of months and days, so a format with `MMMM` is refused; the reader can still choose one in Word. |
+| `lock` | `"control"`: it cannot be removed. `"content"`: it cannot be changed. `"both"`. |
+| text properties | The look of what is filled in. |
 
 ### References
 
@@ -594,6 +658,7 @@ Word document is:
 - A `quote` is always a block.
 - A `footnote` is in both. Here it also takes `text` for a note of one
   paragraph, and its numbering is set once for the document in `footnotes`.
-- Only here: `section`, `tab`, `field`, `endnote`, the settings of notes,
+- Only here: `comment`, `inserted`, `deleted`, `control`,
+  `section`, `tab`, `field`, `endnote`, the settings of notes,
   styles, the theme, headers for first and even pages, line numbers,
   `watermark`, `protect`, `track_changes`, and `custom` properties.

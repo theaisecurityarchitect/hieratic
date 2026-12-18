@@ -1,0 +1,17 @@
+{
+  "hieratic": 1,
+  "info": {"title": "Service Agreement, draft 3", "author": "Amelia Reed"},
+  "lang": "en-GB",
+  "theme": {"body_font": "Georgia", "heading_font": "Georgia", "accent1": "#1a1a1a"},
+  "track_changes": true,
+  "page": {"watermark": {"text": "DRAFT 3", "opacity": 0.35}, "numbering": "1"},
+  "styles": {"heading": {"numbering": "§ 1", "color": "#1a1a1a"}, "heading1": {"size": 12, "above": "16pt", "below": "6pt"}},
+  "content": [
+    {"type": "paragraph", "style": "title", "text": "Service Agreement"},
+    {"type": "paragraph", "style": "subtitle", "text": "Draft 3, with the changes asked for by the Client"},
+    {"type": "heading", "text": "Fees"},
+    {"type": "paragraph", "text": ["The Client pays a monthly fee of ", {"type": "deleted", "text": "£400.00", "author": "Eleanor Whitcombe", "date": "2026-12-03"}, {"type": "inserted", "text": "£420.00", "author": "Eleanor Whitcombe", "date": "2026-12-03"}, ". ", {"type": "comment", "text": "Invoices are due within 14 days.", "comment": "Our accounts department pays on the last day of the month. Could we have 30 days?", "author": "Eleanor Whitcombe", "date": "2026-12-03", "replies": [{"comment": "Agreed: 30 days from the date of the invoice. I will change the sentence in draft 4.", "date": "2026-12-04"}]}]},
+    {"type": "heading", "text": "Term"},
+    {"type": "paragraph", "text": ["The agreement runs for ", {"type": "deleted", "text": "twelve", "date": "2026-12-04"}, {"type": "inserted", "text": "twenty-four", "date": "2026-12-04"}, " months from 1 February 2027. ", {"type": "comment", "text": "It is renewed by twelve months at a time", "comment": "Checked with legal: fine as it stands.", "date": "2026-12-04", "resolved": true}, " unless one party gives notice three months before the end of the term."]}
+  ]
+}

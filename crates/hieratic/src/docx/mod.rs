@@ -30,6 +30,21 @@ pub const NAMESPACES: &[(&str, &str)] = &[
     // The older drawing language, which Word still uses for watermarks.
     ("xmlns:v", "urn:schemas-microsoft-com:vml"),
     ("xmlns:o", "urn:schemas-microsoft-com:office:office"),
+    // What later versions of Word added: check boxes, and the threads and
+    // the state of comments. Programs that do not know them pass them over.
+    (
+        "xmlns:mc",
+        "http://schemas.openxmlformats.org/markup-compatibility/2006",
+    ),
+    (
+        "xmlns:w14",
+        "http://schemas.microsoft.com/office/word/2010/wordml",
+    ),
+    (
+        "xmlns:w15",
+        "http://schemas.microsoft.com/office/word/2012/wordml",
+    ),
+    ("mc:Ignorable", "w14 w15"),
 ];
 
 /// Relationship types.
@@ -37,6 +52,12 @@ pub mod rel {
     /// The main document.
     pub const DOCUMENT: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+    /// The comments.
+    pub const COMMENTS: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
+    /// Which comment answers which, and which are settled.
+    pub const COMMENTS_EXTENDED: &str =
+        "http://schemas.microsoft.com/office/2011/relationships/commentsExtended";
     /// The properties of the document's own.
     pub const CUSTOM: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties";
@@ -176,6 +197,17 @@ pub fn write(
         return Err(too_large());
     }
 
+    // Comments live in a part of their own; which answers which stands in
+    // another.
+    let has_comments = !body.comments.is_empty();
+    let threads = body.comments.iter().any(|c| c.parent.is_some() || c.done);
+    if has_comments {
+        doc_rels.add(rel::COMMENTS, "comments.xml", false);
+    }
+    if threads {
+        doc_rels.add(rel::COMMENTS_EXTENDED, "commentsExtended.xml", false);
+    }
+
     // Footnotes and endnotes live in parts of their own.
     let note_parts: Vec<(&str, &body::Notes)> =
         [("footnote", &body.footnotes), ("endnote", &body.endnotes)]
@@ -283,6 +315,18 @@ pub fn write(
             format!("{CT_MAIN}.{kind}s+xml"),
         ));
     }
+    if has_comments {
+        overrides.push((
+            "/word/comments.xml".into(),
+            format!("{CT_MAIN}.comments+xml"),
+        ));
+    }
+    if threads {
+        overrides.push((
+            "/word/commentsExtended.xml".into(),
+            format!("{CT_MAIN}.commentsExtended+xml"),
+        ));
+    }
     for (name, kind) in &overrides {
         ct.empty("Override", &[("PartName", name), ("ContentType", kind)]);
     }
@@ -339,6 +383,18 @@ pub fn write(
                 notes.rels.write().as_bytes(),
             )?;
         }
+    }
+    if has_comments {
+        zip.add(
+            "word/comments.xml",
+            comments_part(&body.comments).as_bytes(),
+        )?;
+    }
+    if threads {
+        zip.add(
+            "word/commentsExtended.xml",
+            comment_threads(&body.comments).as_bytes(),
+        )?;
     }
     for media in &body.media {
         zip.add(&format!("word/{}", media.name), &media.data)?;
@@ -665,6 +721,61 @@ fn core_props(doc: &Document) -> String {
         x.leaf("dcterms:modified", &[("xsi:type", "dcterms:W3CDTF")], &date);
     }
     x.close("cp:coreProperties");
+    x.finish()
+}
+
+/// The name Word knows the paragraph of a comment by: eight hexadecimal
+/// digits, above zero.
+fn comment_paragraph(index: usize) -> String {
+    format!("{:08X}", (index as u32).wrapping_add(1) & 0x7FFF_FFFF)
+}
+
+/// The part that holds the comments.
+fn comments_part(comments: &[body::CommentOut]) -> String {
+    let mut x = Xml::new();
+    x.open("w:comments", NAMESPACES);
+    for (i, c) in comments.iter().enumerate() {
+        let id = i.to_string();
+        let mut attrs = vec![
+            ("w:id", id.as_str()),
+            ("w:author", c.author.as_str()),
+            ("w:initials", c.initials.as_str()),
+        ];
+        if let Some(date) = &c.date {
+            attrs.push(("w:date", date));
+        }
+        x.open("w:comment", &attrs);
+        x.open("w:p", &[("w14:paraId", &comment_paragraph(i))]);
+        x.open("w:r", &[])
+            .empty("w:annotationRef", &[])
+            .close("w:r");
+        x.raw(&c.runs);
+        x.close("w:p").close("w:comment");
+    }
+    x.close("w:comments");
+    x.finish()
+}
+
+/// The part that says which comment answers which, and which are settled.
+fn comment_threads(comments: &[body::CommentOut]) -> String {
+    let mut x = Xml::new();
+    x.open("w15:commentsEx", NAMESPACES);
+    for (i, c) in comments.iter().enumerate() {
+        let own = comment_paragraph(i);
+        let done = if c.done { "1" } else { "0" };
+        match c.parent {
+            Some(parent) => x.empty(
+                "w15:commentEx",
+                &[
+                    ("w15:paraId", &own),
+                    ("w15:paraIdParent", &comment_paragraph(parent)),
+                    ("w15:done", done),
+                ],
+            ),
+            None => x.empty("w15:commentEx", &[("w15:paraId", &own), ("w15:done", done)]),
+        };
+    }
+    x.close("w15:commentsEx");
     x.finish()
 }
 

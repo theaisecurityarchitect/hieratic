@@ -57,9 +57,12 @@ exported to PDF by Word, and the pages looked at.
 
 ## 5. Working together
 - [x] Document protection without a password (read only, comments, tracked changes, forms); tracking switched on
-- [ ] Comments, tracked changes written into the document
+- [x] Comments with authors, dates, answers and "resolved"
+- [x] Tracked changes in the text: inserted and deleted words
+- [ ] Tracked changes of whole paragraphs, table rows and formatting
 - [ ] Protection with a password
-- [ ] Content controls and form fields: text, choice, date, check box
+- [x] Content controls in the line: text, choice, combo, date, check box, with title, tag, placeholder and lock
+- [ ] Content controls around blocks, repeating sections, controls bound to data
 - [x] Document properties
 - [x] Custom properties, and a field that shows one
 - [ ] Mail merge fields
