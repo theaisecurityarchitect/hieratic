@@ -1,0 +1,748 @@
+//! Reads a DOCX back and checks that its parts fit together. Used by all
+//! tests that look at a finished file.
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use hieratic::xml::{Element, XmlLimits, parse_bytes};
+use hieratic::zip::{ZipLimits, read};
+
+/// A DOCX read back into memory.
+pub struct Package {
+    pub parts: BTreeMap<String, Vec<u8>>,
+}
+
+/// The order of the children of some elements, as the schema of the file
+/// format demands it. Word refuses or repairs files that get it wrong.
+const ORDERS: &[(&str, &[&str])] = &[
+    (
+        "w:pPr",
+        &[
+            "w:pStyle",
+            "w:keepNext",
+            "w:keepLines",
+            "w:pageBreakBefore",
+            "w:framePr",
+            "w:widowControl",
+            "w:numPr",
+            "w:suppressLineNumbers",
+            "w:pBdr",
+            "w:shd",
+            "w:tabs",
+            "w:suppressAutoHyphens",
+            "w:kinsoku",
+            "w:wordWrap",
+            "w:overflowPunct",
+            "w:topLinePunct",
+            "w:autoSpaceDE",
+            "w:autoSpaceDN",
+            "w:bidi",
+            "w:adjustRightInd",
+            "w:snapToGrid",
+            "w:spacing",
+            "w:ind",
+            "w:contextualSpacing",
+            "w:mirrorIndents",
+            "w:suppressOverlap",
+            "w:jc",
+            "w:textDirection",
+            "w:textAlignment",
+            "w:textboxTightWrap",
+            "w:outlineLvl",
+            "w:divId",
+            "w:cnfStyle",
+            "w:rPr",
+            "w:sectPr",
+            "w:pPrChange",
+        ],
+    ),
+    (
+        "w:rPr",
+        &[
+            "w:ins",
+            "w:del",
+            "w:rStyle",
+            "w:rFonts",
+            "w:b",
+            "w:bCs",
+            "w:i",
+            "w:iCs",
+            "w:caps",
+            "w:smallCaps",
+            "w:strike",
+            "w:dstrike",
+            "w:outline",
+            "w:shadow",
+            "w:emboss",
+            "w:imprint",
+            "w:noProof",
+            "w:snapToGrid",
+            "w:vanish",
+            "w:webHidden",
+            "w:color",
+            "w:spacing",
+            "w:w",
+            "w:kern",
+            "w:position",
+            "w:sz",
+            "w:szCs",
+            "w:highlight",
+            "w:u",
+            "w:effect",
+            "w:bdr",
+            "w:shd",
+            "w:fitText",
+            "w:vertAlign",
+            "w:rtl",
+            "w:cs",
+            "w:em",
+            "w:lang",
+            "w:eastAsianLayout",
+            "w:specVanish",
+            "w:oMath",
+            "w:rPrChange",
+        ],
+    ),
+    (
+        "w:tblPr",
+        &[
+            "w:tblStyle",
+            "w:tblpPr",
+            "w:tblOverlap",
+            "w:bidiVisual",
+            "w:tblStyleRowBandSize",
+            "w:tblStyleColBandSize",
+            "w:tblW",
+            "w:jc",
+            "w:tblCellSpacing",
+            "w:tblInd",
+            "w:tblBorders",
+            "w:shd",
+            "w:tblLayout",
+            "w:tblCellMar",
+            "w:tblLook",
+            "w:tblCaption",
+            "w:tblDescription",
+        ],
+    ),
+    (
+        "w:tcPr",
+        &[
+            "w:cnfStyle",
+            "w:tcW",
+            "w:gridSpan",
+            "w:hMerge",
+            "w:vMerge",
+            "w:tcBorders",
+            "w:shd",
+            "w:noWrap",
+            "w:tcMar",
+            "w:textDirection",
+            "w:tcFitText",
+            "w:vAlign",
+            "w:hideMark",
+        ],
+    ),
+    (
+        "w:sectPr",
+        &[
+            "w:headerReference",
+            "w:footerReference",
+            "w:footnotePr",
+            "w:endnotePr",
+            "w:type",
+            "w:pgSz",
+            "w:pgMar",
+            "w:paperSrc",
+            "w:pgBorders",
+            "w:lnNumType",
+            "w:pgNumType",
+            "w:cols",
+            "w:formProt",
+            "w:vAlign",
+            "w:noEndnote",
+            "w:titlePg",
+            "w:textDirection",
+            "w:bidi",
+            "w:rtlGutter",
+            "w:docGrid",
+        ],
+    ),
+    (
+        "w:pBdr",
+        &[
+            "w:top",
+            "w:left",
+            "w:bottom",
+            "w:right",
+            "w:between",
+            "w:bar",
+        ],
+    ),
+    (
+        "w:tblBorders",
+        &[
+            "w:top",
+            "w:left",
+            "w:start",
+            "w:bottom",
+            "w:right",
+            "w:end",
+            "w:insideH",
+            "w:insideV",
+        ],
+    ),
+    (
+        "w:tcBorders",
+        &[
+            "w:top",
+            "w:left",
+            "w:start",
+            "w:bottom",
+            "w:right",
+            "w:end",
+            "w:insideH",
+            "w:insideV",
+            "w:tl2br",
+            "w:tr2bl",
+        ],
+    ),
+    (
+        "w:tcMar",
+        &["w:top", "w:left", "w:start", "w:bottom", "w:right", "w:end"],
+    ),
+    (
+        "w:tblCellMar",
+        &["w:top", "w:left", "w:start", "w:bottom", "w:right", "w:end"],
+    ),
+    ("w:pgBorders", &["w:top", "w:left", "w:bottom", "w:right"]),
+    (
+        "w:style",
+        &[
+            "w:name",
+            "w:aliases",
+            "w:basedOn",
+            "w:next",
+            "w:link",
+            "w:autoRedefine",
+            "w:hidden",
+            "w:uiPriority",
+            "w:semiHidden",
+            "w:unhideWhenUsed",
+            "w:qFormat",
+            "w:locked",
+            "w:personal",
+            "w:personalCompose",
+            "w:personalReply",
+            "w:rsid",
+            "w:pPr",
+            "w:rPr",
+            "w:tblPr",
+            "w:trPr",
+            "w:tcPr",
+            "w:tblStylePr",
+        ],
+    ),
+    (
+        "w:lvl",
+        &[
+            "w:start",
+            "w:numFmt",
+            "w:lvlRestart",
+            "w:pStyle",
+            "w:isLgl",
+            "w:suff",
+            "w:lvlText",
+            "w:lvlPicBulletId",
+            "w:legacy",
+            "w:lvlJc",
+            "w:pPr",
+            "w:rPr",
+        ],
+    ),
+    ("w:numPr", &["w:ilvl", "w:numId", "w:ins"]),
+    ("w:tbl", &["w:tblPr", "w:tblGrid", "w:tr"]),
+    ("w:tr", &["w:tblPrEx", "w:trPr", "w:tc"]),
+    (
+        "w:settings",
+        &[
+            "w:writeProtection",
+            "w:view",
+            "w:zoom",
+            "w:removePersonalInformation",
+            "w:removeDateAndTime",
+            "w:doNotDisplayPageBoundaries",
+            "w:displayBackgroundShape",
+            "w:printPostScriptOverText",
+            "w:printFractionalCharacterWidth",
+            "w:printFormsData",
+            "w:embedTrueTypeFonts",
+            "w:embedSystemFonts",
+            "w:saveSubsetFonts",
+            "w:saveFormsData",
+            "w:mirrorMargins",
+            "w:alignBordersAndEdges",
+            "w:bordersDoNotSurroundHeader",
+            "w:bordersDoNotSurroundFooter",
+            "w:gutterAtTop",
+            "w:hideSpellingErrors",
+            "w:hideGrammaticalErrors",
+            "w:activeWritingStyle",
+            "w:proofState",
+            "w:formsDesign",
+            "w:attachedTemplate",
+            "w:linkStyles",
+            "w:stylePaneFormatFilter",
+            "w:stylePaneSortMethod",
+            "w:documentType",
+            "w:mailMerge",
+            "w:revisionView",
+            "w:trackRevisions",
+            "w:doNotTrackMoves",
+            "w:doNotTrackFormatting",
+            "w:documentProtection",
+            "w:autoFormatOverride",
+            "w:styleLockTheme",
+            "w:styleLockQFSet",
+            "w:defaultTabStop",
+            "w:autoHyphenation",
+            "w:consecutiveHyphenLimit",
+            "w:hyphenationZone",
+            "w:doNotHyphenateCaps",
+            "w:showEnvelope",
+            "w:summaryLength",
+            "w:clickAndTypeStyle",
+            "w:defaultTableStyle",
+            "w:evenAndOddHeaders",
+            "w:bookFoldRevPrinting",
+            "w:bookFoldPrinting",
+            "w:bookFoldPrintingSheets",
+            "w:drawingGridHorizontalSpacing",
+            "w:drawingGridVerticalSpacing",
+            "w:displayHorizontalDrawingGridEvery",
+            "w:displayVerticalDrawingGridEvery",
+            "w:doNotUseMarginsForDrawingGridOrigin",
+            "w:drawingGridHorizontalOrigin",
+            "w:drawingGridVerticalOrigin",
+            "w:doNotShadeFormData",
+            "w:noPunctuationKerning",
+            "w:characterSpacingControl",
+            "w:printTwoOnOne",
+            "w:strictFirstAndLastChars",
+            "w:noLineBreaksAfter",
+            "w:noLineBreaksBefore",
+            "w:savePreviewPicture",
+            "w:doNotValidateAgainstSchema",
+            "w:saveInvalidXml",
+            "w:ignoreMixedContent",
+            "w:alwaysShowPlaceholderText",
+            "w:doNotDemarcateInvalidXml",
+            "w:saveXmlDataOnly",
+            "w:useXSLTWhenSaving",
+            "w:saveThroughXslt",
+            "w:showXMLTags",
+            "w:alwaysMergeEmptyNamespace",
+            "w:updateFields",
+            "w:hdrShapeDefaults",
+            "w:footnotePr",
+            "w:endnotePr",
+            "w:compat",
+            "w:docVars",
+            "w:rsids",
+            "m:mathPr",
+            "w:attachedSchema",
+            "w:themeFontLang",
+            "w:clrSchemeMapping",
+            "w:doNotIncludeSubdocsInStats",
+            "w:doNotAutoCompressPictures",
+            "w:forceUpgrade",
+            "w:captions",
+            "w:readModeInkLockDown",
+            "w:smartTagType",
+            "sl:schemaLibrary",
+            "w:shapeDefaults",
+            "w:doNotEmbedSmartTags",
+            "w:decimalSymbol",
+            "w:listSeparator",
+        ],
+    ),
+];
+
+fn walk<'a>(e: &'a Element, f: &mut impl FnMut(&'a Element)) {
+    f(e);
+    for child in e.elements() {
+        walk(child, f);
+    }
+}
+
+impl Package {
+    /// Unpacks a DOCX. Panics if it is not a sound archive.
+    pub fn open(bytes: &[u8]) -> Self {
+        let entries = read(bytes, ZipLimits::default()).expect("the file is a ZIP archive");
+        Self {
+            parts: entries.into_iter().map(|e| (e.name, e.data)).collect(),
+        }
+    }
+
+    /// The XML of a part.
+    pub fn xml(&self, name: &str) -> Element {
+        let data = self
+            .parts
+            .get(name)
+            .unwrap_or_else(|| panic!("no part {name}"));
+        parse_bytes(data, XmlLimits::default()).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    /// The main document.
+    pub fn document(&self) -> Element {
+        self.xml("word/document.xml")
+    }
+
+    /// The text of the paragraphs of the main document.
+    pub fn paragraphs(&self) -> Vec<String> {
+        self.document()
+            .descendants("w:p")
+            .iter()
+            .map(|p| p.descendants("w:t").iter().map(|t| t.text()).collect())
+            .collect()
+    }
+
+    /// All text of the main document, paragraphs joined by line breaks.
+    pub fn text(&self) -> String {
+        self.paragraphs().join("\n")
+    }
+
+    /// Checks that the parts of the package fit together. Gives a list of
+    /// everything that is wrong.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut roots: BTreeMap<&str, Element> = BTreeMap::new();
+        for (name, data) in &self.parts {
+            if name.ends_with(".xml") || name.ends_with(".rels") {
+                match parse_bytes(data, XmlLimits::default()) {
+                    Ok(root) => {
+                        roots.insert(name, root);
+                    }
+                    Err(e) => out.push(format!("{name}: not well-formed: {e}")),
+                }
+            }
+        }
+        // Content types cover every part.
+        if let Some(types) = roots.get("[Content_Types].xml") {
+            let defaults: BTreeSet<&str> = types
+                .elements()
+                .filter(|e| e.name == "Default")
+                .filter_map(|e| e.attr("Extension"))
+                .collect();
+            let overrides: BTreeSet<&str> = types
+                .elements()
+                .filter(|e| e.name == "Override")
+                .filter_map(|e| e.attr("PartName"))
+                .collect();
+            for name in self.parts.keys() {
+                if name == "[Content_Types].xml" {
+                    continue;
+                }
+                let ext = name.rsplit('.').next().unwrap_or("");
+                let path = format!("/{name}");
+                if !overrides.contains(path.as_str()) && !defaults.contains(ext) {
+                    out.push(format!("{name}: no content type"));
+                }
+                if ext == "xml" && !overrides.contains(path.as_str()) {
+                    out.push(format!("{name}: an XML part without an override"));
+                }
+            }
+            for o in &overrides {
+                if !self.parts.contains_key(o.trim_start_matches('/')) {
+                    out.push(format!("content type for a part that is missing: {o}"));
+                }
+            }
+        } else {
+            out.push("no [Content_Types].xml".into());
+        }
+        // Relationships point at parts that exist, and every r:id is known.
+        for (name, root) in &roots {
+            if !name.ends_with(".rels") {
+                continue;
+            }
+            // word/_rels/document.xml.rels belongs to word/document.xml.
+            let (dir, file) = name
+                .rsplit_once("/_rels/")
+                .unwrap_or(("", name.trim_start_matches("_rels/")));
+            let owner = if dir.is_empty() {
+                file.trim_end_matches(".rels").to_owned()
+            } else {
+                format!("{dir}/{}", file.trim_end_matches(".rels"))
+            };
+            let mut ids = BTreeSet::new();
+            for r in root.elements() {
+                let id = r.attr("Id").unwrap_or("");
+                if !ids.insert(id) {
+                    out.push(format!("{name}: the relationship {id} is there twice"));
+                }
+                if r.attr("TargetMode") == Some("External") {
+                    continue;
+                }
+                let target = r.attr("Target").unwrap_or("");
+                let full = if dir.is_empty() {
+                    target.to_owned()
+                } else {
+                    format!("{dir}/{target}")
+                };
+                if !self.parts.contains_key(&full) {
+                    out.push(format!("{name}: {id} points at {full}, which is missing"));
+                }
+            }
+            if !owner.is_empty() {
+                if let Some(part) = roots.get(owner.as_str()) {
+                    walk(part, &mut |e| {
+                        for (k, v) in &e.attrs {
+                            if (k == "r:id" || k == "r:embed" || k == "r:link")
+                                && !ids.contains(v.as_str())
+                            {
+                                out.push(format!(
+                                    "{owner}: {} uses the unknown relationship {v}",
+                                    e.name
+                                ));
+                            }
+                        }
+                    });
+                } else {
+                    out.push(format!("{name}: relationships of a part that is missing"));
+                }
+            }
+        }
+        // Parts that use relationships have a relationships part.
+        for (name, root) in &roots {
+            if name.ends_with(".rels") {
+                continue;
+            }
+            let mut uses = false;
+            walk(root, &mut |e| {
+                uses |= e.attrs.iter().any(|(k, _)| k == "r:id" || k == "r:embed");
+            });
+            let (dir, file) = name.rsplit_once('/').unwrap_or(("", name));
+            let rels = if dir.is_empty() {
+                format!("_rels/{file}.rels")
+            } else {
+                format!("{dir}/_rels/{file}.rels")
+            };
+            if uses && !self.parts.contains_key(&rels) {
+                out.push(format!("{name}: uses relationships but has no {rels}"));
+            }
+        }
+        // Styles, numbering and bookmarks that are used exist.
+        let mut style_ids: BTreeMap<String, String> = BTreeMap::new();
+        if let Some(styles) = roots.get("word/styles.xml") {
+            for s in styles.elements().filter(|e| e.name == "w:style") {
+                let id = s.attr("w:styleId").unwrap_or("").to_owned();
+                let kind = s.attr("w:type").unwrap_or("").to_owned();
+                if style_ids.insert(id.clone(), kind).is_some() {
+                    out.push(format!("styles: the style {id} is there twice"));
+                }
+            }
+            for s in styles.elements().filter(|e| e.name == "w:style") {
+                for key in ["w:basedOn", "w:next", "w:link"] {
+                    if let Some(v) = s.child(key).and_then(|e| e.attr("w:val"))
+                        && !style_ids.contains_key(v)
+                    {
+                        out.push(format!("styles: {key} names the unknown style {v}"));
+                    }
+                }
+            }
+        } else {
+            out.push("no word/styles.xml".into());
+        }
+        let mut num_ids = BTreeSet::new();
+        num_ids.insert("0".to_owned());
+        if let Some(numbering) = roots.get("word/numbering.xml") {
+            let abstracts: BTreeSet<&str> = numbering
+                .elements()
+                .filter(|e| e.name == "w:abstractNum")
+                .filter_map(|e| e.attr("w:abstractNumId"))
+                .collect();
+            for n in numbering.elements().filter(|e| e.name == "w:num") {
+                num_ids.insert(n.attr("w:numId").unwrap_or("").to_owned());
+                let a = n
+                    .child("w:abstractNumId")
+                    .and_then(|e| e.attr("w:val"))
+                    .unwrap_or("");
+                if !abstracts.contains(a) {
+                    out.push(format!("numbering: the unknown definition {a}"));
+                }
+            }
+            for a in numbering.elements().filter(|e| e.name == "w:abstractNum") {
+                if a.elements().filter(|e| e.name == "w:lvl").count() != 9 {
+                    out.push("numbering: a definition without nine levels".into());
+                }
+            }
+        }
+        let mut bookmark_ids = BTreeSet::new();
+        for (name, root) in &roots {
+            if !name.starts_with("word/") || name.ends_with(".rels") {
+                continue;
+            }
+            let mut bookmarks = BTreeSet::new();
+            let mut anchors = Vec::new();
+            let mut starts = Vec::new();
+            let mut ends = Vec::new();
+            walk(root, &mut |e| {
+                let val = e.attr("w:val").unwrap_or("");
+                match e.name.as_str() {
+                    "w:pStyle" | "w:rStyle" | "w:tblStyle"
+                        if *name != "word/styles.xml" || true =>
+                    {
+                        let want = match e.name.as_str() {
+                            "w:pStyle" => "paragraph",
+                            "w:rStyle" => "character",
+                            _ => "table",
+                        };
+                        match style_ids.get(val) {
+                            Some(kind) if kind == want => {}
+                            Some(kind) => {
+                                out.push(format!("{name}: {} uses the {kind} style {val}", e.name))
+                            }
+                            None => {
+                                out.push(format!("{name}: {} uses the unknown style {val}", e.name))
+                            }
+                        }
+                    }
+                    "w:numId" => {
+                        if !num_ids.contains(val) {
+                            out.push(format!("{name}: the unknown list {val}"));
+                        }
+                    }
+                    "w:bookmarkStart" => {
+                        let id = e.attr("w:id").unwrap_or("").to_owned();
+                        let bname = e.attr("w:name").unwrap_or("").to_owned();
+                        let ok = bname.chars().count() <= 40
+                            && bname
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_alphabetic() || c == '_')
+                            && bname.chars().all(|c| c.is_alphanumeric() || c == '_');
+                        if !ok {
+                            out.push(format!(
+                                "{name}: Word does not accept the bookmark name {bname}"
+                            ));
+                        }
+                        if !bookmarks.insert(bname.to_lowercase()) {
+                            out.push(format!("{name}: the bookmark {bname} is there twice"));
+                        }
+                        starts.push(id);
+                    }
+                    "w:bookmarkEnd" => ends.push(e.attr("w:id").unwrap_or("").to_owned()),
+                    "w:hyperlink" => {
+                        if let Some(a) = e.attr("w:anchor") {
+                            anchors.push(a.to_lowercase());
+                        }
+                    }
+                    "w:tc" => {
+                        let last = e.elements().last().map(|c| c.name.as_str());
+                        if last != Some("w:p") {
+                            out.push(format!(
+                                "{name}: a table cell does not end with a paragraph"
+                            ));
+                        }
+                    }
+                    "w:tbl" => {
+                        let cols = e.child("w:tblGrid").map_or(0, |g| g.elements().count());
+                        for tr in e.elements().filter(|c| c.name == "w:tr") {
+                            let mut n = 0;
+                            for tc in tr.elements().filter(|c| c.name == "w:tc") {
+                                n += tc
+                                    .child("w:tcPr")
+                                    .and_then(|p| p.child("w:gridSpan"))
+                                    .and_then(|g| g.attr("w:val"))
+                                    .and_then(|v| v.parse::<usize>().ok())
+                                    .unwrap_or(1);
+                            }
+                            if n != cols {
+                                out.push(format!(
+                                    "{name}: a table row covers {n} of {cols} columns"
+                                ));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if let Some((_, order)) = ORDERS.iter().find(|(n, _)| *n == e.name) {
+                    let mut last = 0;
+                    for child in e.elements() {
+                        match order.iter().position(|o| *o == child.name) {
+                            Some(pos) if pos < last => out.push(format!(
+                                "{name}: {} stands after its place in {}",
+                                child.name, e.name
+                            )),
+                            Some(pos) => last = pos,
+                            None => out
+                                .push(format!("{name}: {} is not known in {}", child.name, e.name)),
+                        }
+                    }
+                }
+            });
+            for a in anchors {
+                if !bookmarks.contains(&a) {
+                    out.push(format!("{name}: a link to the missing bookmark {a}"));
+                }
+            }
+            let mut s = starts.clone();
+            s.sort();
+            let mut e = ends.clone();
+            e.sort();
+            if s != e {
+                out.push(format!("{name}: bookmarks that start and end do not match"));
+            }
+            for id in starts {
+                if !bookmark_ids.insert(id.clone()) {
+                    out.push(format!("{name}: the bookmark id {id} is there twice"));
+                }
+            }
+        }
+        // The body ends with the section properties.
+        if let Some(doc) = roots.get("word/document.xml") {
+            let last = doc
+                .child("w:body")
+                .and_then(|b| b.elements().last())
+                .map(|e| e.name.clone());
+            if last.as_deref() != Some("w:sectPr") {
+                out.push("document: the body does not end with section properties".into());
+            }
+        } else {
+            out.push("no word/document.xml".into());
+        }
+        out
+    }
+
+    /// Panics with a list if the package has problems.
+    pub fn assert_sound(&self) {
+        let problems = self.problems();
+        assert!(
+            problems.is_empty(),
+            "the package has problems:\n{}",
+            problems.join("\n")
+        );
+    }
+}
+
+/// Renders JSON and reads the result back, checking that it is sound.
+pub fn render(json: &str) -> Package {
+    let bytes = hieratic::render(json.as_bytes(), &hieratic::Options::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let package = Package::open(&bytes);
+    package.assert_sound();
+    package
+}
+
+/// Renders the content of a document with nothing else set.
+pub fn render_content(content: &str) -> Package {
+    render(&format!("{{\"hieratic\": 1, \"content\": {content}}}"))
+}
+
+/// The problems Hieratic reports for a document, as `path: message (hint)`.
+pub fn problems(json: &str) -> Vec<String> {
+    hieratic::check(json.as_bytes(), &hieratic::Limits::default())
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}

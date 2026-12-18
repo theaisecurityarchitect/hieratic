@@ -1,0 +1,86 @@
+{
+  "hieratic": 1,
+  "info": {"title": "Network Renewal: Final Report", "author": ["Amelia Reed", "Michael Okafor"], "subject": "Project report", "keywords": ["network", "report"], "company": "Nordlicht Systems Ltd"},
+  "lang": "en-GB",
+  "theme": {"name": "Nordlicht", "heading_font": "Helvetica Neue", "body_font": "Georgia", "accent1": "#0b5c7a", "accent2": "#c2571a"},
+  "page": {
+    "margin": "25mm",
+    "header": {"type": "paragraph", "size": 9, "color": "#666666", "stroke": {"bottom": "0.5pt #c9d6da"}, "text": ["Network Renewal: Final Report", {"type": "tab"}, {"type": "tab"}, "Nordlicht Systems"]},
+    "footer": {"type": "paragraph", "size": 9, "color": "#666666", "align": "center", "text": {"type": "page_number"}},
+    "first_header": [],
+    "first_footer": []
+  },
+  "styles": {
+    "heading": {"numbering": "1.1"},
+    "heading1": {"page_break_before": true},
+    "Lead": {"size": 13, "color": "#444444", "line_spacing": 1.3, "below": "12pt"},
+    "Key": {"kind": "character", "bold": true, "color": "accent2"},
+    "Note": {"fill": "#eef5f7", "stroke": {"left": "2.25pt #0b5c7a"}, "inset": {"left": "8pt", "rest": "4pt"}, "indent": "4mm", "below": "10pt"}
+  },
+  "content": [
+    {"type": "space", "amount": "60mm"},
+    {"type": "paragraph", "style": "title", "text": "Network Renewal"},
+    {"type": "paragraph", "style": "subtitle", "text": "Final report for Fairweather & Sons Ltd"},
+    {"type": "divider", "stroke": "1.5pt accent1"},
+    {"type": "paragraph", "color": "#666666", "text": "Amelia Reed, Michael Okafor\nNordlicht Systems Ltd\nDecember 2026"},
+    {"type": "pagebreak"},
+    {"type": "toc", "title": "Contents", "depth": 2},
+    {"type": "heading", "text": "Summary", "label": "summary"},
+    {"type": "paragraph", "style": "Lead", "text": "The office network at Mill Lane was replaced on one weekend in November. Every workplace now has a wired connection of one gigabit per second, and the wireless network covers both floors."},
+    ["The project stayed ", {"type": "span", "style": "Key", "text": "4 % under budget"}, " and finished one week early. Three findings need attention in the coming year; they are listed in ", {"type": "link", "to": "#findings", "text": "the chapter on findings"}, "."],
+    {"type": "paragraph", "style": "Note", "text": [{"type": "strong", "text": "Note. "}, "All measurements in this report were taken on 23 November 2026 between 9 and 11 o'clock, with the office in normal use."]},
+    {"type": "heading", "text": "What was done"},
+    {"type": "heading", "level": 2, "text": "Hardware"},
+    {"type": "list", "items": [
+      "Two managed switches with 48 ports each",
+      ["Six wireless access points", {"type": "list", "items": ["four on the ground floor", "two on the first floor"]}],
+      "One firewall with three years of updates"
+    ]},
+    {"type": "heading", "level": 2, "text": "Steps"},
+    {"type": "enum", "items": [
+      "Survey of the old cabling and of the radio coverage",
+      ["Installation on the weekend of 21 November", {"type": "enum", "numbering": "a)", "items": ["switches and firewall on Saturday", "access points on Sunday"]}],
+      "Measurements and handover on Monday"
+    ]},
+    {"type": "heading", "text": "Results"},
+    {"type": "heading", "level": 2, "text": "Speed"},
+    "The table compares the speed before and after the renewal. Values are medians of ten measurements.",
+    {"type": "table",
+     "columns": ["1fr", "28mm", "28mm", "24mm"],
+     "column_align": ["left", "right", "right", "right"],
+     "fill": {"header": "accent1", "even": "#f3f7f8"},
+     "stroke": {"all": "none", "bottom": "0.75pt accent1"},
+     "header": [[{"content": "Place", "color": "white"}, {"content": "Before, Mbit/s", "color": "white"}, {"content": "After, Mbit/s", "color": "white"}, {"content": "Factor", "color": "white"}]],
+     "rows": [
+       ["Reception, wired", "94", "941", "10.0"],
+       ["Accounts, wired", "91", "938", "10.3"],
+       ["Meeting room, wireless", "22", "412", "18.7"],
+       ["Workshop, wireless", "4", "286", "71.5"]
+     ]},
+    {"type": "paragraph", "style": "caption", "text": "Table 1: Download speed before and after"},
+    {"type": "heading", "level": 2, "text": "What people said"},
+    {"type": "quote", "content": "For the first time the video calls in the meeting room simply work.", "attribution": "Eleanor Whitcombe, office manager"},
+    {"type": "heading", "text": "Findings", "label": "findings"},
+    {"type": "table",
+     "columns": ["12mm", "1fr", "30mm"],
+     "header": [["No.", "Finding", "Due"]],
+     "rows": [
+       ["1", ["The cabinet on the first floor has no lock.", {"type": "list", "items": ["Fit a lock", "Keep the key at reception"]}], "January 2027"],
+       ["2", "Two printers still use an outdated protocol.", "March 2027"],
+       ["3", "The guest network shares its password with the staff network.", {"content": {"type": "span", "text": "at once", "bold": true, "color": "accent2"}}]
+     ]},
+    {"type": "section", "page": {"landscape": true, "start": "page"}, "content": [
+      {"type": "heading", "text": "Annex: device list"},
+      {"type": "table",
+       "header": [["Device", "Type", "Place", "Serial number", "Address", "Installed"]],
+       "rows": [
+         ["sw-01", "Switch, 48 ports", "Ground floor, cabinet", "NL48-220417-0031", "10.20.0.2", "21 Nov 2026"],
+         ["sw-02", "Switch, 48 ports", "First floor, cabinet", "NL48-220417-0032", "10.20.0.3", "21 Nov 2026"],
+         ["fw-01", "Firewall", "Ground floor, cabinet", "FW-9-771204", "10.20.0.1", "21 Nov 2026"],
+         ["ap-01 to ap-04", "Access point", "Ground floor, ceiling", "AP6-5510 to AP6-5513", "10.20.1.1 to 10.20.1.4", "22 Nov 2026"],
+         ["ap-05, ap-06", "Access point", "First floor, ceiling", "AP6-5514, AP6-5515", "10.20.1.5, 10.20.1.6", "22 Nov 2026"]
+       ]},
+      {"type": "code", "text": "$ ping -c 3 10.20.0.1\n3 packets transmitted, 3 received, 0% packet loss\nround-trip min/avg/max = 0.31/0.36/0.42 ms"}
+    ]}
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "hieratic": 1,
+  "info": {"title": "Text and page features", "author": "Hieratic"},
+  "lang": "en-GB",
+  "page": {
+    "margin": "22mm",
+    "header": [["Odd page header", {"type": "tab"}, {"type": "tab"}, "Text and page features"]],
+    "even_header": [["Text and page features", {"type": "tab"}, {"type": "tab"}, "Even page header"]],
+    "numbering": "i",
+    "number_align": "right",
+    "stroke": "0.75pt #7f7f7f"
+  },
+  "styles": {
+    "heading": {"numbering": "1.1"},
+    "Warning": {"fill": "#fff4ce", "stroke": "1pt #c19c00", "inset": "6pt", "indent": "3mm", "indent_end": "3mm"},
+    "Key": {"kind": "character", "font": "Courier New", "fill": "#eeeeee", "color": "#7a0000"}
+  },
+  "content": [
+    {"type": "paragraph", "style": "title", "text": "Text and page features"},
+    {"type": "paragraph", "style": "subtitle", "text": "Everything here is a real Word feature, set from JSON"},
+    {"type": "heading", "text": "Characters"},
+    [{"type": "strong", "text": "Bold"}, ", ", {"type": "emph", "text": "italic"}, ", ", {"type": "underline", "text": "underlined"}, ", ",
+     {"type": "span", "underline": "double", "text": "double"}, ", ", {"type": "span", "underline": "wavy", "text": "wavy"}, ", ",
+     {"type": "strike", "text": "struck"}, ", ", {"type": "span", "double_strike": true, "text": "twice struck"}, ", ",
+     {"type": "smallcaps", "text": "Small Capitals"}, ", ", {"type": "upper", "text": "capitals"}, ", H", {"type": "sub", "text": "2"}, "O, E = mc", {"type": "super", "text": "2"}, ", ",
+     {"type": "highlight", "text": "highlighted"}, ", ", {"type": "span", "highlight": "#cfe8ff", "text": "any colour behind"}, ", ",
+     {"type": "span", "color": "#c2571a", "text": "coloured"}, ", ", {"type": "span", "color": "accent5", "text": "a theme colour"}, ", ",
+     {"type": "span", "tracking": "2pt", "text": "spaced out"}, ", ", {"type": "span", "tracking": "-0.5pt", "text": "tightened"}, ", ",
+     {"type": "span", "size": 16, "font": "Georgia", "text": "another font and size"}, ", ", {"type": "code", "text": "inline code"}, ", ",
+     {"type": "span", "style": "Key", "text": "a character style"}, "."],
+    {"type": "paragraph", "dir": "rtl", "lang": "ar-SA", "size": 14, "text": "هذا نص عربي من اليمين إلى اليسار (Hieratic 2026)."},
+    {"type": "paragraph", "dir": "rtl", "lang": "he-IL", "size": 13, "text": "זהו טקסט בעברית מימין לשמאל."},
+    {"type": "heading", "text": "Paragraphs"},
+    {"type": "paragraph", "align": "center", "text": "Centred text."},
+    {"type": "paragraph", "align": "right", "text": "Text on the right."},
+    {"type": "paragraph", "justify": true, "first_line_indent": "8mm", "line_spacing": 1.5, "text": "Justified text with a first line indent and one and a half line spacing. The quick brown fox jumps over the lazy dog, and then it does so again, because one line is not enough to show how the text is set between both margins."},
+    {"type": "paragraph", "hanging_indent": "15mm", "text": "Hanging:\tevery line but the first is indented, which makes simple definition lists without a table, as this second line shows when the text is long enough to wrap."},
+    {"type": "paragraph", "tabs": [{"at": "60mm", "align": "decimal"}, {"at": "165mm", "align": "right", "leader": "dots"}], "text": "Item\t1,234.50\tpage 7\nAnother\t17.5\tpage 12"},
+    {"type": "paragraph", "style": "Warning", "text": [{"type": "strong", "text": "A paragraph style "}, "with a frame, a background and an inset."]},
+    {"type": "paragraph", "stroke": {"left": "3pt accent1"}, "inset": {"left": "8pt"}, "indent": "4mm", "fill": "#f3f7f8", "text": "A line on the left only, with shading."},
+    {"type": "heading", "text": "Lists"},
+    {"type": "enum", "numbering": "1.1", "full": true, "items": [
+      ["Full numbering shows the levels above", {"type": "enum", "numbering": "1.1", "full": true, "items": ["like this", "and this"]}],
+      ["Mixed lists", {"type": "list", "items": ["a bullet", ["another bullet", {"type": "enum", "numbering": "(i)", "items": ["roman", "numerals"]}]]}],
+      ["An item with a second paragraph.", "It is indented with the text of the item, not with its number."]
+    ]},
+    {"type": "enum", "numbering": "A.", "start": 3, "items": ["starts at C", "then D"]},
+    {"type": "list", "marker": ["→", "–"], "items": ["own bullets", ["for each level", {"type": "list", "items": ["like this"]}]]},
+    {"type": "section", "page": {"columns": 2, "column_rule": true, "start": "continuous", "line_numbers": {"every": 5}}, "content": [
+      {"type": "heading", "text": "Columns and line numbers"},
+      "This section is set in two columns with a line between them, and every fifth line carries a number. Columns are a property of the section, so the heading above and the text below belong to it as well.",
+      "A column break moves the text that follows to the next column, whatever room is left.",
+      {"type": "colbreak"},
+      "This paragraph starts the second column. Sections may also change the paper, the margins, the headers and the numbering of pages.",
+      {"type": "quote", "content": "A quotation keeps its style in a narrow column too.", "attribution": "Hieratic"}
+    ]},
+    {"type": "section", "page": {"start": "page", "valign": "middle", "numbering": "1", "number_start": 1}, "content": [
+      {"type": "paragraph", "align": "center", "size": 20, "text": "A page of its own, centred from top to bottom"},
+      {"type": "paragraph", "align": "center", "text": "Page numbers start again here, in Arabic numerals."}
+    ]}
+  ]
+}

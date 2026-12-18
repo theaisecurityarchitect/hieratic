@@ -2,48 +2,65 @@
 
 The goal: everything a professional Word document can hold, written from JSON
 with real Word features instead of imitations.
-An item is ticked when it works, is tested and is documented.
+An item is ticked when it works, is tested and is documented. "Checked in
+Word" means: opened in Microsoft Word for Mac without a repair message,
+exported to PDF by Word, and the pages looked at.
 
 ## 1. Foundation
-- [ ] JSON format with a version, a JSON Schema generated from the Rust types, and errors with the path, the reason and a suggestion
-- [ ] Library API and command line program: `render`, `check`, `schema`
-- [ ] Limits for input size, depth, counts, pictures and time; hostile input tests and fuzzing
-- [ ] The same input gives the same bytes
-- [ ] Files open without a repair message in Word, LibreOffice and Pages; validated against the published schemas
-- [ ] The common words for content (heading, paragraph, list, table, picture, footnote) are the same as in Medu where the meaning is the same
+- [x] JSON format with a version, a JSON Schema generated from the Rust types, and errors with the path, the reason and a suggestion
+- [x] Library API and command line program: `render`, `check`, `schema`
+- [x] Limits for input size, depth, counts, output size and time; tests with hostile and randomly damaged input
+- [ ] Limits for pictures (with pictures)
+- [ ] Coverage-guided fuzzing
+- [x] The same input gives the same bytes
+- [x] Files open without a repair message in Word (checked with the four examples)
+- [ ] The same check in LibreOffice and Pages
+- [ ] Validated against the published schemas (today: an own structural check of parts, references and element order in the tests)
+- [ ] The common words for content (heading, paragraph, list, table, picture, footnote) are the same as in Medu where the meaning is the same (followed while writing; a full comparison is still to do)
+- [ ] The package layer shared with Kheru (`kheru-ooxml`) in place of the own small one
 
 ## 2. Text and styles
-- [ ] Paragraph, character, table and list styles; themes with colours and fonts; inheritance
-- [ ] Emphasis, colours, highlighting, sub- and superscript, small capitals, spacing, language, right-to-left text
-- [ ] Alignment, indents, spacing, tabs with leaders, borders, shading, keeping together, widow control
-- [ ] Headings with numbering in several levels; bulleted, numbered and mixed lists with restarts
-- [ ] Code blocks, quotes, text boxes, drop caps
+- [x] Paragraph, character and table styles as real Word styles; built-in styles changed by name; inheritance
+- [x] Themes with colours and fonts
+- [ ] List styles; table styles with banding and first/last column as conditional formats
+- [x] Emphasis, colours, highlighting, sub- and superscript, small capitals, spacing, language, right-to-left text
+- [x] Alignment, indents, spacing, tabs with leaders, borders, shading, keeping together, widow control
+- [x] Headings with numbering in several levels; bulleted, numbered and mixed lists with restarts
+- [x] Code blocks, quotes, dividers
+- [ ] Text boxes, drop caps
+- [ ] Fonts embedded in the document
 
 ## 3. Page
-- [ ] Sections with paper size, orientation, margins, columns
-- [ ] Headers and footers: first page, odd and even, page numbers, fields
-- [ ] Page and column breaks, line numbers, watermarks, page borders, cover pages
+- [x] Sections with paper size, orientation, margins, columns
+- [x] Headers and footers: first page, odd and even, page numbers
+- [ ] More fields: date, file name, author, title, section pages, the heading of the page
+- [x] Page and column breaks, line numbers, page borders, vertical alignment
+- [ ] Watermarks, page backgrounds, cover pages
 
 ## 4. Elements
-- [ ] Tables: widths, merged cells, styles, repeated headers, borders, alignment, nested tables
+- [x] Tables: widths, merged cells, repeated headers, borders, shading, alignment, nested tables
 - [ ] Pictures: inline and floating, wrapping, cropping, alternative text; SVG with a fallback
 - [ ] Shapes, groups, charts that can be edited, with their data embedded
-- [ ] Footnotes, endnotes, captions, cross-references, bookmarks, links
-- [ ] Table of contents, lists of figures and tables, index; filled in when written, and updated by Word
+- [x] Bookmarks and links, inside the document and to the web
+- [ ] Footnotes, endnotes, captions, cross-references
+- [x] Table of contents: filled in when written, and updated by Word
+- [ ] Lists of figures and tables, index
 - [ ] Formulas as editable Office math
 - [ ] Citations and bibliography
 
 ## 5. Working together
 - [ ] Comments, tracked changes, document protection
 - [ ] Content controls and form fields: text, choice, date, check box
-- [ ] Document properties, custom properties, mail merge fields
+- [x] Document properties
+- [ ] Custom properties, mail merge fields
 
 ## 6. Templates and existing files
 - [ ] Company templates: start from a given DOCX or DOTX and use its styles, header and logo
 - [ ] Fill placeholders, repeat rows and sections over supplied data, within limits
 - [ ] Change an existing DOCX by JSON instructions and leave everything else in it untouched
-- [ ] Good own templates: letter, offer, contract, report, minutes, CV, invoice
+- [ ] Good own templates: letter, offer, contract, report, minutes, CV, invoice (today: examples for a letter, a contract and a report)
 
 ## 7. Quality
-- [ ] Accessibility: headings, table headers, alternative text, language
+- [ ] Accessibility: headings, table headers, alternative text, language (headings, repeated table headers and language are there; a check that reports what is missing is not)
 - [ ] Encryption with a password
+- [ ] A picture test: the pages of the examples compared with kept pictures

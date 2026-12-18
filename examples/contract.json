@@ -1,0 +1,72 @@
+{
+  "hieratic": 1,
+  "info": {"title": "Service Agreement", "author": "Nordlicht Systems Ltd", "subject": "Maintenance of the office network", "keywords": ["contract", "maintenance"]},
+  "lang": "en-GB",
+  "justify": true,
+  "hyphenate": true,
+  "theme": {"body_font": "Georgia", "heading_font": "Georgia", "accent1": "#1a1a1a"},
+  "page": {
+    "margin": {"x": "28mm", "top": "28mm", "bottom": "30mm"},
+    "footer": {"type": "paragraph", "align": "center", "size": 9, "color": "#555555", "text": ["Service Agreement · Page ", {"type": "page_number"}, " of ", {"type": "page_count"}]}
+  },
+  "styles": {
+    "heading": {"numbering": "§ 1", "color": "#1a1a1a"},
+    "heading1": {"size": 12, "above": "16pt", "below": "6pt"},
+    "title": {"align": "center", "size": 22, "color": "#1a1a1a", "below": "4pt"},
+    "subtitle": {"align": "center", "size": 11, "below": "18pt"},
+    "Party": {"indent": "10mm", "justify": false, "below": "4pt"},
+    "Clause": {"extends": "normal", "below": "5pt"}
+  },
+  "content": [
+    {"type": "paragraph", "style": "title", "text": "Service Agreement"},
+    {"type": "paragraph", "style": "subtitle", "text": "for the maintenance of the office network"},
+    "between",
+    {"type": "paragraph", "style": "Party", "text": [{"type": "strong", "text": "Fairweather & Sons Ltd"}, ", 48 Mill Lane, Bath BA2 6HG,\nrepresented by Ms Eleanor Whitcombe"]},
+    {"type": "paragraph", "align": "right", "text": ["– the ", {"type": "strong", "text": "Client"}, " –"]},
+    "and",
+    {"type": "paragraph", "style": "Party", "text": [{"type": "strong", "text": "Nordlicht Systems Ltd"}, ", 12 Harbour Road, Bristol BS1 4RW,\nrepresented by Ms Amelia Reed"]},
+    {"type": "paragraph", "align": "right", "text": ["– the ", {"type": "strong", "text": "Provider"}, " –"]},
+    {"type": "heading", "text": "Subject of the agreement", "label": "subject"},
+    {"type": "enum", "numbering": "(1)", "tight": false, "items": [
+      "The Provider maintains the network of the Client at 48 Mill Lane, Bath. The network comprises the switches, the wireless access points and the firewall listed in Annex 1.",
+      "Maintenance means keeping the network in working order, installing security updates within the times agreed below, and removing faults."
+    ]},
+    {"type": "heading", "text": "Services"},
+    {"type": "enum", "numbering": "(1)", "tight": false, "items": [
+      ["The Provider renders these services:", {"type": "enum", "numbering": "a)", "items": [
+        "monitoring of all devices around the clock,",
+        "installation of security updates within five working days of their release,",
+        "a response to faults within four hours on working days,",
+        "a written report every quarter."
+      ]}],
+      "Work outside this list is offered and charged separately."
+    ]},
+    {"type": "heading", "text": "Fees"},
+    {"type": "enum", "numbering": "(1)", "tight": false, "items": [
+      ["The Client pays a monthly fee according to this table:",
+       {"type": "table", "columns": ["1fr", "35mm"], "column_align": ["left", "right"],
+        "header": [["Service", "Monthly fee"]],
+        "rows": [["Monitoring and updates", "£240.00"], ["Fault response", "£120.00"], ["Quarterly report", "£40.00"], [{"content": {"type": "strong", "text": "Total"}}, {"content": {"type": "strong", "text": "£400.00"}}]]}],
+      "All fees are subject to value added tax at the rate in force. Invoices are due within 14 days."
+    ]},
+    {"type": "heading", "text": "Term and termination"},
+    {"type": "enum", "numbering": "(1)", "tight": false, "items": [
+      "The agreement starts on 1 February 2027 and runs for twelve months. It is renewed by twelve months at a time unless one party gives notice three months before the end of the term.",
+      [["The right to terminate for good cause is not affected. The subject of the agreement is described in ", {"type": "link", "to": "#subject", "text": "§ 1"}, "."]]
+    ]},
+    {"type": "heading", "text": "Final provisions"},
+    {"type": "enum", "numbering": "(1)", "tight": false, "items": [
+      "Changes to this agreement must be made in writing.",
+      "Should a provision of this agreement be or become invalid, the remaining provisions stay in force.",
+      "This agreement is governed by the law of England and Wales."
+    ]},
+    {"type": "space", "amount": "16mm"},
+    {"type": "table", "grid": true, "columns": ["1fr", "12mm", "1fr"], "breakable": false,
+     "rows": [
+       ["Bath, ____________________", "", "Bristol, ____________________"],
+       {"height": "18mm", "cells": ["", "", ""]},
+       [{"content": [{"type": "paragraph", "below": 0, "text": "Eleanor Whitcombe"}, {"type": "paragraph", "size": 9, "color": "#555555", "text": "for the Client"}], "stroke": {"top": "0.5pt black"}}, "",
+        {"content": [{"type": "paragraph", "below": 0, "text": "Amelia Reed"}, {"type": "paragraph", "size": 9, "color": "#555555", "text": "for the Provider"}], "stroke": {"top": "0.5pt black"}}]
+     ]}
+  ]
+}

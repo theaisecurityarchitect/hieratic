@@ -8,5 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+# Reading JSON. The model is decoded by hand so that every error can carry a
+# path and a suggestion.
+serde_json = { version = "1", default-features = false, features = ["std"] }
+# DEFLATE for the ZIP container, in pure Rust.
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+
 [lints]
 workspace = true

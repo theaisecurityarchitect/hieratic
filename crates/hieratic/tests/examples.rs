@@ -1,0 +1,174 @@
+//! The example documents render, fit together and come out the same every
+//! time.
+
+mod common;
+
+use common::Package;
+
+fn example(name: &str) -> Vec<u8> {
+    let path = format!("{}/../../examples/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let json = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    hieratic::render(&json, &hieratic::Options::default()).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+#[test]
+fn letter() {
+    let p = Package::open(&example("letter"));
+    p.assert_sound();
+    let text = p.text();
+    assert!(text.contains("Dear Ms Whitcombe,"));
+    assert!(text.contains("£7,170.00"));
+    // The first page has its own header and footer.
+    assert!(p.document().descendants("w:titlePg").len() == 1);
+    assert_eq!(
+        p.parts
+            .keys()
+            .filter(|k| k.starts_with("word/header"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        p.parts
+            .keys()
+            .filter(|k| k.starts_with("word/footer"))
+            .count(),
+        2
+    );
+    // Links leave the document through relationships, not through fields.
+    let rels = String::from_utf8(p.parts["word/_rels/document.xml.rels"].clone()).unwrap();
+    assert!(rels.contains("mailto:hello@nordlicht.example"));
+    assert!(rels.contains("TargetMode=\"External\""));
+    // Document properties.
+    let core = p.xml("docProps/core.xml");
+    assert_eq!(
+        core.child("dc:title").unwrap().text(),
+        "Offer for the renewal of your network"
+    );
+    assert_eq!(
+        core.child("dcterms:created").unwrap().text(),
+        "2026-12-18T00:00:00Z"
+    );
+}
+
+#[test]
+fn contract() {
+    let p = Package::open(&example("contract"));
+    p.assert_sound();
+    let doc = p.document();
+    // Headings are numbered by Word: the style carries the numbering.
+    let styles = p.xml("word/styles.xml");
+    let h1 = styles
+        .elements()
+        .find(|s| s.attr("w:styleId") == Some("Heading1"))
+        .unwrap();
+    assert!(h1.child("w:pPr").unwrap().child("w:numPr").is_some());
+    let numbering = String::from_utf8(p.parts["word/numbering.xml"].clone()).unwrap();
+    assert!(numbering.contains("w:val=\"§ %1\""), "{numbering}");
+    assert!(numbering.contains("w:val=\"(%1)\""));
+    assert!(numbering.contains("w:val=\"%2)\""));
+    // The link to § 1 points at a bookmark.
+    let link = doc.descendants("w:hyperlink");
+    assert_eq!(link[0].attr("w:anchor"), Some("subject"));
+    // A table inside a list item is indented to the text of the item.
+    let table = &doc.descendants("w:tbl")[0];
+    assert!(table.child("w:tblPr").unwrap().child("w:tblInd").is_some());
+}
+
+#[test]
+fn report() {
+    let p = Package::open(&example("report"));
+    p.assert_sound();
+    let doc = p.document();
+    // Two sections: portrait, then landscape.
+    let sections = doc.descendants("w:sectPr");
+    assert_eq!(sections.len(), 2);
+    assert_eq!(
+        sections[1].child("w:pgSz").unwrap().attr("w:orient"),
+        Some("landscape")
+    );
+    assert_eq!(sections[0].child("w:pgSz").unwrap().attr("w:orient"), None);
+    // The table of contents is a field with the entries filled in.
+    let text = String::from_utf8(p.parts["word/document.xml"].clone()).unwrap();
+    assert!(
+        text.contains("TOC \\o &quot;1-2&quot; \\h \\z \\u"),
+        "the field code"
+    );
+    assert!(text.contains("PAGEREF _Toc000000001 \\h"));
+    let paragraphs = p.paragraphs();
+    assert!(paragraphs.iter().any(|t| t == "1 Summary"));
+    assert!(paragraphs.iter().any(|t| t == "2.1 Hardware"));
+    assert!(paragraphs.iter().any(|t| t == "5 Annex: device list"));
+    // The theme carries the fonts and colours of the document.
+    let theme = String::from_utf8(p.parts["word/theme/theme1.xml"].clone()).unwrap();
+    assert!(theme.contains("Helvetica Neue") && theme.contains("0B5C7A"));
+}
+
+#[test]
+fn the_same_input_gives_the_same_bytes() {
+    for name in ["letter", "contract", "report", "features"] {
+        assert_eq!(example(name), example(name), "{name}");
+    }
+}
+
+#[test]
+fn examples_pass_the_check() {
+    for name in ["letter", "contract", "report", "features"] {
+        let path = format!("{}/../../examples/{name}.json", env!("CARGO_MANIFEST_DIR"));
+        let json = std::fs::read(path).unwrap();
+        assert_eq!(
+            hieratic::check(&json, &hieratic::Limits::default()),
+            vec![],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn features() {
+    let p = Package::open(&example("features"));
+    p.assert_sound();
+    let doc = p.document();
+    // Three sections: the document, the columns and the page of its own.
+    assert_eq!(doc.descendants("w:sectPr").len(), 3);
+    assert!(doc.descendants("w:bidi").len() >= 2);
+    // Even pages are a setting of the whole document; every section
+    // then names a header and a footer for them.
+    let settings = p.xml("word/settings.xml");
+    assert!(settings.child("w:evenAndOddHeaders").is_some());
+    for sect in doc.descendants("w:sectPr") {
+        let even = sect
+            .elements()
+            .filter(|e| e.name.ends_with("Reference") && e.attr("w:type") == Some("even"))
+            .count();
+        assert_eq!(even, 2);
+    }
+}
+
+#[test]
+fn the_schema_is_sound() {
+    let schema = hieratic::schema();
+    let text = serde_json::to_string(&schema).unwrap();
+    // Every reference points at a definition that exists.
+    let defs = schema["$defs"].as_object().expect("definitions");
+    let mut rest = text.as_str();
+    let mut seen = 0;
+    while let Some(at) = rest.find("\"#/$defs/") {
+        rest = &rest[at + 9..];
+        let name = &rest[..rest.find('"').unwrap()];
+        assert!(defs.contains_key(name), "missing definition {name}");
+        seen += 1;
+    }
+    assert!(seen > 50, "only {seen} references");
+    // The words of the format are in it.
+    for word in [
+        "paragraph",
+        "heading",
+        "table",
+        "section",
+        "toc",
+        "page_number",
+    ] {
+        assert!(text.contains(&format!("\"{word}\"")), "{word}");
+    }
+    assert_eq!(schema, hieratic::schema(), "the schema is stable");
+}

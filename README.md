@@ -16,5 +16,41 @@ numbering, real tables of contents.
 - **Safe with hostile input.** Nothing in the input is executed. No network, no
   files beyond those handed over, and limits everywhere.
 
-Hieratic is at its very beginning. What works is ticked in the
-[roadmap](docs/ROADMAP.md).
+## Use
+
+```sh
+cargo build
+target/debug/hieratic render examples/letter.json -o letter.docx
+target/debug/hieratic check  examples/letter.json
+target/debug/hieratic schema > hieratic.schema.json
+```
+
+```json
+{
+  "hieratic": 1,
+  "content": [
+    {"type": "heading", "text": "Hello"},
+    "A string is a paragraph.",
+    {"type": "table", "header": [["Item", "Price"]], "rows": [["Tea", "£2.40"]]}
+  ]
+}
+```
+
+From Rust:
+
+```rust
+let json = br#"{"hieratic": 1, "content": ["Hello"]}"#;
+let docx: Vec<u8> = hieratic::render(json, &hieratic::Options::default())?;
+```
+
+- [The format](docs/FORMAT.md): every element and property.
+- [Examples](examples): a business letter, a contract, a report and a page
+  that shows the text and page features.
+- [Design](docs/DESIGN.md) and [roadmap](docs/ROADMAP.md).
+
+## State
+
+Text, styles, lists, tables, sections, headers and footers, links and tables
+of contents work and are checked in Word. Pictures, footnotes, charts,
+comments, templates from existing files and the rest are still to come. What
+works is ticked in the [roadmap](docs/ROADMAP.md).

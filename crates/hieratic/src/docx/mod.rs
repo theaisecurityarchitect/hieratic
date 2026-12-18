@@ -1,0 +1,475 @@
+//! Writes a document as a DOCX file: a ZIP archive of XML parts.
+//!
+//! The package layer here is small on purpose. It is to be replaced by the
+//! shared crate `kheru-ooxml` once that exists.
+
+pub mod body;
+pub mod lists;
+pub mod props;
+pub mod styles;
+
+use crate::model::{Document, normal_date};
+use crate::values::{Color, THEME_COLORS};
+use crate::xml::Xml;
+use crate::zip::ZipWriter;
+
+/// The namespaces declared on the root of every WordprocessingML part.
+pub const NAMESPACES: &[(&str, &str)] = &[
+    (
+        "xmlns:w",
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+    ),
+    (
+        "xmlns:r",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    ),
+];
+
+/// Relationship types.
+pub mod rel {
+    /// The main document.
+    pub const DOCUMENT: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+    /// Core properties.
+    pub const CORE: &str =
+        "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
+    /// Application properties.
+    pub const APP: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties";
+    /// Styles.
+    pub const STYLES: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
+    /// Settings.
+    pub const SETTINGS: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings";
+    /// Numbering definitions.
+    pub const NUMBERING: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
+    /// The theme.
+    pub const THEME: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
+    /// The font table.
+    pub const FONTS: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable";
+    /// A header.
+    pub const HEADER: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header";
+    /// A footer.
+    pub const FOOTER: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer";
+    /// A link to an address outside the document.
+    pub const HYPERLINK: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+}
+
+/// The relationships of one part.
+#[derive(Debug, Default, Clone)]
+pub struct Rels {
+    items: Vec<(String, String, bool)>,
+}
+
+impl Rels {
+    /// Adds a relationship and gives its identifier. The same target of
+    /// the same type is stored once.
+    pub fn add(&mut self, kind: &str, target: &str, external: bool) -> String {
+        if let Some(i) = self
+            .items
+            .iter()
+            .position(|(k, t, e)| k == kind && t == target && *e == external)
+        {
+            return format!("rId{}", i + 1);
+        }
+        self.items
+            .push((kind.to_owned(), target.to_owned(), external));
+        format!("rId{}", self.items.len())
+    }
+
+    /// Whether there are no relationships.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Writes the relationships part.
+    pub fn write(&self) -> String {
+        let mut x = Xml::new();
+        x.open(
+            "Relationships",
+            &[(
+                "xmlns",
+                "http://schemas.openxmlformats.org/package/2006/relationships",
+            )],
+        );
+        for (i, (kind, target, external)) in self.items.iter().enumerate() {
+            let id = format!("rId{}", i + 1);
+            let mut attrs = vec![
+                ("Id", id.as_str()),
+                ("Type", kind.as_str()),
+                ("Target", target.as_str()),
+            ];
+            if *external {
+                attrs.push(("TargetMode", "External"));
+            }
+            x.empty("Relationship", &attrs);
+        }
+        x.close("Relationships");
+        x.finish()
+    }
+}
+
+const CT_MAIN: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+
+/// Writes `doc` as the bytes of a DOCX file.
+pub fn write(doc: &Document, deadline: Option<std::time::Instant>) -> Result<Vec<u8>, String> {
+    let mut body = body::Body::new(doc);
+    body.deadline = deadline;
+    let mut doc_rels = Rels::default();
+    doc_rels.add(rel::STYLES, "styles.xml", false);
+    doc_rels.add(rel::SETTINGS, "settings.xml", false);
+    doc_rels.add(rel::THEME, "theme/theme1.xml", false);
+    doc_rels.add(rel::FONTS, "fontTable.xml", false);
+
+    let mut inner = Xml::fragment();
+    body.body(&mut inner, &mut doc_rels);
+    let mut x = Xml::new();
+    x.open("w:document", NAMESPACES).open("w:body", &[]);
+    x.raw(&inner.finish());
+    x.close("w:body").close("w:document");
+    let document = x.finish();
+    if body.timed_out {
+        return Err("writing the document takes too long".into());
+    }
+
+    let has_numbering = !body.numbering.is_empty();
+    if has_numbering {
+        doc_rels.add(rel::NUMBERING, "numbering.xml", false);
+    }
+
+    // [Content_Types].xml
+    let mut ct = Xml::new();
+    ct.open(
+        "Types",
+        &[(
+            "xmlns",
+            "http://schemas.openxmlformats.org/package/2006/content-types",
+        )],
+    );
+    ct.empty(
+        "Default",
+        &[
+            ("Extension", "rels"),
+            (
+                "ContentType",
+                "application/vnd.openxmlformats-package.relationships+xml",
+            ),
+        ],
+    );
+    ct.empty(
+        "Default",
+        &[("Extension", "xml"), ("ContentType", "application/xml")],
+    );
+    let mut overrides: Vec<(String, String)> = vec![
+        (
+            "/word/document.xml".into(),
+            format!("{CT_MAIN}.document.main+xml"),
+        ),
+        ("/word/styles.xml".into(), format!("{CT_MAIN}.styles+xml")),
+        (
+            "/word/settings.xml".into(),
+            format!("{CT_MAIN}.settings+xml"),
+        ),
+        (
+            "/word/fontTable.xml".into(),
+            format!("{CT_MAIN}.fontTable+xml"),
+        ),
+        (
+            "/word/theme/theme1.xml".into(),
+            "application/vnd.openxmlformats-officedocument.theme+xml".into(),
+        ),
+        (
+            "/docProps/core.xml".into(),
+            "application/vnd.openxmlformats-package.core-properties+xml".into(),
+        ),
+        (
+            "/docProps/app.xml".into(),
+            "application/vnd.openxmlformats-officedocument.extended-properties+xml".into(),
+        ),
+    ];
+    if has_numbering {
+        overrides.push((
+            "/word/numbering.xml".into(),
+            format!("{CT_MAIN}.numbering+xml"),
+        ));
+    }
+    for extra in &body.extras {
+        let kind = if extra.header { "header" } else { "footer" };
+        overrides.push((format!("/{}", extra.name), format!("{CT_MAIN}.{kind}+xml")));
+    }
+    for (name, kind) in &overrides {
+        ct.empty("Override", &[("PartName", name), ("ContentType", kind)]);
+    }
+    ct.close("Types");
+
+    let mut root_rels = Rels::default();
+    root_rels.add(rel::DOCUMENT, "word/document.xml", false);
+    root_rels.add(rel::CORE, "docProps/core.xml", false);
+    root_rels.add(rel::APP, "docProps/app.xml", false);
+
+    let mut zip = ZipWriter::new();
+    zip.add("[Content_Types].xml", ct.finish().as_bytes())?;
+    zip.add("_rels/.rels", root_rels.write().as_bytes())?;
+    zip.add("word/document.xml", document.as_bytes())?;
+    zip.add("word/_rels/document.xml.rels", doc_rels.write().as_bytes())?;
+    zip.add("word/styles.xml", body.styles.write(doc).as_bytes())?;
+    zip.add(
+        "word/settings.xml",
+        settings(doc, body.even_headers).as_bytes(),
+    )?;
+    zip.add("word/fontTable.xml", font_table(doc).as_bytes())?;
+    zip.add("word/theme/theme1.xml", theme(doc).as_bytes())?;
+    if has_numbering {
+        zip.add("word/numbering.xml", body.numbering.write().as_bytes())?;
+    }
+    for extra in &body.extras {
+        zip.add(&extra.name, extra.xml.as_bytes())?;
+        if !extra.rels.is_empty() {
+            let file = extra.name.trim_start_matches("word/");
+            zip.add(
+                &format!("word/_rels/{file}.rels"),
+                extra.rels.write().as_bytes(),
+            )?;
+        }
+    }
+    zip.add("docProps/core.xml", core_props(doc).as_bytes())?;
+    zip.add("docProps/app.xml", app_props(doc).as_bytes())?;
+    zip.finish()
+}
+
+fn settings(doc: &Document, even_headers: bool) -> String {
+    let mut x = Xml::new();
+    x.open(
+        "w:settings",
+        &[(
+            "xmlns:w",
+            "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+        )],
+    );
+    if doc.page.two_sided == Some(true) {
+        x.empty("w:mirrorMargins", &[]);
+    }
+    x.val("w:defaultTabStop", 720);
+    if doc.par.hyphenate == Some(true) {
+        x.empty("w:autoHyphenation", &[]);
+    }
+    if even_headers {
+        x.empty("w:evenAndOddHeaders", &[]);
+    }
+    x.val("w:characterSpacingControl", "doNotCompress");
+    x.open("w:compat", &[]);
+    // Without this Word opens the file in the mode of an older version.
+    x.empty(
+        "w:compatSetting",
+        &[
+            ("w:name", "compatibilityMode"),
+            ("w:uri", "http://schemas.microsoft.com/office/word"),
+            ("w:val", "15"),
+        ],
+    );
+    x.close("w:compat");
+    let lang = doc.props.lang.as_ref().map_or("en-US", |l| l.0.as_str());
+    x.empty("w:themeFontLang", &[("w:val", lang)]);
+    x.empty(
+        "w:clrSchemeMapping",
+        &[
+            ("w:bg1", "light1"),
+            ("w:t1", "dark1"),
+            ("w:bg2", "light2"),
+            ("w:t2", "dark2"),
+            ("w:accent1", "accent1"),
+            ("w:accent2", "accent2"),
+            ("w:accent3", "accent3"),
+            ("w:accent4", "accent4"),
+            ("w:accent5", "accent5"),
+            ("w:accent6", "accent6"),
+            ("w:hyperlink", "hyperlink"),
+            ("w:followedHyperlink", "followedHyperlink"),
+        ],
+    );
+    x.val("w:decimalSymbol", ".").val("w:listSeparator", ",");
+    x.close("w:settings");
+    x.finish()
+}
+
+fn fonts(doc: &Document) -> (String, String) {
+    let body = doc
+        .theme
+        .body_font
+        .as_ref()
+        .map_or("Calibri", |f| f.0.as_str());
+    let heading = doc
+        .theme
+        .heading_font
+        .as_ref()
+        .map_or(body, |f| f.0.as_str());
+    (heading.to_owned(), body.to_owned())
+}
+
+fn font_table(doc: &Document) -> String {
+    let (heading, body) = fonts(doc);
+    let mut x = Xml::new();
+    x.open(
+        "w:fonts",
+        &[(
+            "xmlns:w",
+            "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+        )],
+    );
+    let mut names = vec![body, heading, "Courier New".to_owned()];
+    names.dedup();
+    let mut seen: Vec<String> = Vec::new();
+    for name in names {
+        if seen.contains(&name) {
+            continue;
+        }
+        x.open("w:font", &[("w:name", &name)]).close("w:font");
+        seen.push(name);
+    }
+    x.close("w:fonts");
+    x.finish()
+}
+
+fn theme(doc: &Document) -> String {
+    const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    let (heading, body) = fonts(doc);
+    let name = doc.theme.name.as_deref().unwrap_or("Hieratic");
+    let mut x = Xml::new();
+    x.open("a:theme", &[("xmlns:a", A), ("name", name)]);
+    x.open("a:themeElements", &[]);
+    x.open("a:clrScheme", &[("name", name)]);
+    let tags = [
+        "a:dk1",
+        "a:lt1",
+        "a:dk2",
+        "a:lt2",
+        "a:accent1",
+        "a:accent2",
+        "a:accent3",
+        "a:accent4",
+        "a:accent5",
+        "a:accent6",
+        "a:hlink",
+        "a:folHlink",
+    ];
+    for (i, tag) in tags.iter().enumerate().take(THEME_COLORS.len()) {
+        let hex = match doc.theme.color(i as u8) {
+            Color::Rgb(r, g, b) => format!("{r:02X}{g:02X}{b:02X}"),
+            _ => "000000".into(),
+        };
+        x.open(tag, &[])
+            .empty("a:srgbClr", &[("val", &hex)])
+            .close(tag);
+    }
+    x.close("a:clrScheme");
+    x.open("a:fontScheme", &[("name", name)]);
+    for (tag, font) in [("a:majorFont", &heading), ("a:minorFont", &body)] {
+        x.open(tag, &[]);
+        x.empty("a:latin", &[("typeface", font)]);
+        x.empty("a:ea", &[("typeface", "")]);
+        x.empty("a:cs", &[("typeface", "")]);
+        x.close(tag);
+    }
+    x.close("a:fontScheme");
+    // The format scheme is required. Word documents rarely use it; these
+    // are three plain steps of each kind.
+    x.open("a:fmtScheme", &[("name", name)]);
+    let solid = "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>";
+    x.open("a:fillStyleLst", &[])
+        .raw(solid)
+        .raw(solid)
+        .raw(solid)
+        .close("a:fillStyleLst");
+    x.open("a:lnStyleLst", &[]);
+    for w in ["6350", "12700", "19050"] {
+        x.open(
+            "a:ln",
+            &[("w", w), ("cap", "flat"), ("cmpd", "sng"), ("algn", "ctr")],
+        );
+        x.raw(solid)
+            .empty("a:prstDash", &[("val", "solid")])
+            .close("a:ln");
+    }
+    x.close("a:lnStyleLst");
+    x.open("a:effectStyleLst", &[]);
+    for _ in 0..3 {
+        x.open("a:effectStyle", &[])
+            .empty("a:effectLst", &[])
+            .close("a:effectStyle");
+    }
+    x.close("a:effectStyleLst");
+    x.open("a:bgFillStyleLst", &[])
+        .raw(solid)
+        .raw(solid)
+        .raw(solid)
+        .close("a:bgFillStyleLst");
+    x.close("a:fmtScheme");
+    x.close("a:themeElements");
+    x.close("a:theme");
+    x.finish()
+}
+
+fn core_props(doc: &Document) -> String {
+    let info = &doc.info;
+    let mut x = Xml::new();
+    x.open(
+        "cp:coreProperties",
+        &[
+            (
+                "xmlns:cp",
+                "http://schemas.openxmlformats.org/package/2006/metadata/core-properties",
+            ),
+            ("xmlns:dc", "http://purl.org/dc/elements/1.1/"),
+            ("xmlns:dcterms", "http://purl.org/dc/terms/"),
+            ("xmlns:xsi", "http://www.w3.org/2001/XMLSchema-instance"),
+        ],
+    );
+    if let Some(t) = &info.title {
+        x.leaf("dc:title", &[], t);
+    }
+    if let Some(t) = &info.subject {
+        x.leaf("dc:subject", &[], t);
+    }
+    if !info.author.0.is_empty() {
+        x.leaf("dc:creator", &[], &info.author.0.join("; "));
+    }
+    if !info.keywords.0.is_empty() {
+        x.leaf("cp:keywords", &[], &info.keywords.0.join(", "));
+    }
+    if let Some(t) = &info.description {
+        x.leaf("dc:description", &[], t);
+    }
+    if let Some(t) = &info.category {
+        x.leaf("cp:category", &[], t);
+    }
+    if let Some(date) = info.date.as_deref().and_then(normal_date) {
+        x.leaf("dcterms:created", &[("xsi:type", "dcterms:W3CDTF")], &date);
+        x.leaf("dcterms:modified", &[("xsi:type", "dcterms:W3CDTF")], &date);
+    }
+    x.close("cp:coreProperties");
+    x.finish()
+}
+
+fn app_props(doc: &Document) -> String {
+    let mut x = Xml::new();
+    x.open(
+        "Properties",
+        &[(
+            "xmlns",
+            "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties",
+        )],
+    );
+    x.leaf("Application", &[], "Hieratic");
+    if let Some(c) = &doc.info.company {
+        x.leaf("Company", &[], c);
+    }
+    x.close("Properties");
+    x.finish()
+}

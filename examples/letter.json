@@ -1,0 +1,64 @@
+{
+  "hieratic": 1,
+  "info": {
+    "title": "Offer for the renewal of your network",
+    "author": "Nordlicht Systems Ltd",
+    "subject": "Offer 2026-0417",
+    "date": "2026-12-18"
+  },
+  "lang": "en-GB",
+  "size": "10.5pt",
+  "theme": {"body_font": "Arial", "heading_font": "Arial", "accent1": "#0b5c7a"},
+  "page": {
+    "paper": "a4",
+    "margin": {"left": "25mm", "right": "20mm", "top": "45mm", "bottom": "30mm"},
+    "header_distance": "12mm",
+    "footer_distance": "10mm",
+    "first_header": [
+      {"type": "paragraph", "align": "right", "below": 0, "text": {"type": "span", "text": "NORDLICHT SYSTEMS", "bold": true, "size": 16, "color": "accent1", "tracking": 1}},
+      {"type": "paragraph", "align": "right", "text": {"type": "span", "text": "Networks that simply work", "size": 9, "color": "#666666"}}
+    ],
+    "header": {"type": "paragraph", "align": "right", "text": {"type": "span", "text": "Nordlicht Systems Ltd", "color": "#666666"}},
+    "first_footer": {
+      "type": "table", "grid": true, "columns": ["1fr", "1fr", "1fr"], "size": 7.5, "color": "#666666",
+      "stroke": {"top": "0.5pt #0b5c7a"},
+      "inset": {"top": "4pt", "left": 0, "right": "6pt", "bottom": 0},
+      "rows": [[
+        "Nordlicht Systems Ltd\n12 Harbour Road\nBristol BS1 4RW",
+        "Phone +44 117 496 0123\nhello@nordlicht.example\nwww.nordlicht.example",
+        "Company no. 01234567\nVAT GB 123 4567 89\nDirectors: A. Reed, M. Okafor"
+      ]]
+    },
+    "footer": {"type": "paragraph", "align": "right", "text": ["Page ", {"type": "page_number"}, " of ", {"type": "page_count"}]}
+  },
+  "content": [
+    {"type": "paragraph", "size": 7, "color": "#666666", "below": "4pt", "text": "Nordlicht Systems Ltd · 12 Harbour Road · Bristol BS1 4RW"},
+    {"type": "paragraph", "below": 0, "line_spacing": 1.1, "text": "Ms Eleanor Whitcombe\nFairweather & Sons Ltd\n48 Mill Lane\nBath BA2 6HG"},
+    {"type": "space", "amount": "14mm"},
+    {"type": "paragraph", "align": "right", "text": "Bristol, 18 December 2026"},
+    {"type": "paragraph", "above": "6mm", "below": "6mm", "text": {"type": "strong", "text": "Offer 2026-0417: renewal of your office network"}},
+    "Dear Ms Whitcombe,",
+    "Thank you for showing us round your offices last week. As agreed, here is our offer for renewing the network at Mill Lane. It covers everything we talked about: new switches, full wireless coverage on both floors and a firewall that your team can manage without us.",
+    {
+      "type": "table",
+      "columns": ["1fr", "18mm", "26mm", "26mm"],
+      "column_align": ["left", "right", "right", "right"],
+      "fill": {"header": "#e8f1f4"},
+      "stroke": {"all": "none", "rows": "0.5pt #c9d6da", "top": "0.75pt #0b5c7a", "bottom": "0.75pt #0b5c7a", "header": "0.75pt #0b5c7a"},
+      "header": [["Item", "Qty", "Unit price", "Total"]],
+      "rows": [
+        ["48-port switch, managed, with installation", "2", "£1,240.00", "£2,480.00"],
+        ["Wireless access point, ceiling mounted", "6", "£310.00", "£1,860.00"],
+        ["Firewall appliance with three years of updates", "1", "£1,950.00", "£1,950.00"],
+        ["Cabling, patching and documentation", "1", "£880.00", "£880.00"],
+        [{"content": {"type": "strong", "text": "Total, excluding VAT"}, "colspan": 3, "align": "right"}, {"content": {"type": "strong", "text": "£7,170.00"}}]
+      ]
+    },
+    {"type": "paragraph", "above": "4mm", "text": "The work takes two days and can be done on a weekend, so that nobody is interrupted. The offer is valid until 31 January 2027."},
+    ["If you have any questions, please call me on ", {"type": "link", "to": "tel:+441174960123", "text": "+44 117 496 0123"}, " or write to ", {"type": "link", "to": "mailto:hello@nordlicht.example", "text": "hello@nordlicht.example"}, "."],
+    {"type": "paragraph", "sticky": true, "text": "Yours sincerely,"},
+    {"type": "space", "amount": "14mm"},
+    {"type": "paragraph", "below": 0, "text": "Amelia Reed"},
+    {"type": "paragraph", "color": "#666666", "text": "Managing Director"}
+  ]
+}

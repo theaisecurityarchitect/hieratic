@@ -1,0 +1,196 @@
+//! Numbering definitions: what Word needs for bulleted and numbered lists
+//! and for numbered headings.
+
+use crate::numbering::Pattern;
+use crate::xml::Xml;
+
+/// How one level of a list is marked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Marker {
+    /// A bullet.
+    Bullet(String),
+    /// A number: the pattern, whether higher levels are shown, the first number.
+    Number(Pattern, bool, u32),
+}
+
+/// One level of a numbering definition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Level {
+    /// The marker.
+    pub marker: Marker,
+    /// Where the marker starts, in twips from the margin.
+    pub at: i32,
+    /// The distance from the start of the marker to the text, in twips.
+    pub body: i32,
+    /// The identifier of a paragraph style tied to this level, for headings.
+    pub style: Option<String>,
+    /// Whether a space follows the marker in place of a tab, for headings.
+    pub space_after: bool,
+}
+
+impl Level {
+    /// Where the text of the level starts, in twips from the margin.
+    pub fn text_at(&self) -> i32 {
+        self.at + self.body
+    }
+}
+
+/// A numbering definition: up to nine levels. Levels not set yet take the
+/// shape of the one above them when the file is written.
+#[derive(Debug, Clone, Default)]
+pub struct Abstract {
+    /// The levels. `None` until a list uses the level.
+    pub levels: [Option<Level>; 9],
+}
+
+/// All numbering definitions of a document.
+#[derive(Debug, Default)]
+pub struct Numbering {
+    abstracts: Vec<Abstract>,
+}
+
+/// The bullets of the levels of a list where the document says nothing.
+pub const DEFAULT_BULLETS: [&str; 3] = ["\u{2022}", "\u{2013}", "\u{25E6}"];
+
+impl Numbering {
+    /// Adds a definition and gives the identifier lists use to refer to it.
+    pub fn add(&mut self, def: Abstract) -> u32 {
+        self.abstracts.push(def);
+        self.abstracts.len() as u32
+    }
+
+    /// The definition with this identifier.
+    pub fn get_mut(&mut self, num_id: u32) -> Option<&mut Abstract> {
+        self.abstracts.get_mut(num_id.checked_sub(1)? as usize)
+    }
+
+    /// The definition with this identifier.
+    pub fn get(&self, num_id: u32) -> Option<&Abstract> {
+        self.abstracts.get(num_id.checked_sub(1)? as usize)
+    }
+
+    /// Whether there is nothing to write.
+    pub fn is_empty(&self) -> bool {
+        self.abstracts.is_empty()
+    }
+
+    /// How many definitions there are.
+    pub fn len(&self) -> usize {
+        self.abstracts.len()
+    }
+
+    /// Writes `word/numbering.xml`.
+    ///
+    /// Lists of the same shape share one definition, so that a document
+    /// with thousands of small lists stays small. Each numbered list still
+    /// counts for itself: it says where its levels start.
+    pub fn write(&self) -> String {
+        let mut x = Xml::new();
+        x.open(
+            "w:numbering",
+            &[(
+                "xmlns:w",
+                "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+            )],
+        );
+        let filled: Vec<Vec<Level>> = self.abstracts.iter().map(fill).collect();
+        let mut unique: Vec<&Vec<Level>> = Vec::new();
+        let mut uses: Vec<usize> = Vec::new();
+        let mut index: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        let mut shape_of: Vec<usize> = Vec::with_capacity(filled.len());
+        for levels in &filled {
+            let key = format!("{levels:?}");
+            let i = *index.entry(key).or_insert_with(|| {
+                unique.push(levels);
+                uses.push(0);
+                unique.len() - 1
+            });
+            uses[i] += 1;
+            shape_of.push(i);
+        }
+        for (i, levels) in unique.iter().enumerate() {
+            let id = i.to_string();
+            x.open("w:abstractNum", &[("w:abstractNumId", &id)]);
+            x.val("w:multiLevelType", "multilevel");
+            for (l, level) in levels.iter().enumerate() {
+                let ilvl = l.to_string();
+                x.open("w:lvl", &[("w:ilvl", &ilvl)]);
+                match &level.marker {
+                    Marker::Bullet(b) => {
+                        x.val("w:start", 1).val("w:numFmt", "bullet");
+                        x.val("w:lvlText", b);
+                    }
+                    Marker::Number(pattern, full, start) => {
+                        x.val("w:start", start)
+                            .val("w:numFmt", pattern.counter(l).fmt());
+                        if let Some(style) = &level.style {
+                            x.val("w:pStyle", style);
+                        }
+                        if level.space_after {
+                            x.val("w:suff", "space");
+                        }
+                        x.val("w:lvlText", pattern.level_text(l, *full));
+                    }
+                }
+                x.val("w:lvlJc", "left");
+                x.open("w:pPr", &[]);
+                let left = (level.at + level.body).to_string();
+                let hanging = level.body.to_string();
+                x.empty("w:ind", &[("w:left", &left), ("w:hanging", &hanging)]);
+                x.close("w:pPr").close("w:lvl");
+            }
+            x.close("w:abstractNum");
+        }
+        for (i, shape) in shape_of.iter().enumerate() {
+            let num = (i + 1).to_string();
+            x.open("w:num", &[("w:numId", &num)]);
+            x.val("w:abstractNumId", shape);
+            // Lists that share a definition would count on from each
+            // other; each one starts its numbered levels afresh.
+            if uses[*shape] > 1 {
+                for (l, level) in unique[*shape].iter().enumerate() {
+                    // Only levels the list really uses.
+                    if self.abstracts[i].levels[l].is_none() {
+                        continue;
+                    }
+                    if let Marker::Number(_, _, start) = &level.marker {
+                        x.open("w:lvlOverride", &[("w:ilvl", &l.to_string())]);
+                        x.val("w:startOverride", start);
+                        x.close("w:lvlOverride");
+                    }
+                }
+            }
+            x.close("w:num");
+        }
+        x.close("w:numbering");
+        x.finish()
+    }
+}
+
+/// The nine levels of a definition. A level no list uses still needs a
+/// shape: one step further in than the level above.
+fn fill(def: &Abstract) -> Vec<Level> {
+    let mut out: Vec<Level> = Vec::with_capacity(9);
+    for level in &def.levels {
+        let level = match (level, out.last()) {
+            (Some(level), _) => level.clone(),
+            (None, Some(prev)) => Level {
+                marker: prev.marker.clone(),
+                at: prev.at + prev.body,
+                body: prev.body,
+                style: None,
+                space_after: prev.space_after,
+            },
+            (None, None) => Level {
+                marker: Marker::Bullet(DEFAULT_BULLETS[0].into()),
+                at: 360,
+                body: 360,
+                style: None,
+                space_after: false,
+            },
+        };
+        out.push(level);
+    }
+    out
+}

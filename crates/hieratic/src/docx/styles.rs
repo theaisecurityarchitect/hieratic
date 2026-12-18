@@ -1,0 +1,588 @@
+//! Builds `word/styles.xml`: the built-in styles with Hieratic's defaults,
+//! changed by what the document says, and the document's own styles.
+
+use std::collections::BTreeMap;
+
+use crate::docx::props::{ParExtra, RunExtra, par_props, run_props};
+use crate::model::{
+    BUILTIN_STYLES, Document, FontName, Leader, ParProps, Style, StyleKind, TabAlign, TabStop,
+    TextProps,
+};
+use crate::values::{Color, HAlign, Length, LineSpacing, Size};
+use crate::xml::Xml;
+
+/// The identifier of the numbering that numbers headings.
+pub const HEADING_NUM_ID: u32 = 1;
+
+/// One style, ready to be written.
+struct Def {
+    id: String,
+    name: String,
+    kind: StyleKind,
+    based_on: Option<String>,
+    next: Option<String>,
+    link: Option<&'static str>,
+    text: TextProps,
+    par: ParProps,
+    major_font: bool,
+    no_proof: bool,
+    outline: Option<u8>,
+    priority: u8,
+    quick: bool,
+    default: bool,
+    numbered_level: Option<u8>,
+    unnumbered: bool,
+}
+
+fn size(pt: f64) -> Option<Size> {
+    Some(Size(Length::pt(pt)))
+}
+
+fn tab(at: i32, align: TabAlign, leader: Leader) -> TabStop {
+    TabStop {
+        at: Size(Length::pt(f64::from(at) / 20.0)),
+        align,
+        leader,
+    }
+}
+
+/// The styles of a document and how their names map to identifiers.
+pub struct Styles {
+    defs: Vec<Def>,
+    ids: BTreeMap<String, String>,
+    unlisted: [bool; 9],
+}
+
+impl Styles {
+    /// Works out the styles of `doc`.
+    pub fn new(doc: &Document) -> Self {
+        let text_width = doc.page.text_width();
+        let mut defs: Vec<Def> = Vec::new();
+        let mut ids = BTreeMap::new();
+        let numbered = doc
+            .styles
+            .get("heading")
+            .is_some_and(|s| s.numbering.is_some());
+        for (key, id, name, kind) in BUILTIN_STYLES {
+            let mut def = builtin(key, id, name, *kind, text_width);
+            if *key == "normal" {
+                def.text = def.text.merged(&doc.props);
+                def.par = def.par.merged(&doc.par);
+            }
+            let groups: &[&str] = match *key {
+                "normal" => &["paragraph", "normal"],
+                k if k.starts_with("heading") => &["heading", k],
+                k if k.starts_with("toc") && k != "toc_heading" => &["toc", k],
+                k => &[k],
+            };
+            for group in groups {
+                // The group and the style itself may be the same word.
+                let source = if *group == *key { key } else { group };
+                if let Some(style) = doc.styles.get(*source) {
+                    def.text = def.text.merged(&style.props);
+                    def.par = def.par.merged(&style.par);
+                    if source == key {
+                        if let Some(next) = &style.next {
+                            def.next = Some(next.clone());
+                        }
+                        if let Some(base) = &style.extends {
+                            def.based_on = Some(base.clone());
+                        }
+                    }
+                }
+            }
+            if numbered
+                && let Some(level) = key
+                    .strip_prefix("heading")
+                    .and_then(|n| n.parse::<u8>().ok())
+            {
+                def.numbered_level = Some(level - 1);
+            }
+            // The heading of a table of contents looks like a heading but
+            // is not counted as one.
+            if numbered && *key == "toc_heading" {
+                def.unnumbered = true;
+            }
+            ids.insert((*key).to_owned(), (*id).to_owned());
+            defs.push(def);
+        }
+        // The document's own styles. Identifiers are plain ASCII.
+        let mut n = 0;
+        for (key, style) in &doc.styles {
+            if crate::model::is_builtin_style(key) {
+                continue;
+            }
+            n += 1;
+            let ascii: String = key
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .take(24)
+                .collect();
+            let id = format!("H{n}{ascii}");
+            ids.insert(key.clone(), id.clone());
+            defs.push(custom(key, id, style));
+        }
+        // Names used in "extends" and "next" become identifiers.
+        let resolve = |name: &Option<String>| -> Option<String> {
+            let name = name.as_deref()?;
+            let name = if name == "paragraph" { "normal" } else { name };
+            ids.get(name).cloned().or_else(|| Some(name.to_owned()))
+        };
+        for def in &mut defs {
+            def.based_on = resolve(&def.based_on);
+            def.next = resolve(&def.next);
+        }
+        Self {
+            defs,
+            ids,
+            unlisted: [false; 9],
+        }
+    }
+
+    /// The identifier of the style with this name in JSON.
+    pub fn id(&self, name: &str) -> &str {
+        self.ids.get(name).map_or("Normal", String::as_str)
+    }
+
+    /// What kind of style the name stands for.
+    pub fn kind(&self, name: &str) -> StyleKind {
+        let id = self.id(name);
+        self.defs
+            .iter()
+            .find(|d| d.id == id)
+            .map_or(StyleKind::Paragraph, |d| d.kind)
+    }
+
+    /// The identifier of the style of a heading that is left out of the
+    /// table of contents. The style is added to the document.
+    pub fn unlisted_heading(&mut self, level: u8) -> String {
+        let level = level.clamp(1, 9);
+        self.unlisted[usize::from(level - 1)] = true;
+        format!("Heading{level}Unlisted")
+    }
+
+    /// The text properties of a built-in or own style, for places that
+    /// need to know them, such as the bold header row of a table.
+    pub fn write(&self, doc: &Document) -> String {
+        let theme = &doc.theme;
+        let mut x = Xml::new();
+        x.open(
+            "w:styles",
+            &[(
+                "xmlns:w",
+                "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+            )],
+        );
+        // Defaults for everything that no style changes.
+        x.open("w:docDefaults", &[])
+            .open("w:rPrDefault", &[])
+            .open("w:rPr", &[]);
+        x.empty(
+            "w:rFonts",
+            &[
+                ("w:asciiTheme", "minorHAnsi"),
+                ("w:eastAsiaTheme", "minorEastAsia"),
+                ("w:hAnsiTheme", "minorHAnsi"),
+                ("w:cstheme", "minorBidi"),
+            ],
+        );
+        x.val("w:sz", 22).val("w:szCs", 22);
+        let lang = doc.props.lang.as_ref().map_or("en-US", |l| l.0.as_str());
+        x.empty(
+            "w:lang",
+            &[("w:val", lang), ("w:eastAsia", lang), ("w:bidi", "ar-SA")],
+        );
+        x.close("w:rPr").close("w:rPrDefault");
+        x.open("w:pPrDefault", &[]).open("w:pPr", &[]);
+        x.empty(
+            "w:spacing",
+            &[
+                ("w:after", "160"),
+                ("w:line", "276"),
+                ("w:lineRule", "auto"),
+            ],
+        );
+        x.close("w:pPr")
+            .close("w:pPrDefault")
+            .close("w:docDefaults");
+
+        for def in &self.defs {
+            write_def(&mut x, def, doc);
+        }
+        for (i, used) in self.unlisted.iter().enumerate() {
+            if *used {
+                let level = i + 1;
+                let id = format!("Heading{level}Unlisted");
+                let name = format!("Heading {level} Unlisted");
+                x.open(
+                    "w:style",
+                    &[
+                        ("w:type", "paragraph"),
+                        ("w:customStyle", "1"),
+                        ("w:styleId", &id),
+                    ],
+                );
+                x.val("w:name", &name);
+                x.val("w:basedOn", format!("Heading{level}"));
+                x.val("w:next", "Normal");
+                x.val("w:uiPriority", 9);
+                x.open("w:pPr", &[]);
+                x.open("w:numPr", &[]).val("w:numId", 0).close("w:numPr");
+                x.val("w:outlineLvl", 9);
+                x.close("w:pPr").close("w:style");
+            }
+        }
+        // Styles Word expects in every document.
+        x.open(
+            "w:style",
+            &[
+                ("w:type", "character"),
+                ("w:default", "1"),
+                ("w:styleId", "DefaultParagraphFont"),
+            ],
+        );
+        x.val("w:name", "Default Paragraph Font")
+            .val("w:uiPriority", 1);
+        x.empty("w:semiHidden", &[])
+            .empty("w:unhideWhenUsed", &[])
+            .close("w:style");
+        x.open(
+            "w:style",
+            &[
+                ("w:type", "table"),
+                ("w:default", "1"),
+                ("w:styleId", "TableNormal"),
+            ],
+        );
+        x.val("w:name", "Normal Table").val("w:uiPriority", 99);
+        x.empty("w:semiHidden", &[]).empty("w:unhideWhenUsed", &[]);
+        x.open("w:tblPr", &[]);
+        x.empty("w:tblInd", &[("w:w", "0"), ("w:type", "dxa")]);
+        x.open("w:tblCellMar", &[]);
+        x.empty("w:top", &[("w:w", "0"), ("w:type", "dxa")]);
+        x.empty("w:left", &[("w:w", "108"), ("w:type", "dxa")]);
+        x.empty("w:bottom", &[("w:w", "0"), ("w:type", "dxa")]);
+        x.empty("w:right", &[("w:w", "108"), ("w:type", "dxa")]);
+        x.close("w:tblCellMar").close("w:tblPr").close("w:style");
+        x.open(
+            "w:style",
+            &[
+                ("w:type", "numbering"),
+                ("w:default", "1"),
+                ("w:styleId", "NoList"),
+            ],
+        );
+        x.val("w:name", "No List").val("w:uiPriority", 99);
+        x.empty("w:semiHidden", &[])
+            .empty("w:unhideWhenUsed", &[])
+            .close("w:style");
+        let _ = theme;
+        x.close("w:styles");
+        x.finish()
+    }
+}
+
+fn write_def(x: &mut Xml, def: &Def, doc: &Document) {
+    let theme = &doc.theme;
+    let kind = match def.kind {
+        StyleKind::Paragraph => "paragraph",
+        StyleKind::Character => "character",
+        StyleKind::Table => "table",
+    };
+    let builtin = BUILTIN_STYLES.iter().any(|(_, id, ..)| *id == def.id);
+    let mut attrs = vec![("w:type", kind)];
+    if def.default {
+        attrs.push(("w:default", "1"));
+    }
+    if !builtin {
+        attrs.push(("w:customStyle", "1"));
+    }
+    attrs.push(("w:styleId", &def.id));
+    x.open("w:style", &attrs);
+    x.val("w:name", &def.name);
+    match (&def.based_on, def.kind) {
+        (Some(base), _) => {
+            x.val("w:basedOn", base);
+        }
+        (None, StyleKind::Paragraph) if !def.default => {
+            x.val("w:basedOn", "Normal");
+        }
+        (None, StyleKind::Table) => {
+            x.val("w:basedOn", "TableNormal");
+        }
+        _ => {}
+    }
+    if let Some(next) = &def.next {
+        x.val("w:next", next);
+    }
+    if let Some(link) = def.link {
+        x.val("w:link", link);
+    }
+    x.val("w:uiPriority", def.priority);
+    if def.quick {
+        x.empty("w:qFormat", &[]);
+    }
+    match def.kind {
+        StyleKind::Paragraph => {
+            let mut inner = Xml::fragment();
+            let extra = ParExtra {
+                num: def
+                    .numbered_level
+                    .map(|l| (HEADING_NUM_ID, l))
+                    .or(def.unnumbered.then_some((0, 0))),
+                outline: def.outline,
+                ..ParExtra::default()
+            };
+            par_props(&mut inner, &def.par, def.text.dir, &extra, theme);
+            if !inner.is_empty() {
+                x.open("w:pPr", &[]).raw(&inner.finish()).close("w:pPr");
+            }
+        }
+        StyleKind::Table => {}
+        StyleKind::Character => {}
+    }
+    let mut inner = Xml::fragment();
+    let extra = RunExtra {
+        major_font: def.major_font,
+        no_proof: def.no_proof,
+        ..RunExtra::default()
+    };
+    run_props(&mut inner, &def.text, extra, theme);
+    if def.kind == StyleKind::Table {
+        // Paragraphs in a table stand closer together than in the text.
+        x.open("w:pPr", &[]);
+        x.empty(
+            "w:spacing",
+            &[("w:after", "0"), ("w:line", "240"), ("w:lineRule", "auto")],
+        );
+        x.close("w:pPr");
+    }
+    if !inner.is_empty() {
+        x.open("w:rPr", &[]).raw(&inner.finish()).close("w:rPr");
+    }
+    if def.kind == StyleKind::Table {
+        x.open("w:tblPr", &[]);
+        x.empty("w:tblInd", &[("w:w", "0"), ("w:type", "dxa")]);
+        x.open("w:tblBorders", &[]);
+        for side in [
+            "w:top",
+            "w:left",
+            "w:bottom",
+            "w:right",
+            "w:insideH",
+            "w:insideV",
+        ] {
+            x.empty(
+                side,
+                &[
+                    ("w:val", "single"),
+                    ("w:sz", "4"),
+                    ("w:space", "0"),
+                    ("w:color", "BFBFBF"),
+                ],
+            );
+        }
+        x.close("w:tblBorders");
+        x.open("w:tblCellMar", &[]);
+        x.empty("w:top", &[("w:w", "40"), ("w:type", "dxa")]);
+        x.empty("w:left", &[("w:w", "108"), ("w:type", "dxa")]);
+        x.empty("w:bottom", &[("w:w", "40"), ("w:type", "dxa")]);
+        x.empty("w:right", &[("w:w", "108"), ("w:type", "dxa")]);
+        x.close("w:tblCellMar").close("w:tblPr");
+        x.open("w:tblStylePr", &[("w:type", "firstRow")]);
+        x.open("w:rPr", &[])
+            .empty("w:b", &[])
+            .empty("w:bCs", &[])
+            .close("w:rPr");
+        x.close("w:tblStylePr");
+    }
+    x.close("w:style");
+}
+
+fn custom(key: &str, id: String, style: &Style) -> Def {
+    let kind = style.kind.unwrap_or_default();
+    Def {
+        id,
+        name: key.to_owned(),
+        kind,
+        based_on: style.extends.clone().or_else(|| match kind {
+            StyleKind::Table => Some("table".to_owned()),
+            _ => None,
+        }),
+        next: style.next.clone(),
+        link: None,
+        text: style.props.clone(),
+        par: style.par.clone(),
+        major_font: false,
+        no_proof: false,
+        outline: None,
+        priority: 1,
+        quick: true,
+        default: false,
+        numbered_level: None,
+        unnumbered: false,
+    }
+}
+
+fn builtin(key: &str, id: &str, name: &str, kind: StyleKind, text_width: i32) -> Def {
+    let mut d = Def {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        kind,
+        based_on: None,
+        next: None,
+        link: None,
+        text: TextProps::default(),
+        par: ParProps::default(),
+        major_font: false,
+        no_proof: false,
+        outline: None,
+        priority: 99,
+        quick: false,
+        default: false,
+        numbered_level: None,
+        unnumbered: false,
+    };
+    let grey = Some(Color::hex(0x595959));
+    match key {
+        "normal" => {
+            d.default = true;
+            d.priority = 0;
+            d.quick = true;
+        }
+        k if k.starts_with("heading") => {
+            let level: u8 = k[7..].parse().unwrap_or(1);
+            // Size, bold, italic, space above and below, in points.
+            let (pt, bold, italic, above, below) = match level {
+                1 => (16.0, true, false, 18.0, 6.0),
+                2 => (13.0, true, false, 14.0, 4.0),
+                3 => (12.0, true, false, 12.0, 4.0),
+                4 => (11.0, true, true, 10.0, 2.0),
+                5 => (11.0, false, false, 10.0, 2.0),
+                6 => (11.0, false, true, 10.0, 2.0),
+                7 => (10.0, true, false, 8.0, 2.0),
+                8 => (10.0, false, false, 8.0, 2.0),
+                _ => (10.0, false, true, 8.0, 2.0),
+            };
+            d.next = Some("normal".into());
+            d.priority = 9;
+            d.quick = true;
+            d.major_font = true;
+            d.outline = Some(level - 1);
+            d.text.size = size(pt);
+            d.text.bold = bold.then_some(true);
+            d.text.italic = italic.then_some(true);
+            d.text.color = Some(Color::Theme(4));
+            d.par.sticky = Some(true);
+            d.par.breakable = Some(false);
+            d.par.above = size(above);
+            d.par.below = size(below);
+        }
+        "title" => {
+            d.next = Some("normal".into());
+            d.priority = 10;
+            d.quick = true;
+            d.major_font = true;
+            d.text.size = size(26.0);
+            d.text.color = Some(Color::Theme(4));
+            d.par.below = size(6.0);
+            d.par.line_spacing = Some(LineSpacing::Multiple(1.0));
+            d.par.tight = Some(true);
+        }
+        "subtitle" => {
+            d.next = Some("normal".into());
+            d.priority = 11;
+            d.quick = true;
+            d.text.size = size(14.0);
+            d.text.color = grey;
+            d.par.below = size(14.0);
+        }
+        "quote" => {
+            d.priority = 29;
+            d.quick = true;
+            d.text.italic = Some(true);
+            d.text.color = Some(Color::hex(0x404040));
+            d.par.indent = Some(Length::mm(10.0));
+            d.par.indent_end = Some(Length::mm(10.0));
+            d.par.above = size(6.0);
+        }
+        "code" => {
+            d.priority = 30;
+            d.quick = true;
+            d.link = Some("CodeChar");
+            d.no_proof = true;
+            d.text.font = Some(FontName("Courier New".into()));
+            d.text.size = size(9.5);
+            d.par.fill = Some(Color::hex(0xF3F3F3));
+            d.par.line_spacing = Some(LineSpacing::Multiple(1.0));
+            d.par.align = Some(HAlign::Left);
+            d.par.hyphenate = Some(false);
+        }
+        "code_inline" => {
+            d.link = Some("Code");
+            d.no_proof = true;
+            d.text.font = Some(FontName("Courier New".into()));
+        }
+        "caption" => {
+            d.next = Some("normal".into());
+            d.priority = 35;
+            d.quick = true;
+            d.text.size = size(9.0);
+            d.text.italic = Some(true);
+            d.text.color = grey;
+            d.par.below = size(10.0);
+        }
+        "list" => {
+            d.priority = 34;
+            d.quick = true;
+        }
+        "header" | "footer" => {
+            d.par.below = size(0.0);
+            d.par.line_spacing = Some(LineSpacing::Multiple(1.0));
+            d.par.tabs = Some(vec![
+                tab(text_width / 2, TabAlign::Center, Leader::None),
+                tab(text_width, TabAlign::Right, Leader::None),
+            ]);
+            d.text.size = size(9.0);
+        }
+        "footnote" | "endnote" => {
+            d.text.size = size(9.0);
+            d.par.below = size(0.0);
+            d.par.line_spacing = Some(LineSpacing::Multiple(1.0));
+        }
+        "toc_heading" => {
+            d.based_on = Some("heading1".into());
+            d.next = Some("normal".into());
+            d.priority = 39;
+            d.quick = true;
+            d.outline = Some(9);
+        }
+        k if k.starts_with("toc") => {
+            let level: i32 = k[3..].parse().unwrap_or(1);
+            d.next = Some("normal".into());
+            d.priority = 39;
+            d.par.below = size(5.0);
+            d.par.indent = Some(Length::pt(f64::from(level - 1) * 11.0));
+            d.par.tabs = Some(vec![tab(text_width, TabAlign::Right, Leader::Dots)]);
+        }
+        "strong" => {
+            d.priority = 22;
+            d.quick = true;
+            d.text.bold = Some(true);
+        }
+        "emph" => {
+            d.priority = 20;
+            d.quick = true;
+            d.text.italic = Some(true);
+        }
+        "link" => {
+            d.text.color = Some(Color::Theme(10));
+            d.text.underline = Some(crate::values::Underline(Some("single")));
+        }
+        "table" => {
+            d.priority = 39;
+        }
+        _ => {}
+    }
+    d
+}
