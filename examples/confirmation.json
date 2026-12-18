@@ -1,6 +1,7 @@
 {
   "hieratic": 1,
-  "fill": "confirmation-form.docx",
+  "edit": "confirmation-form.docx",
+  "lang": "en-GB",
   "data": {
     "customer": {
       "name": "Harbour Bakery Ltd",
@@ -9,31 +10,30 @@
     },
     "order": {
       "number": "2027-0311",
-      "date": "11 March 2027",
-      "total": "£3,780.00"
+      "date": "2027-03-11"
     },
     "items": [
       {
         "name": "Till with card reader",
         "note": "model T3",
         "quantity": 3,
-        "price": "£2,400.00"
+        "price": 800
       },
       {
         "name": "Set-up and training on site",
         "note": "",
         "quantity": 1,
-        "price": "£900.00"
+        "price": 900
       },
       {
         "name": "Support for twelve months",
-        "note": null,
         "quantity": 1,
-        "price": "£480.00"
+        "price": 480,
+        "note": null
       }
     ],
     "delivery": {
-      "date": "2 April 2027",
+      "date": "2027-04-02",
       "place": "3 Mill Lane, Leith",
       "express": true
     },
@@ -42,5 +42,18 @@
       "Training takes about two hours."
     ],
     "signed_by": "J. Aldous"
-  }
+  },
+  "let": {
+    "total": "sum(items.*.quantity * items.*.price)"
+  },
+  "changes": [
+    {
+      "fill": true
+    },
+    {
+      "replace": {
+        "Kind regards": "Yours sincerely"
+      }
+    }
+  ]
 }

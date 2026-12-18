@@ -70,6 +70,11 @@ fn confirmation_from_the_form() {
     assert!(text.contains(
         "We deliver on 2 April 2027 to 3 Mill Lane, Leith. The delivery is sent by express."
     ));
+    assert!(
+        text.contains("£2,400.00") && text.contains("£3,780.00"),
+        "{text}"
+    );
+    assert!(text.contains("Yours sincerely") && !text.contains("Kind regards"));
     assert!(!text.contains("No items were ordered."));
     assert_eq!(p.document().descendants("w:tr").len(), 5);
     let header = p.xml("word/header1.xml");
@@ -319,4 +324,74 @@ fn the_schema_is_sound() {
         assert!(text.contains(&format!("\"{word}\"")), "{word}");
     }
     assert_eq!(schema, hieratic::schema(), "the schema is stable");
+}
+
+/// The blocks of one kind in the format description, in their order.
+fn blocks_of(description: &str, kind: &str) -> Vec<String> {
+    let start = format!("```{kind}\n");
+    let mut found = Vec::new();
+    let mut rest = description;
+    while let Some(at) = rest.find(&start) {
+        let body = &rest[at + start.len()..];
+        let end = body.find("```").expect("a block that ends");
+        found.push(body[..end].to_string());
+        rest = &body[end..];
+    }
+    found
+}
+
+/// Every whole document the format description shows is a request that
+/// works, so that the description cannot fall behind the code.
+#[test]
+fn the_documents_in_the_description_work() {
+    let path = format!("{}/../../docs/FORMAT.md", env!("CARGO_MANIFEST_DIR"));
+    let description = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+
+    // The file the description changes, written from the text it shows.
+    let shown = blocks_of(&description, "text")
+        .into_iter()
+        .find(|b| b.contains("{{#each items as it}}"))
+        .expect("the text of the file to change");
+    let paragraphs: Vec<serde_json::Value> = shown
+        .lines()
+        .map(|line| serde_json::json!({"type": "paragraph", "text": line}))
+        .collect();
+    let form = serde_json::json!({"hieratic": 1, "content": paragraphs}).to_string();
+    let form = hieratic::render(form.as_bytes(), &hieratic::Options::default()).expect("the form");
+
+    let mut seen = 0;
+    let mut changed = None;
+    for block in blocks_of(&description, "json") {
+        let Ok(serde_json::Value::Object(doc)) = serde_json::from_str(&block) else {
+            continue;
+        };
+        if !doc.contains_key("hieratic") {
+            continue;
+        }
+        seen += 1;
+        let mut files = assets();
+        assert!(files.insert("letterhead.docx", example("letterhead")));
+        assert!(files.insert("order.docx", form.clone()));
+        let options = hieratic::Options {
+            files,
+            ..hieratic::Options::default()
+        };
+        let made = hieratic::render(block.as_bytes(), &options)
+            .unwrap_or_else(|e| panic!("{e}\nin the description:\n{block}"));
+        let p = Package::open(&made);
+        p.assert_sound();
+        if doc.contains_key("edit") {
+            changed = Some(p.paragraphs());
+        }
+    }
+    assert!(seen >= 5, "{seen} documents found in the description");
+    assert_eq!(
+        changed.expect("a request that changes a file"),
+        [
+            "Dear Harbour Bakery Ltd, we confirm your order.",
+            "3 x Till, £2,400.00. 1 x Training, £900.00. ",
+            "Total: £3,300.00",
+            "Yours sincerely",
+        ]
+    );
 }

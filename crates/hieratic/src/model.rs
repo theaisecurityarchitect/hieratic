@@ -5011,10 +5011,10 @@ object! {
         pub track_changes: bool,
         /// A Word file to write the document into, by the name it was handed over under: its styles, theme, fonts, lists, page setup, headers and footers are taken over.
         pub template: Option<TemplateRef>,
-        /// In place of "content": an existing Word file, by the name it was handed over under, whose placeholders such as {{name}} are filled with "data". Everything else in the file stays as it is.
-        pub fill: Option<FillRef>,
-        /// The values for the placeholders of the file named by "fill": texts and numbers by name, lists for the parts that repeat, true and false for the parts that may be left out.
-        pub data: Option<Data>,
+        /// In place of "content": an existing Word file, by the name it was handed over under, that is changed as "changes" says. Everything else in the file stays as it is.
+        pub edit: Option<EditRef>,
+        /// What to change in the file named by "edit": a list of changes. {"fill": true} fills the placeholders that stand in the text of the file, such as {{ name }} or {{ total | currency:EUR }}, with the "data" of the request; {"replace": {"old": "new"}} exchanges texts.
+        pub changes: Option<Changes>,
         /// The content.
         pub content: Content,
     }
@@ -5049,16 +5049,16 @@ impl Decode for TemplateRef {
     }
 }
 
-/// An existing Word file to fill, by the name of the file.
+/// An existing Word file to change, by the name of the file.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct FillRef {
+pub struct EditRef {
     /// The name the file was handed over under.
     pub name: String,
-    /// The file with its placeholders filled.
-    pub filled: Option<std::sync::Arc<[u8]>>,
+    /// The file with the changes made.
+    pub done: Option<std::sync::Arc<[u8]>>,
 }
 
-impl Decode for FillRef {
+impl Decode for EditRef {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         let Value::String(name) = v else {
             cx.expected("the name of a Word file that was handed over", v);
@@ -5066,7 +5066,7 @@ impl Decode for FillRef {
         };
         Some(Self {
             name: name.clone(),
-            filled: None,
+            done: None,
         })
     }
 
@@ -5075,21 +5075,149 @@ impl Decode for FillRef {
     }
 }
 
-/// The values for the placeholders of a file.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Data(pub Value);
+/// The most changes one request may hold.
+pub const MAX_CHANGES: usize = 2000;
+/// The most texts one change may exchange.
+pub const MAX_REPLACE: usize = 500;
+/// The most characters of a text that is looked for.
+pub const MAX_REPLACE_OLD: usize = 1000;
+/// The most characters of a text that is put in.
+pub const MAX_REPLACE_NEW: usize = 10_000;
 
-impl Decode for Data {
+/// One change to a file.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FileChange {
+    /// Fill the placeholders of the file with the data.
+    pub fill: bool,
+    /// Texts to exchange, old for new.
+    pub replace: Vec<(String, String)>,
+}
+
+/// The changes to a file, in order.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Changes(pub Vec<FileChange>);
+
+impl Decode for Changes {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
-        if !v.is_object() {
-            cx.expected("an object with the values by name", v);
+        let Value::Array(items) = v else {
+            cx.expected("a list of changes", v);
+            return None;
+        };
+        if items.len() > MAX_CHANGES {
+            cx.error(
+                format!("a request holds at most {MAX_CHANGES} changes"),
+                None,
+            );
             return None;
         }
-        Some(Self(v.clone()))
+        let mut out = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            cx.index(i, |cx| {
+                let Value::Object(map) = item else {
+                    cx.expected(
+                        "a change: an object such as {\"fill\": true} or {\"replace\": {\"old\": \"new\"}}",
+                        item,
+                    );
+                    return;
+                };
+                let mut change = FileChange::default();
+                for (key, value) in map {
+                    cx.key(key, |cx| match key.as_str() {
+                        "fill" => match value {
+                            Value::Bool(on) => change.fill = *on,
+                            _ => cx.expected("true or false", value),
+                        },
+                        "replace" => {
+                            let Value::Object(pairs) = value else {
+                                cx.expected(
+                                    "an object of texts, old to new, such as {\"2026\": \"2027\"}",
+                                    value,
+                                );
+                                return;
+                            };
+                            if pairs.len() > MAX_REPLACE {
+                                cx.error(
+                                    format!("one change exchanges at most {MAX_REPLACE} texts"),
+                                    Some("spread them over several changes".into()),
+                                );
+                                return;
+                            }
+                            for (old, new) in pairs {
+                                cx.key(old, |cx| {
+                                    let Value::String(new) = new else {
+                                        cx.expected("the new text", new);
+                                        return;
+                                    };
+                                    let odd = |c: char| c.is_control() || hidden_sign(c);
+                                    if old.is_empty() {
+                                        cx.error("the text to look for is empty", None);
+                                    } else if old.chars().count() > MAX_REPLACE_OLD {
+                                        cx.error(
+                                            format!(
+                                                "a text to look for has at most {MAX_REPLACE_OLD} characters"
+                                            ),
+                                            None,
+                                        );
+                                    } else if new.chars().count() > MAX_REPLACE_NEW {
+                                        cx.error(
+                                            format!(
+                                                "a new text has at most {MAX_REPLACE_NEW} characters"
+                                            ),
+                                            None,
+                                        );
+                                    } else if old.chars().any(odd) || new.chars().any(odd) {
+                                        cx.error_hint(
+                                            "the texts hold a line end, a tab or a sign that cannot be seen",
+                                            "a text is exchanged within one line of one paragraph; leave such signs out",
+                                        );
+                                    } else {
+                                        change.replace.push((old.clone(), new.clone()));
+                                    }
+                                });
+                            }
+                        }
+                        _ => {
+                            let hint = cx.suggest(key, &["fill", "replace"]);
+                            cx.error(
+                                format!("a change does not have the property \"{}\"", shorten(key)),
+                                hint.or_else(|| Some("a change has \"fill\" or \"replace\"".into())),
+                            );
+                        }
+                    });
+                }
+                if !change.fill && change.replace.is_empty() && cx.is_ok() {
+                    cx.error_hint(
+                        "the change changes nothing",
+                        "say what to do: {\"fill\": true} or {\"replace\": {\"old\": \"new\"}}",
+                    );
+                }
+                out.push(change);
+            });
+        }
+        Some(Self(out))
     }
 
     fn schema(_: &mut Defs) -> Value {
-        json!({ "type": "object" })
+        json!({
+            "type": "array",
+            "maxItems": MAX_CHANGES,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "fill": {
+                        "type": "boolean",
+                        "description": "Fills the placeholders that stand in the text of the file with the data of the request: {{ name }}, {{ total | currency:EUR }}; {{#each items as it}} … {{/each}} repeats text, table rows or whole paragraphs, {{#if test}} … {{/if}} keeps or leaves them out."
+                    },
+                    "replace": {
+                        "type": "object",
+                        "description": "Texts to exchange, old to new, wherever they stand in the text of the file. The format stays.",
+                        "additionalProperties": { "type": "string" },
+                        "maxProperties": MAX_REPLACE
+                    }
+                },
+                "additionalProperties": false
+            }
+        })
     }
 }
 
@@ -5105,8 +5233,8 @@ const DOCUMENT_KEYS: &[&str] = &[
     "protect",
     "track_changes",
     "template",
-    "fill",
-    "data",
+    "edit",
+    "changes",
     "content",
     "lang",
 ];
@@ -5160,23 +5288,23 @@ impl Document {
             }
         }
         let mut doc: Self = decode_map(map, cx, &[]);
-        if map.contains_key("fill") {
-            doc.fill_file(map, cx);
+        if map.contains_key("edit") {
+            doc.edit_file(map, cx);
             return Some(doc);
+        }
+        if map.contains_key("changes") {
+            cx.key("changes", |cx| {
+                cx.error_hint(
+                    "\"changes\" goes with \"edit\", which names the file to change",
+                    "add \"edit\", or remove \"changes\"",
+                );
+            });
         }
         if !map.contains_key("content") {
             cx.error_hint(
                 "Document needs the property \"content\"",
-                "give the content as \"content\": […], or name a file to fill with \"fill\"",
+                "give the content as \"content\": […], or name a file to change with \"edit\"",
             );
-        }
-        if map.contains_key("data") {
-            cx.key("data", |cx| {
-                cx.error_hint(
-                    "\"data\" goes with \"fill\", which names the file to put it into",
-                    "add \"fill\", or remove \"data\"",
-                );
-            });
         }
         if let Some(template) = cx.template.clone() {
             doc.with_template(&template, map, cx);
@@ -5243,20 +5371,20 @@ impl Document {
         Some(doc)
     }
 
-    /// The file that was filled, if the document is one made with "fill".
-    pub fn filled(&self) -> Option<&[u8]> {
-        self.fill.as_ref()?.filled.as_deref()
+    /// The file that was changed, if the document is one made with "edit".
+    pub fn edited(&self) -> Option<&[u8]> {
+        self.edit.as_ref()?.done.as_deref()
     }
 
-    /// Fills the placeholders of the file named by "fill".
-    fn fill_file(&mut self, map: &serde_json::Map<String, Value>, cx: &mut Cx) {
+    /// Changes the file named by "edit".
+    fn edit_file(&mut self, map: &serde_json::Map<String, Value>, cx: &mut Cx) {
         // The file stays as it is: nothing else can be said about it.
         for key in map.keys() {
-            if !matches!(key.as_str(), "hieratic" | "fill" | "data") {
+            if !matches!(key.as_str(), "hieratic" | "edit" | "changes" | "lang") {
                 cx.key(key, |cx| {
                     cx.error_hint(
-                        "with \"fill\" the file stays as it is, placeholders aside",
-                        "only \"data\" goes with \"fill\"; remove this, or write a document of your own with \"content\"",
+                        "with \"edit\" the file stays as it is, but for what \"changes\" says",
+                        "remove this (\"lang\" may stay: it says how numbers and dates are written), or write a document of your own with \"content\"",
                     );
                 });
             }
@@ -5269,40 +5397,84 @@ impl Document {
                 );
             });
         }
-        let Some(fill) = &mut self.fill else {
+        let Some(edit) = &mut self.edit else {
             return;
         };
-        let empty = Value::Object(serde_json::Map::new());
-        let data = self.data.as_ref().map_or(&empty, |d| &d.0);
-        if !map.contains_key("data") {
-            cx.error_hint(
-                "\"fill\" needs \"data\": the values for the placeholders of the file",
-                "add \"data\": {\"name\": \"value\", …}",
-            );
+        let changes = match &self.changes {
+            Some(changes) if !changes.0.is_empty() => &changes.0,
+            Some(_) => {
+                cx.key("changes", |cx| {
+                    cx.error_hint(
+                        "there are no changes",
+                        "say what to do: {\"fill\": true} or {\"replace\": {\"old\": \"new\"}}",
+                    );
+                });
+                return;
+            }
+            None => {
+                if !map.contains_key("changes") {
+                    cx.error_hint(
+                        "\"edit\" needs \"changes\": what to do with the file",
+                        "add \"changes\": [{\"fill\": true}] to fill its placeholders with \"data\"",
+                    );
+                }
+                return;
+            }
+        };
+        if !cx.is_ok() {
             return;
         }
-        cx.key("fill", |cx| {
-            let Some(file) = cx.pictures.files.get(&fill.name).cloned() else {
+        let Some(file) = cx.pictures.files.get(&edit.name).cloned() else {
+            cx.key("edit", |cx| {
                 cx.error_hint(
-                    format!("no file named \"{}\" was handed over", shorten(&fill.name)),
+                    format!("no file named \"{}\" was handed over", shorten(&edit.name)),
                     "hand the file over under this name: --file on the command line, Files in the library",
                 );
-                return;
-            };
-            let bounds = crate::fill::FillLimits {
-                max_nodes: 2_000_000,
-                max_bytes: cx.max_output,
-                deadline: cx.deadline(),
-            };
-            match crate::fill::fill(&file, data, &bounds) {
-                Ok(bytes) => fill.filled = Some(bytes.into()),
-                Err(troubles) => {
-                    for trouble in troubles {
-                        cx.error(trouble.message, trouble.hint);
-                    }
+            });
+            return;
+        };
+        let empty = std::sync::Arc::new(Value::Object(serde_json::Map::new()));
+        let data = cx.data.clone().unwrap_or(empty);
+        let limits = cx.data_limits;
+        let lang = self.props.lang.as_ref().map_or("en", |l| l.0.as_str());
+        let locale = crate::data::locale_of_lang(lang);
+        let mut job = crate::edit::Job::default();
+        for (i, change) in changes.iter().enumerate() {
+            let path = format!("/changes/{i}");
+            // Placeholders are filled once, however often it is asked.
+            if change.fill && job.fill.is_none() {
+                job.fill = Some((
+                    crate::edit::Fill {
+                        data: &data,
+                        locale,
+                        limits: &limits,
+                    },
+                    format!("{path}/fill"),
+                ));
+            }
+            if !change.replace.is_empty() {
+                job.replace.push((change.replace.clone(), path));
+            }
+        }
+        let bounds = crate::edit::EditLimits {
+            max_nodes: 2_000_000,
+            max_bytes: cx.max_output,
+            max_replacements: 200_000,
+            deadline: cx.deadline(),
+        };
+        match crate::edit::edit(&file, &job, &bounds) {
+            Ok(bytes) => edit.done = Some(bytes.into()),
+            Err(troubles) => {
+                for trouble in troubles {
+                    let path = if trouble.path.is_empty() {
+                        "/edit".to_owned()
+                    } else {
+                        trouble.path
+                    };
+                    cx.error_at(path, trouble.message, trouble.hint);
                 }
             }
-        });
+        }
     }
 
     /// The template the document is written into.
@@ -5609,12 +5781,44 @@ impl Document {
                 schema.insert("maximum".into(), json!(most));
             }
         }
-        // A document has content, or names a file to fill.
+        // A document has content, or names a file to change.
         if let Some(Value::Object(document)) = defs.get_mut("Document") {
             document.insert(
                 "anyOf".into(),
-                json!([{ "required": ["content"] }, { "required": ["fill", "data"] }]),
+                json!([{ "required": ["content"] }, { "required": ["edit", "changes"] }]),
             );
+            if let Some(Value::Object(props)) = document.get_mut("properties") {
+                props.insert(
+                    "data".into(),
+                    json!({
+                        "type": "object",
+                        "description": "Named values for placeholders. A string may hold {{ name }}, {{ order.total | currency:EUR }}, {{ sum(items.*.price) }}. Anywhere in a list, {\"type\":\"each\",\"in\":\"items\",\"as\":\"item\",\"content\":[...]} repeats its content, {\"type\":\"if\",\"test\":\"total > 0\",\"content\":[...],\"else\":[...]} chooses, and {\"type\":\"use\",\"component\":\"name\",\"with\":{...}} inserts a component. With \"edit\", the values for the placeholders that stand in the file."
+                    }),
+                );
+                props.insert(
+                    "let".into(),
+                    json!({
+                        "type": "object",
+                        "description": "Values that are calculated once from the data, by name: {\"net\": \"sum(items.*.price)\", \"total\": \"net * 1.2\"}.",
+                        "additionalProperties": { "type": "string" }
+                    }),
+                );
+                props.insert(
+                    "components".into(),
+                    json!({
+                        "type": "object",
+                        "description": "Reusable pieces by name.",
+                        "additionalProperties": {
+                            "type": "object",
+                            "properties": {
+                                "params": { "type": "object", "description": "Parameters with their default values." },
+                                "content": { "description": "The content; it may use the parameters as {{ name }}." }
+                            },
+                            "additionalProperties": false
+                        }
+                    }),
+                );
+            }
         }
         // The counts and lengths that are checked as well.
         if let Some(Value::Object(custom)) = defs

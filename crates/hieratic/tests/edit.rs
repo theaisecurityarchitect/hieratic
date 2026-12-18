@@ -10,29 +10,29 @@ use hieratic::{Files, Options};
 const FORM: &str = r##"{"hieratic": 1,
   "page": {"header": [{"type": "paragraph", "text": "For {{customer.name}}"}]},
   "content": [
-    {"type": "paragraph", "text": "Dear {{customer.name}}, your order {{order}} of {{date}}."},
+    {"type": "paragraph", "text": "Dear {{ customer.name }}, your order {{order}} of {{date}}."},
     {"type": "paragraph", "text": ["Total: {{", {"type": "strong", "text": "tot"}, "al}} EUR",
         {"type": "footnote", "content": "Order {{order}}."}]},
     {"type": "table", "header": [["Item", "Qty", "Price"]],
-     "rows": [["{{#items}}{{@index}}. {{name}}", "{{qty}}", "{{price}}{{/items}}"],
-              ["Sum", "", "{{total}}"]]},
-    {"type": "paragraph", "text": "{{#discount}}"},
-    {"type": "paragraph", "text": "You get {{discount.percent}} % off, {{reason}}."},
-    {"type": "paragraph", "text": "{{/discount}}"},
-    {"type": "paragraph", "text": "{{^items}}Nothing was ordered.{{/items}}"},
-    {"type": "paragraph", "text": "Tags: {{#tags}}{{.}}{{^@last}}, {{/@last}}{{/tags}}."},
-    {"type": "paragraph", "text": "{{#chapters}}"},
-    {"type": "heading", "level": 2, "text": "{{title}}"},
-    {"type": "paragraph", "text": "{{text}}"},
-    {"type": "paragraph", "text": "{{/chapters}}"},
-    {"type": "paragraph", "text": "{{#express}}Sent by express. {{/express}}Thank you."}
+     "rows": [["{{#each items as it index n}}{{n}}. {{it.name}}", "{{it.qty}}", "{{it.price | number:2}}{{/each}}"],
+              ["Sum", "", "{{ sum(items.*.price) | number:2 }}"]]},
+    {"type": "paragraph", "text": "{{#if discount}}"},
+    {"type": "paragraph", "text": "You get {{discount.percent}} % off, {{discount.reason}}."},
+    {"type": "paragraph", "text": "{{/if}}"},
+    {"type": "paragraph", "text": "{{#if not items}}Nothing was ordered.{{/if}}"},
+    {"type": "paragraph", "text": "Tags: {{#each tags as t index n}}{{t}}{{#if n < count(tags)}}, {{/if}}{{/each}}. All: {{ join(tags, '/') }}. Braces: \\{{x}}."},
+    {"type": "paragraph", "text": "{{#each chapters as c}}"},
+    {"type": "heading", "level": 2, "text": "{{c.title}}"},
+    {"type": "paragraph", "text": "{{c.text}}"},
+    {"type": "paragraph", "text": "{{/each}}"},
+    {"type": "paragraph", "text": "{{#if express}}Sent by express. {{/if}}Thank you."}
   ]}"##;
 
 const DATA: &str = r#"{"customer": {"name": "Ada & Co <Ltd>"}, "order": 4711, "date": "3 May 2027",
     "total": "61.50", "items": [
-        {"name": "Tea", "qty": 2, "price": "9.00"},
-        {"name": "Cups", "qty": 6, "price": "43.50"},
-        {"name": "Line one\nline two", "qty": 1, "price": "9.00"}],
+        {"name": "Tea", "qty": 2, "price": 9},
+        {"name": "Cups", "qty": 6, "price": 43.5},
+        {"name": "Line one\nline two", "qty": 1, "price": 9}],
     "discount": {"percent": 5, "reason": "as agreed"},
     "tags": ["new", "paid", "sent"],
     "chapters": [{"title": "One", "text": "First text."}, {"title": "Two", "text": "Second text."}],
@@ -52,7 +52,9 @@ fn options(file: Vec<u8>) -> Options {
 }
 
 fn fill(file: Vec<u8>, data: &str) -> Result<Vec<u8>, Vec<String>> {
-    let json = format!(r#"{{"hieratic": 1, "fill": "form.docx", "data": {data}}}"#);
+    let json = format!(
+        r#"{{"hieratic": 1, "edit": "form.docx", "data": {data}, "changes": [{{"fill": true}}]}}"#
+    );
     hieratic::render(json.as_bytes(), &options(file))
         .map_err(|e| e.problems().iter().map(ToString::to_string).collect())
 }
@@ -90,7 +92,7 @@ fn changed(archive: &[u8], change: impl Fn(&str, &str) -> String) -> Vec<u8> {
 fn values_lists_and_conditions_are_filled() {
     let p = filled(DATA);
     let text = p.text();
-    assert!(!text.contains("{{") && !text.contains("}}"), "{text}");
+    assert!(!text.replace("{{x}}", "").contains("{{"), "{text}");
     assert!(
         text.contains("Dear Ada & Co <Ltd>, your order 4711 of 3 May 2027."),
         "{text}"
@@ -127,7 +129,10 @@ fn values_lists_and_conditions_are_filled() {
     assert!(text.contains("You get 5 % off, as agreed."), "{text}");
     // A part for an empty list is left out; with entries the other one is.
     assert!(!text.contains("Nothing was ordered."));
-    assert!(text.contains("Tags: new, paid, sent."), "{text}");
+    assert!(
+        text.contains("Tags: new, paid, sent. All: new/paid/sent. Braces: {{x}}."),
+        "{text}"
+    );
     // Paragraphs between a start and an end, each a paragraph of its own.
     let paragraphs = p.paragraphs();
     let at = paragraphs.iter().position(|t| t == "One").unwrap();
@@ -192,25 +197,26 @@ fn what_is_missing_or_wrong_is_said() {
         map.remove(key);
         serde_json::Value::Object(map).to_string()
     };
-    one_problem(form(), &without("date"), "\"data\" has no \"date\"");
-    one_problem(form(), &without("items"), "\"data\" has no \"items\"");
+    one_problem(form(), &without("date"), "{{date}}");
+    let found = fill(form(), &without("items")).unwrap_err();
+    assert!(
+        found
+            .iter()
+            .all(|m| m.starts_with("/changes/0/fill: ") && m.contains("items")),
+        "{found:?}"
+    );
     let found = fill(form(), &DATA.replace(r#""order": 4711"#, r#""ordr": 4711"#)).unwrap_err();
     assert!(
-        found.len() == 1 && found[0].contains("did you mean \"ordr\""),
+        found.len() == 1 && found[0].contains("\"ordr\""),
         "{found:?}"
     );
     one_problem(
         form(),
-        &DATA.replace(r#""total": "61.50""#, r#""total": true"#),
-        "is true or false",
-    );
-    one_problem(
-        form(),
         &DATA.replace(r#""total": "61.50""#, r#""total": [1]"#),
-        "a list or an object",
+        "cannot stand in a text",
     );
-    // The file and the data must both be there.
-    let json = r#"{"hieratic": 1, "fill": "other.docx", "data": {}}"#;
+    // The file and the changes must both be there.
+    let json = r#"{"hieratic": 1, "edit": "other.docx", "changes": [{"fill": true}]}"#;
     let found = hieratic::render(json.as_bytes(), &options(form())).unwrap_err();
     assert_eq!(found.problems().len(), 1);
     assert!(
@@ -218,17 +224,36 @@ fn what_is_missing_or_wrong_is_said() {
             .to_string()
             .contains("no file named \"other.docx\"")
     );
-    let json = r#"{"hieratic": 1, "fill": "form.docx"}"#;
+    let json = r#"{"hieratic": 1, "edit": "form.docx"}"#;
     let found = hieratic::render(json.as_bytes(), &options(form())).unwrap_err();
     assert_eq!(found.problems().len(), 1, "{:?}", found.problems());
     let json = format!(
-        r#"{{"hieratic": 1, "fill": "form.docx", "data": {DATA}, "content": [], "page": {{}}}}"#
+        r#"{{"hieratic": 1, "edit": "form.docx", "data": {DATA}, "changes": [{{"fill": true}}], "content": [], "page": {{}}}}"#
     );
     let found = hieratic::render(json.as_bytes(), &options(form())).unwrap_err();
     assert_eq!(found.problems().len(), 2, "{:?}", found.problems());
-    let json = r#"{"hieratic": 1, "data": {}, "content": []}"#;
+    let json = r#"{"hieratic": 1, "changes": [{"fill": true}], "content": []}"#;
     let found = hieratic::render(json.as_bytes(), &options(form())).unwrap_err();
     assert_eq!(found.problems().len(), 1, "{:?}", found.problems());
+    for (changes, piece) in [
+        ("[]", "there are no changes"),
+        ("[{}]", "changes nothing"),
+        (r#"[{"fil": true}]"#, "did you mean"),
+        (r#"[{"fill": "yes"}]"#, "true or false"),
+        (r#"[{"replace": {"": "x"}}]"#, "empty"),
+        (r#"[{"replace": {"a": "b\nc"}}]"#, "line end"),
+        (r#"[{"replace": {"a": 1}}]"#, "the new text"),
+        (r#"[{"replace": ["a"]}]"#, "old to new"),
+        ("7", "a list of changes"),
+    ] {
+        let json = format!(r#"{{"hieratic": 1, "edit": "form.docx", "changes": {changes}}}"#);
+        let found = hieratic::render(json.as_bytes(), &options(form())).unwrap_err();
+        let found: Vec<String> = found.problems().iter().map(ToString::to_string).collect();
+        assert!(
+            found.len() == 1 && found[0].contains(piece),
+            "{changes}: expected \"{piece}\" in {found:?}"
+        );
+    }
     let json = r#"{"hieratic": 1}"#;
     let found = hieratic::render(json.as_bytes(), &Options::default()).unwrap_err();
     assert_eq!(found.problems().len(), 1, "{:?}", found.problems());
@@ -243,33 +268,45 @@ fn with_body(paragraphs: &str) -> Vec<u8> {
 fn parts_that_do_not_fit_together_are_said() {
     let p = |text: &str| format!(r#"{{"type": "paragraph", "text": "{text}"}}"#);
     let data = r#"{"a": [1], "b": [2], "x": "y"}"#;
-    one_problem(with_body(&p("{{#a}}text")), data, "does not end");
-    one_problem(with_body(&p("text{{/a}}")), data, "was not started");
+    one_problem(with_body(&p("{{#each a}}text")), data, "does not end");
+    one_problem(with_body(&p("text{{/each}}")), data, "was not started");
     one_problem(
-        with_body(&p("{{#a}}{{#b}}x{{/a}}{{/b}}")),
+        with_body(&p("{{#each a}}{{#if b}}x{{/each}}{{/if}}")),
         data,
         "is ended by",
     );
     one_problem(
-        with_body(&format!("{}, {}", p("{{#a}}"), p("x"))),
+        with_body(&format!("{}, {}", p("{{#each a}}"), p("x"))),
         data,
         "does not end",
     );
     one_problem(
-        with_body(&format!("{}, {}", p("x"), p("{{/a}}"))),
+        with_body(&format!("{}, {}", p("x"), p("{{/if}}"))),
         data,
         "was not started",
     );
-    one_problem(with_body(&p("{{a b}}")), data, "no placeholder");
+    one_problem(with_body(&p("{{a b}}")), data, "{{a b}}");
     one_problem(with_body(&p("{{x")), data, "no placeholder");
+    one_problem(with_body(&p("{{#loop a}}x")), data, "no placeholder");
+    one_problem(
+        with_body(&p("{{#each a as}}x{{/each}}")),
+        data,
+        "{{#each a as}}",
+    );
+    one_problem(
+        with_body(&p("{{#each x}}y{{/each}}")),
+        data,
+        "goes through a list",
+    );
+    one_problem(with_body(&p("{{x | nope}}")), data, "nope");
+    one_problem(with_body(&p("{{1 / 0}}")), data, "{{1 / 0}}");
     one_problem(
         with_body(&p("no braces at all")),
         data,
-        "has no placeholders",
+        "has no placeholders to fill",
     );
     // Start and end in different rows of a table: the rows between repeat.
-    let table =
-        r#"{"type": "table", "rows": [["{{#a}}first {{.}}", "x"], ["second", "{{x}}{{/a}}"]]}"#;
+    let table = r#"{"type": "table", "rows": [["{{#each a}}first {{item}}", "x"], ["second", "{{x}}{{/each}}"]]}"#;
     let bytes = fill(with_body(table), r#"{"a": [1, 2], "x": "y"}"#).unwrap();
     let p2 = Package::open(&bytes);
     p2.assert_sound();
@@ -285,7 +322,7 @@ fn parts_that_do_not_fit_together_are_said() {
 #[test]
 fn a_filled_file_stays_within_bounds() {
     // A list in a list in a list: a little data, a huge file.
-    let body = r#"{"type": "paragraph", "text": "{{#a}}{{#a}}{{#a}}{{#a}}{{#a}}{{#a}}x{{/a}}{{/a}}{{/a}}{{/a}}{{/a}}{{/a}}"}"#;
+    let body = r#"{"type": "paragraph", "text": "{{#each a}}{{#each a}}{{#each a}}{{#each a}}{{#each a}}{{#each a}}x{{/each}}{{/each}}{{/each}}{{/each}}{{/each}}{{/each}}"}"#;
     let list = format!("[{}]", vec!["1"; 40].join(","));
     one_problem(with_body(body), &format!(r#"{{"a": {list}}}"#), "too large");
 }
@@ -507,10 +544,10 @@ fn comments_are_looked_at_too() {
 fn a_paragraph_whose_parts_are_all_left_out_goes_with_them() {
     let json = r#"{"hieratic": 1, "content": [
         {"type": "paragraph", "text": "Before."},
-        {"type": "paragraph", "text": "{{#a}}Shown for a.{{/a}} {{^b}}Shown without b.{{/b}}"},
-        {"type": "paragraph", "text": "Between. {{#a}}Also a.{{/a}}"},
-        {"type": "table", "rows": [["{{#a}}In a cell.{{/a}}"]]},
-        {"type": "paragraph", "text": "{{#a}}Last.{{/a}}"}]}"#;
+        {"type": "paragraph", "text": "{{#if a}}Shown for a.{{/if}} {{#if not b}}Shown without b.{{/if}}"},
+        {"type": "paragraph", "text": "Between. {{#if a}}Also a.{{/if}}"},
+        {"type": "table", "rows": [["{{#if a}}In a cell.{{/if}}"]]},
+        {"type": "paragraph", "text": "{{#if a}}Last.{{/if}}"}]}"#;
     let file = hieratic::render(json.as_bytes(), &Options::default()).unwrap();
     let paragraphs = |data: &str| -> Vec<String> {
         let bytes = fill(file.clone(), data).unwrap_or_else(|e| panic!("{e:?}"));
@@ -534,4 +571,143 @@ fn a_paragraph_whose_parts_are_all_left_out_goes_with_them() {
         paragraphs(r#"{"a": false, "b": true}"#),
         ["Before.", "Between. ", "", ""]
     );
+}
+
+fn edit(file: Vec<u8>, rest: &str) -> Result<Vec<u8>, Vec<String>> {
+    let json = format!(r#"{{"hieratic": 1, "edit": "form.docx", {rest}}}"#);
+    hieratic::render(json.as_bytes(), &options(file))
+        .map_err(|e| e.problems().iter().map(ToString::to_string).collect())
+}
+
+#[test]
+fn texts_are_exchanged_and_the_format_stays() {
+    let json = r#"{"hieratic": 1,
+      "page": {"footer": [{"type": "paragraph", "text": "Draft of 2026"}]},
+      "content": [
+        {"type": "paragraph", "text": ["The year ", {"type": "strong", "text": "20"}, "26 was good; 2026 again."]},
+        {"type": "paragraph", "text": ["Alpha", {"type": "linebreak"}, "Beta and Alpha Beta"]},
+        {"type": "table", "rows": [["Cell with 2026", "A to B"]]},
+        {"type": "paragraph", "text": ["Note", {"type": "footnote", "content": "Seen in 2026."}]}]}"#;
+    let file = hieratic::render(json.as_bytes(), &Options::default()).unwrap();
+    let bytes = edit(
+        file.clone(),
+        r#""changes": [{"replace": {"2026": "2027", "A": "B", "B": "C", "Alpha Beta": "Gamma"}}]"#,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let p = Package::open(&bytes);
+    p.assert_sound();
+    let text = p.text();
+    // Across the pieces Word cut the text into; the new text has the
+    // format of the piece the old one started in.
+    assert!(
+        text.contains("The year 2027 was good; 2027 again."),
+        "{text}"
+    );
+    let document = p.document();
+    let bold: Vec<String> = document
+        .descendants("w:r")
+        .iter()
+        .filter(|r| !r.descendants("w:b").is_empty())
+        .map(|r| common::text_of(r))
+        .collect();
+    assert!(bold.contains(&"2027".to_owned()), "{bold:?}");
+    // Side by side: A becomes B and B becomes C, not A to C; the longer
+    // text comes first; a line break is not crossed.
+    assert!(text.contains("Blpha"), "{text}");
+    assert!(text.contains("Ceta and Gamma"), "{text}");
+    assert!(text.contains("B to C"), "{text}");
+    // Tables, footers and notes are searched as well.
+    assert!(text.contains("Cell with 2027"), "{text}");
+    assert_eq!(common::text_of(&p.xml("word/footer1.xml")), "Draft of 2027");
+    assert!(common::text_of(&p.xml("word/footnotes.xml")).contains("Seen in 2027."));
+    // Changes are made one after the other.
+    let bytes = edit(
+        file.clone(),
+        r#""changes": [{"replace": {"2026": "2027"}}, {"replace": {"2027": "2028"}}]"#,
+    )
+    .unwrap();
+    assert!(
+        Package::open(&bytes)
+            .text()
+            .contains("The year 2028 was good; 2028 again.")
+    );
+    // A text that is nowhere is said, with its place in the request.
+    let found = edit(
+        file.clone(),
+        r#""changes": [{"replace": {"2026": "2027"}}, {"replace": {"1999": "2000", "a/b": "c"}}]"#,
+    )
+    .unwrap_err();
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found[0].starts_with("/changes/1/replace/1999: the text \"1999\" is not in the file"),
+        "{found:?}"
+    );
+    assert!(
+        found[1].starts_with("/changes/1/replace/a~1b: "),
+        "{found:?}"
+    );
+    // Upper and lower case count.
+    assert!(edit(file.clone(), r#""changes": [{"replace": {"alpha": "x"}}]"#).is_err());
+    // What nothing changes stays byte for byte.
+    let before = Package::open(&file);
+    let after =
+        Package::open(&edit(file, r#""changes": [{"replace": {"Draft": "Copy"}}]"#).unwrap());
+    for (name, data) in &before.parts {
+        assert_eq!(
+            after.parts[name] == *data,
+            name != "word/footer1.xml",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn filling_and_exchanging_work_together() {
+    // The data is filled first; what it brings is exchanged as well, and
+    // what an exchange brings is never read as a placeholder.
+    let json = r#"{"hieratic": 1, "content": [
+        {"type": "paragraph", "text": "Dear {{name}}, see NOTE."}]}"#;
+    let file = hieratic::render(json.as_bytes(), &Options::default()).unwrap();
+    let bytes = edit(
+        file.clone(),
+        r#""data": {"name": "Ada", "secret": "no"},
+           "changes": [{"replace": {"NOTE": "\\{{secret}}", "Ada": "Bob"}}, {"fill": true}]"#,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(
+        Package::open(&bytes).paragraphs(),
+        ["Dear Bob, see {{secret}}."]
+    );
+    // The request itself may use the data.
+    let bytes = edit(
+        file.clone(),
+        r#""data": {"name": "Ada", "word": "NOTE"}, "let": {"n": "1 + 1"},
+           "changes": [{"fill": true}, {"replace": {"NOTE": "note {{n}} for {{name}}"}}]"#,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(
+        Package::open(&bytes).paragraphs(),
+        ["Dear Ada, see note 2 for Ada."]
+    );
+    // Numbers and dates are written the way of the language.
+    let json = r#"{"hieratic": 1, "content": [
+        {"type": "paragraph", "text": "{{ total | currency:EUR }} on {{ day | date:long }}, {{ share | percent }}"}]}"#;
+    let file = hieratic::render(json.as_bytes(), &Options::default()).unwrap();
+    let with = |lang: &str| {
+        let rest = format!(
+            r#""lang": "{lang}", "data": {{"total": 1234.5, "day": "2027-03-11", "share": 0.19}}, "changes": [{{"fill": true}}]"#
+        );
+        Package::open(&edit(file.clone(), &rest).unwrap_or_else(|e| panic!("{e:?}"))).paragraphs()
+    };
+    assert_eq!(
+        with("de-DE"),
+        ["1.234,50\u{a0}€ on 11. März 2027, 19\u{a0}%"]
+    );
+    assert_eq!(with("en-US"), ["€1,234.50 on March 11, 2027, 19%"]);
+    // Data handed over from outside lies over the data of the request.
+    let json = r#"{"hieratic": 1, "edit": "form.docx", "data": {"total": 1, "day": "2027-01-01", "share": 1}, "changes": [{"fill": true}]}"#;
+    let mut options = options(file);
+    options.data = Some(serde_json::json!({"total": 2}));
+    let bytes = hieratic::render(json.as_bytes(), &options).unwrap();
+    assert!(Package::open(&bytes).text().starts_with("€2.00 on"));
 }

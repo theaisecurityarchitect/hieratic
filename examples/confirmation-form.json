@@ -46,7 +46,7 @@
     {
       "type": "paragraph",
       "align": "right",
-      "text": "{{order.date}}"
+      "text": "{{ order.date | date:long }}"
     },
     {
       "type": "heading",
@@ -75,26 +75,26 @@
       ],
       "rows": [
         [
-          "{{#items}}{{@index}}",
-          "{{name}}{{#note}} ({{note}}){{/note}}",
-          "{{quantity}}",
-          "{{price}}{{/items}}"
+          "{{#each items as it index n}}{{n}}",
+          "{{it.name}}{{#if it.note}} ({{it.note}}){{/if}}",
+          "{{it.quantity}}",
+          "{{ it.quantity * it.price | currency:GBP }}{{/each}}"
         ],
         [
           "",
           "Total",
           "",
-          "{{order.total}}"
+          "{{ total | currency:GBP }}"
         ]
       ]
     },
     {
       "type": "paragraph",
-      "text": "{{^items}}No items were ordered.{{/items}}"
+      "text": "{{#if not items}}No items were ordered.{{/if}}"
     },
     {
       "type": "paragraph",
-      "text": "{{#delivery}}"
+      "text": "{{#if delivery}}"
     },
     {
       "type": "heading",
@@ -103,25 +103,25 @@
     },
     {
       "type": "paragraph",
-      "text": "We deliver on {{date}} to {{place}}.{{#express}} The delivery is sent by express.{{/express}}"
+      "text": "We deliver on {{ delivery.date | date:long }} to {{delivery.place}}.{{#if delivery.express}} The delivery is sent by express.{{/if}}"
     },
     {
       "type": "paragraph",
-      "text": "{{/delivery}}"
+      "text": "{{/if}}"
     },
     {
       "type": "paragraph",
-      "text": "{{#remarks}}"
+      "text": "{{#each remarks as remark}}"
     },
     {
       "type": "list",
       "items": [
-        "{{.}}"
+        "{{remark}}"
       ]
     },
     {
       "type": "paragraph",
-      "text": "{{/remarks}}"
+      "text": "{{/each}}"
     },
     {
       "type": "paragraph",

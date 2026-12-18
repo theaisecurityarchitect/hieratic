@@ -79,7 +79,8 @@ hieratic check minutes.json          # lists what is wrong, writes nothing
 | `protect` | What readers may still do: `"read_only"`, `"comments"`, `"tracked_changes"` or `"forms"`. It carries no password: it keeps a reader from changing the document by accident, and anyone can switch it off in Word. It is not a way to keep something secret or unchanged. |
 | `track_changes` | `true` makes Word track every change made from now on. |
 | `template` | A Word file to write the document into, see [Templates](#templates). |
-| `fill`, `data` | In place of `content`: an existing Word file whose placeholders are filled, see [Filling an existing file](#filling-an-existing-file). |
+| `data`, `let`, `components` | Values for placeholders, values calculated from them, and pieces to use many times, see [Data](#data). |
+| `edit`, `changes` | In place of `content`: an existing Word file and what to change in it, see [Changing a file](#changing-a-file). |
 | `content` | The content. |
 | text and paragraph properties | Set at the document, they are the defaults of the whole document, for example `"font"`, `"size"`, `"lang"`, `"line_spacing"`, `"justify"`. |
 
@@ -695,41 +696,193 @@ anywhere:
   that gives one of them another name is refused, because it could hide a
   field from these checks. Word saves a file the usual way with "Save as".
 
-## Filling an existing file
+## Data
+
+A document may carry `data`, and its strings may hold placeholders. The
+layout is written once, the data changes. This is the same small language
+as in Medu, so one set of data serves a PDF and a Word file alike. A
+document without `data`, `let` or `components`, and without data handed
+over from outside, is never searched for placeholders.
 
 ```json
-{"hieratic": 1, "fill": "confirmation-form.docx", "data": {
-  "customer": {"name": "Harbour Bakery Ltd"},
-  "items": [{"name": "Till", "price": "£800.00"}, {"name": "Training", "price": "£900.00"}],
-  "express": true
-}}
+{
+  "hieratic": 1,
+  "lang": "en-GB",
+  "data": {
+    "customer": "Example Ltd",
+    "date": "2026-12-18",
+    "rate": 0.2,
+    "items": [
+      { "text": "Consulting", "hours": 6.5, "price": 96 },
+      { "text": "Travel", "hours": 1, "price": 120, "note": "Flat fee" }
+    ]
+  },
+  "let": {
+    "net": "sum(round(items.*.hours * items.*.price, 2))",
+    "tax": "round(net * rate, 2)",
+    "total": "net + tax"
+  },
+  "content": [
+    "Invoice for {{customer}}, {{ date | date:long }}",
+    { "type": "table", "columns": ["1fr", "25mm", "30mm"],
+      "header": [["Item", "Hours", "Amount"]],
+      "rows": [
+        { "type": "each", "in": "items", "as": "it",
+          "let": { "amount": "it.hours * it.price" },
+          "content": [[
+            ["{{it.text}}", { "type": "if", "test": "it.note", "content": [" ({{it.note}})"] }],
+            "{{it.hours | number:1}}",
+            "{{amount | currency:GBP}}"
+          ]] },
+        ["Net", "", "{{net | currency:GBP}}"],
+        ["VAT {{rate | percent}}", "", "{{tax | currency:GBP}}"],
+        ["Total", "", "{{total | currency:GBP}}"]
+      ] },
+    { "type": "if", "test": "total > 500", "content": ["Payable within 14 days."],
+      "else": ["Payable on receipt."] }
+  ]
+}
 ```
 
-`fill` names a Word document (`.docx`) that was handed over like a picture.
-Its text holds placeholders, written in Word between two pairs of braces.
-`data` gives the values. Everything else in the file stays as it is: parts
-without a placeholder are copied byte for byte, and in the others only the
-placeholders change. Nothing but `data` goes with `fill`.
+**Placeholders.** `{{ name }}` is replaced by a value of the data; a path
+such as `order.customer.name` or `items.0.price` leads into objects and
+lists. A string that is nothing but one placeholder keeps the kind of the
+value: `"columns": "{{cols}}"` may give a list, `"level": "{{n}}"` a number.
+Write `\\{{` for two braces that are meant as text. A value that does not
+exist is an error, unless a default stands in: `{{ note | default:'' }}`.
+What the data contains is never read as a placeholder, and in a text it is
+text: it cannot bring an element or a field into the document.
+
+**Calculating.** `+ - * /`, brackets, comparisons (`== != < <= > >=`),
+`and`, `or`, `not`. Numbers are decimal: `0.1 + 0.2` is `0.3`, and rounding
+is commercial. `items.*.price` is the list of all prices; lists can be
+calculated with entry by entry (`items.*.qty * items.*.price`). Functions:
+`sum`, `avg`, `min`, `max`, `count`, `round(value, places)`, `abs`,
+`join(list, ', ')`.
+
+**Formats**, by the language of the document (`lang`, such as `en-GB` or
+`de-DE`):
+
+| Format | `en-US` | `de-DE` |
+|---|---|---|
+| `{{ 1234.5 \| number:2 }}` | 1,234.50 | 1.234,50 |
+| `{{ 1234.5 \| currency:EUR }}` | €1,234.50 | 1.234,50 € |
+| `{{ 0.19 \| percent }}` | 19% | 19 % |
+| `{{ d \| date }}` (also `date:short`, `medium`, `long`, `full`, `iso`, `date:'DD.MM.YYYY'`) | December 18, 2026 | 18. Dezember 2026 |
+| `upper`, `lower`, `default:value` | | |
+
+**`let`** names values that are calculated once, at the top of the document
+or for every round of an `each`. They may build on each other in any order.
+
+**`each`** repeats its `content` for every entry of the list `in`. The
+entry is called `item`, or what `as` says; `index` names a counter that
+starts at 1. `empty` is used when the list has no entries. It may stand
+wherever a list is written: among the blocks, in the `text` of a paragraph,
+among the `items` of a list. In the `rows` of a table its content is a list
+of rows.
+
+**`if`** keeps `content` when `test` is true, and `else` otherwise. A value
+that does not exist, an empty text, an empty list and zero count as false.
+
+**Components** are pieces that are written once and used many times:
+
+```json
+{
+  "hieratic": 1,
+  "components": {
+    "note": {
+      "params": { "title": "Note", "body": "" },
+      "content": [
+        { "type": "paragraph", "fill": "#f4f6f8", "inset": "6pt",
+          "text": [{ "type": "strong", "text": "{{title}}: " }, "{{body}}"] }
+      ]
+    }
+  },
+  "data": { "company": "Example Ltd" },
+  "content": [
+    { "type": "use", "component": "note", "with": { "body": "Prices are net." } },
+    { "type": "use", "component": "note", "with": { "title": "Warning", "body": "Draft for {{company}}." } }
+  ]
+}
+```
+
+A component sees its parameters and the data, not the loop variables of the
+place it is used in; hand those over with `with`.
+
+**Data from outside.** `--data values.json` on the command line (`data` in
+`Options` in the library) lays values over the document's own `data`, key
+by key. `--csv items=table.csv` adds a table as a list of objects under a
+name; its first line names the columns, and `--decimal ,` says that its
+numbers are written with a comma. `hieratic expand` prints the document
+with its data filled in, without writing a file: the places named in
+problems are places in that document.
+
+Filling in data is bounded: the filled document may consist of 2 000 000
+values and hold 64 MiB of text, and looking up and calculating may take
+50 000 000 steps. It is then checked like any other document, and held to
+all other limits as well.
+
+## Changing a file
+
+Say `order.docx` was written in Word and reads:
+
+```text
+Dear {{ customer.name }}, we confirm your order.
+{{#each items as it}}{{ it.quantity }} x {{ it.name }}, {{ it.quantity * it.price | currency:GBP }}. {{/each}}
+Total: {{ total | currency:GBP }}
+Kind regards
+```
+
+This request fills it in and changes the closing:
+
+```json
+{"hieratic": 1, "edit": "order.docx", "lang": "en-GB",
+ "data": {
+   "customer": {"name": "Harbour Bakery Ltd"},
+   "items": [{"name": "Till", "quantity": 3, "price": 800},
+             {"name": "Training", "quantity": 1, "price": 900}]
+ },
+ "let": {"total": "sum(items.*.quantity * items.*.price)"},
+ "changes": [
+   {"fill": true},
+   {"replace": {"Kind regards": "Yours sincerely"}}
+ ]}
+```
+
+`edit` names a Word document (`.docx`) that was handed over like a picture.
+`changes` says what to do with it. Whatever the changes do not name stays
+as it is: parts of the file that nothing changes are copied byte for byte,
+and in the others only the text that is named changes. Besides `edit` and
+`changes` the request holds only [data](#data) (`data`, `let`,
+`components`) and `lang`, which says how numbers and dates are written.
+
+| In a change | Meaning |
+| --- | --- |
+| `fill` | `true` fills the placeholders that stand in the text of the file with the data of the request. It is done first and once, however many changes ask for it. |
+| `replace` | Texts to exchange, old to new, wherever they stand in the text of the file. |
+
+The changes themselves may use the data as well: `{"replace": {"DRAFT":
+"Final, {{ date | date:long }}"}}`.
+
+### Placeholders in the file
+
+They are written in Word, into the text, and say the same as in a document
+written as JSON: paths, calculating and formats.
 
 | In the file | Meaning |
 | --- | --- |
-| `{{name}}` | The value `name`: a text or a number. `null` gives nothing. A line break in a text is a line break in the file. |
-| `{{customer.name}}` | The value `name` inside the object `customer`. |
-| `{{#items}}` … `{{/items}}` | A part. For a list it is written once for every entry, and the names inside are those of the entry. For an object it is written once, with the names of the object. For `true`, a number or a text it is written once; for `false`, `null`, an empty text or an empty list it is left out. |
-| `{{^items}}` … `{{/items}}` | The other way round: written once where the value is `false`, `null`, empty or an empty list. |
-| `{{.}}` | Inside a part over a list of texts or numbers: the entry itself. |
-| `{{@index}}`, `{{#@first}}`, `{{#@last}}` | Inside a part over a list: the number of the entry, from 1, and whether it is the first or the last (as a condition, also with `^`). |
+| `{{ name }}`, `{{ customer.name }}`, `{{ total \| currency:EUR }}`, `{{ quantity * price }}` | A value. A line break in a text is a line break in the file. A value that does not exist is an error, unless a default stands in: `{{ note \| default:'' }}`. |
+| `{{#each items}}` … `{{/each}}` | A part that is written once for every entry of the list, and left out if the list is empty. The entry is called `item`, or what `as` says: `{{#each items as it}}` … `{{it.name}}`. `index` names a counter that starts at 1: `{{#each items as it index n}}`. |
+| `{{#if total > 500}}` … `{{/if}}` | A part that is kept when the test is true, and left out otherwise. A value that does not exist, an empty text, an empty list and zero count as false; `{{#if not paid}}` turns a test round. |
+| `\{{` | Two braces that are meant as text. |
 
-Inside a part, a name that the entry does not have is looked for further
-out, up to the top of `data`.
-
-Where a part starts and ends decides what is repeated:
+Where a part starts and ends decides what it holds:
 
 - **In one paragraph:** the text between the two.
 - **In a table:** whole rows. The start is the first placeholder of the
   first row and the end the last placeholder of the last row, usually in
-  one row: `{{#items}}{{name}}` in its first cell and `{{price}}{{/items}}`
-  in its last.
+  one row: `{{#each items as it}}{{it.name}}` in its first cell and
+  `{{it.price}}{{/each}}` in its last.
 - **Each in a paragraph of its own:** everything between the two
   paragraphs, tables and headings included. The two paragraphs themselves
   go.
@@ -740,18 +893,41 @@ of a table cell or of the document stays, empty: Word needs it.)
 
 Parts can stand inside parts. Word may store a placeholder in several
 pieces, for example after a spelling correction; Hieratic puts the pieces
-together. A value is always text: braces or anything else in it are not
+together, and the value takes the format of the piece the placeholder
+starts in. A value is always text: braces or anything else in it are not
 read again. Placeholders are filled in the text of the document, its
-headers, footers, footnotes, endnotes and text boxes.
-
-A name is made of letters, digits, `_` and `-`, with `.` between the names
-of objects. Every placeholder needs its value: a name that `data` lacks is
-a problem, reported with the nearest name that is there. Values that the
-file does not use are passed over.
+headers, footers, footnotes, endnotes and text boxes. A file in which
+`fill` finds no placeholder at all is an error.
 
 Bookmarks and pictures in a part that is written several times get names
 and numbers of their own in every further copy. A footnote or a comment
 cannot be repeated; a part that holds one may have one entry.
+
+### Exchanging texts
+
+`replace` looks for each old text in the document, its headers, footers,
+footnotes and endnotes, also in tables and text boxes, and puts the new one
+in its place. The format stays: the new text takes the format of the place
+the old one started at.
+
+- A text is found within one paragraph, with the same upper and lower
+  case, also if Word has stored it in several pieces. It is not found
+  across a line break, a tab, a picture or a field, and not in text that a
+  tracked change has deleted.
+- All texts of one change are exchanged side by side: `{"A": "B", "B":
+  "C"}` swaps them through, it does not turn A into C. Where two start at
+  the same place, the longer one is taken. Changes are made one after the
+  other, so a second change sees what the first one wrote.
+- A text that is found nowhere is an error that names it, so nothing is
+  missed silently. Neither text holds a line end or a tab.
+- Texts are exchanged after the placeholders are filled, so what the data
+  brings is exchanged too. What an exchange brings is never read as a
+  placeholder.
+
+One request may hold 2000 changes, each with up to 500 texts; texts are
+exchanged at up to 200 000 places.
+
+### What is refused
 
 The file is read as carefully as any other input, and because it is passed
 on as it is, some files are refused, each with a message that says what to
@@ -768,6 +944,10 @@ do:
 
 One thing is taken out: the name of the template the file was made from,
 which Word stores as a path on the machine of its author.
+
+Not yet: changes that name a place (a bookmark, a heading, a content
+control), new paragraphs and tables, other pictures, and changes that Word
+shows as tracked.
 
 ## Limits
 
@@ -787,15 +967,21 @@ which Word stores as a path on the machine of its author.
 | Styles | 500 |
 | Size of a template, packed | 32 MiB |
 | Relationships of one header, footer or theme of a template | 500 |
-| Elements written while a file is filled | 2 000 000 |
-| Problems reported by a file that is filled | 50 |
+| Values of a document after its data is filled in | 2 000 000 |
+| Text of a document after its data is filled in | 64 MiB |
+| Steps of looking up and calculating | 50 000 000 |
+| Changes to a file; texts exchanged by one change | 2 000; 500 |
+| Places at which texts are exchanged | 200 000 |
+| Elements written while the placeholders of a file are filled | 2 000 000 |
+| Problems reported by a file that is changed | 50 |
 | Styles of a template | 5 000 |
 | Pictures in the headers, footers and theme of a template | 200 |
 | Columns of a table | 63 |
 | Levels of a list | 9 |
 | Problems reported at once | 100 |
 
-The first eight can be set through `Limits` in the library. The size of the
+The first eight, and the three for data, can be set through `Limits` in the
+library. The size of the
 document written is counted before compression, so a small input cannot make
 the program build something huge in memory. The time covers reading and
 writing together. A UTF-8 byte order mark at the start of the input is
@@ -809,6 +995,9 @@ text properties, `page`, `info`, lengths, colours and lines. A document that
 keeps to these words can be given to both. The differences come from what a
 Word document is:
 
+- [Data](#data) is the same language: `data`, `let`, `each`, `if`,
+  components, calculating and formats. The region that Medu takes from
+  `region` is part of `lang` here, as in `de-CH`.
 - Headings are numbered through the style `heading` (`"numbering"` there), not
   heading by heading, because in Word the style counts.
 - The distance between lines is `line_spacing` and the space around a

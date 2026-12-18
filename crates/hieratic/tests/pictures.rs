@@ -357,6 +357,7 @@ fn pictures_have_limits() {
             &Options {
                 limits,
                 files: files(),
+                ..Options::default()
             },
         )
     };

@@ -18,9 +18,12 @@
 //! limited by [`Limits`]. See `docs/ROADMAP.md` for what is done and what is
 //! planned.
 
+pub mod csv;
+pub mod data;
 pub mod decode;
 pub mod docx;
-pub mod fill;
+pub mod edit;
+pub mod format;
 pub mod model;
 pub mod numbering;
 pub mod picture;
@@ -58,6 +61,8 @@ pub struct Limits {
     /// How often a document may place a picture. The same picture placed
     /// twice is stored once.
     pub max_pictures: usize,
+    /// What filling in data may cost.
+    pub data: data::DataLimits,
 }
 
 impl Default for Limits {
@@ -71,6 +76,7 @@ impl Default for Limits {
             max_picture_bytes: 32 << 20,
             max_picture_side: 20_000,
             max_pictures: 5_000,
+            data: data::DataLimits::default(),
         }
     }
 }
@@ -83,6 +89,9 @@ pub struct Options {
     /// The files the document may name, such as pictures. Hieratic opens
     /// no files by itself.
     pub files: Files,
+    /// Values for the placeholders of the document, laid over its own
+    /// `data` key by key.
+    pub data: Option<serde_json::Value>,
 }
 
 /// Why a document could not be rendered.
@@ -150,20 +159,28 @@ impl std::error::Error for Error {}
 
 /// Reads and checks a document that names no files.
 pub fn parse(json: &[u8], limits: &Limits) -> Result<Document, Error> {
-    parse_until(json, limits, &Files::new(), deadline(limits))
+    parse_until(json, limits, &Files::new(), None, deadline(limits))
 }
 
 /// Reads and checks a document; `files` are the pictures it may name.
 pub fn parse_with_files(json: &[u8], limits: &Limits, files: &Files) -> Result<Document, Error> {
-    parse_until(json, limits, files, deadline(limits))
+    parse_until(json, limits, files, None, deadline(limits))
 }
 
-fn parse_until(
-    json: &[u8],
-    limits: &Limits,
-    files: &Files,
-    deadline: Option<std::time::Instant>,
-) -> Result<Document, Error> {
+/// Reads and checks a document with the files and the data of `options`.
+pub fn parse_with_options(json: &[u8], options: &Options) -> Result<Document, Error> {
+    parse_until(
+        json,
+        &options.limits,
+        &options.files,
+        options.data.as_ref(),
+        deadline(&options.limits),
+    )
+}
+
+/// Reads JSON as strictly as a document is read: no name twice in one
+/// object, nothing behind the value.
+pub fn read_json(json: &[u8], limits: &Limits) -> Result<serde_json::Value, Error> {
     if json.len() > limits.max_input_bytes {
         return Err(Error::TooLarge {
             limit: limits.max_input_bytes,
@@ -171,7 +188,7 @@ fn parse_until(
     }
     // Some programs put a byte order mark in front of UTF-8.
     let json = json.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(json);
-    let value = strict::from_slice(json).map_err(|e| Error::Json {
+    strict::from_slice(json).map_err(|e| Error::Json {
         line: e.line(),
         column: e.column(),
         message: {
@@ -179,8 +196,48 @@ fn parse_until(
             let m = e.to_string();
             m.split(" at line ").next().unwrap_or(&m).to_owned()
         },
-    })?;
+    })
+}
+
+/// Reads a document and fills in its data, without checking the result:
+/// placeholders, repetition, conditions and components are resolved, and
+/// `data`, `let` and `components` are gone. A document that uses none of
+/// this comes back as it is. The paths in the problems of a filled
+/// document refer to what this returns.
+pub fn expand(
+    json: &[u8],
+    data: Option<&serde_json::Value>,
+    limits: &Limits,
+) -> Result<serde_json::Value, Error> {
+    Ok(filled(read_json(json, limits)?, data, limits)?.0)
+}
+
+/// The document with its data filled in, and the data.
+fn filled(
+    value: serde_json::Value,
+    data: Option<&serde_json::Value>,
+    limits: &Limits,
+) -> Result<(serde_json::Value, Option<serde_json::Value>), Error> {
+    match &value {
+        serde_json::Value::Object(map) if data::uses_data(map) || data.is_some() => {
+            let (doc, data) = data::expand(map, data, &limits.data).map_err(Error::Invalid)?;
+            Ok((serde_json::Value::Object(doc), Some(data)))
+        }
+        _ => Ok((value, None)),
+    }
+}
+
+fn parse_until(
+    json: &[u8],
+    limits: &Limits,
+    files: &Files,
+    data: Option<&serde_json::Value>,
+    deadline: Option<std::time::Instant>,
+) -> Result<Document, Error> {
+    let (value, data) = filled(read_json(json, limits)?, data, limits)?;
     let mut cx = decode::Cx::new(limits.max_depth, limits.max_elements);
+    cx.data = data.map(std::sync::Arc::new);
+    cx.data_limits = limits.data;
     cx.set_deadline(deadline);
     cx.pictures.files = files.clone();
     cx.pictures.max_bytes = limits.max_picture_bytes;
@@ -211,6 +268,15 @@ pub fn check(json: &[u8], limits: &Limits) -> Vec<Problem> {
     check_with_files(json, limits, &Files::new())
 }
 
+/// Lists what is wrong with a document, with the files and the data of
+/// `options`.
+pub fn check_with_options(json: &[u8], options: &Options) -> Vec<Problem> {
+    match parse_with_options(json, options) {
+        Ok(_) => Vec::new(),
+        Err(e) => e.problems(),
+    }
+}
+
 /// Checks a document that may name the pictures in `files`.
 pub fn check_with_files(json: &[u8], limits: &Limits, files: &Files) -> Vec<Problem> {
     match parse_with_files(json, limits, files) {
@@ -224,7 +290,13 @@ pub fn check_with_files(json: &[u8], limits: &Limits, files: &Files) -> Vec<Prob
 pub fn render(json: &[u8], options: &Options) -> Result<Vec<u8>, Error> {
     // Reading and writing share one time limit.
     let deadline = deadline(&options.limits);
-    let doc = parse_until(json, &options.limits, &options.files, deadline)?;
+    let doc = parse_until(
+        json,
+        &options.limits,
+        &options.files,
+        options.data.as_ref(),
+        deadline,
+    )?;
     write_until(&doc, options, deadline)
 }
 
@@ -238,8 +310,9 @@ fn write_until(
     options: &Options,
     deadline: Option<std::time::Instant>,
 ) -> Result<Vec<u8>, Error> {
-    // A file that was filled is ready: it was filled when it was checked.
-    let bytes = match doc.filled() {
+    // A file that was changed is ready: it was changed when it was
+    // checked.
+    let bytes = match doc.edited() {
         Some(bytes) => bytes.to_vec(),
         None => {
             docx::write(doc, deadline, options.limits.max_output_bytes).map_err(Error::Limit)?

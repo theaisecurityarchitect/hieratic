@@ -292,31 +292,101 @@ fn pictures_are_handed_over_by_name() {
 }
 
 #[test]
-fn a_form_is_written_and_then_filled() {
-    let dir = std::env::temp_dir().join(format!("hieratic-cli-fill-{}", std::process::id()));
+fn a_form_is_written_and_then_changed() {
+    let dir = std::env::temp_dir().join(format!("hieratic-cli-edit-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let form = dir.join("form.docx");
     let form_path = form.to_str().unwrap();
     let (code, _, err) = run(
         &["render", "-", "-o", form_path],
-        br#"{"hieratic": 1, "content": ["Dear {{name}},", {"type": "list", "items": ["{{#things}}{{.}}{{/things}}"]}]}"#,
+        br#"{"hieratic": 1, "content": ["Dear {{name}},", {"type": "list", "items": ["{{#each things as t}}{{t.what}}: {{ t.price | number:2 }}{{/each}}"]}, "Kind regards"]}"#,
     );
     assert_eq!(code, 0, "{err}");
-    let job =
-        br#"{"hieratic": 1, "fill": "form.docx", "data": {"name": "Ada", "things": ["one"]}}"#;
+    let job = br#"{"hieratic": 1, "edit": "form.docx", "data": {"name": "Ada", "things": [{"what": "Tea", "price": 9}]},
+        "changes": [{"fill": true}, {"replace": {"Kind regards": "Yours"}}]}"#;
     let (code, out, err) = run(&["render", "-", "-o", "-", "--file", form_path], job);
     assert_eq!(code, 0, "{err}");
     assert!(out.starts_with(b"PK"));
     let (code, _, err) = run(&["check", "-", "--file", form_path], job);
     assert_eq!((code, err.trim()), (0, "ok"));
     // A value the form asks for and the data lacks is a problem of the
-    // document, told with its place.
-    let (code, out, err) = run(
-        &["render", "-", "-o", "-", "--file", form_path],
-        br#"{"hieratic": 1, "fill": "form.docx", "data": {"things": []}}"#,
-    );
+    // request, told with its place.
+    let bare = br#"{"hieratic": 1, "edit": "form.docx", "changes": [{"fill": true}]}"#;
+    let (code, out, err) = run(&["render", "-", "-o", "-", "--file", form_path], bare);
     assert_eq!(code, 1);
     assert!(out.is_empty());
-    assert!(err.contains("/fill") && err.contains("name"), "{err}");
+    assert!(
+        err.contains("/changes/0/fill") && err.contains("name"),
+        "{err}"
+    );
+    // The data can come from a file, and a list from a table.
+    let data = dir.join("data.json");
+    std::fs::write(&data, br#"{"name": "Bob"}"#).unwrap();
+    let table = dir.join("things.csv");
+    std::fs::write(&table, "what;price\nCups;43,5\nTea;9\n").unwrap();
+    let csv = format!("things={}", table.to_str().unwrap());
+    let with_data = [
+        "render",
+        "-",
+        "-o",
+        "-",
+        "--file",
+        form_path,
+        "--data",
+        data.to_str().unwrap(),
+        "--csv",
+        &csv,
+        "--decimal",
+        ",",
+    ];
+    let (code, out, err) = run(&with_data, bare);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with(b"PK"));
+    // The same data in a document of its own; expand shows it filled in.
+    let doc = br#"{"hieratic": 1, "content": ["For {{name}}", {"type": "each", "in": "things", "as": "t", "content": ["{{t.what}} {{ t.price | number:2 }}"]}]}"#;
+    let (code, out, err) = run(
+        &[
+            "expand",
+            "-",
+            "--data",
+            data.to_str().unwrap(),
+            "--csv",
+            &csv,
+            "--decimal",
+            ",",
+        ],
+        doc,
+    );
+    assert_eq!(code, 0, "{err}");
+    let filled: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(
+        filled["content"],
+        serde_json::json!(["For Bob", "Cups 43.50", "Tea 9.00"])
+    );
+    // Wrong usage.
+    let (code, _, err) = run(&["render", "-", "-o", "-", "--data"], doc);
+    assert_eq!(code, 2, "{err}");
+    let (code, _, err) = run(
+        &["render", "-", "-o", "-", "--data", "/nonexistent/d.json"],
+        doc,
+    );
+    assert_eq!(code, 2);
+    assert!(err.contains("cannot read /nonexistent/d.json"), "{err}");
+    std::fs::write(&data, b"{not json").unwrap();
+    let (code, _, err) = run(
+        &["render", "-", "-o", "-", "--data", data.to_str().unwrap()],
+        doc,
+    );
+    assert_eq!(code, 2);
+    assert!(err.contains("--data") && err.contains("line 1"), "{err}");
+    let (code, _, err) = run(&["render", "-", "-o", "-", "--csv", "things"], doc);
+    assert_eq!(code, 2);
+    assert!(err.contains("name=file.csv"), "{err}");
+    let (code, _, err) = run(&["render", "-", "-o", "-", "--decimal", ","], doc);
+    assert_eq!(code, 2);
+    assert!(err.contains("--decimal goes with --csv"), "{err}");
+    let (code, _, err) = run(&["schema", "--data", "x"], b"");
+    assert_eq!(code, 2);
+    assert!(err.contains("schema takes no data"), "{err}");
     std::fs::remove_dir_all(&dir).unwrap();
 }

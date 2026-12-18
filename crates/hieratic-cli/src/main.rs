@@ -11,6 +11,7 @@ Hieratic writes Word documents from JSON.
 Usage:
   hieratic render <input.json> -o <output.docx>   write a DOCX file
   hieratic check  <input.json>                    list what is wrong, write nothing
+  hieratic expand <input.json>                    print the document with its data filled in
   hieratic schema                                 print the JSON Schema of the format
 
 Use \"-\" as the input to read from standard input, and as the output to
@@ -18,8 +19,8 @@ write to standard output. After \"--\" every argument is a file name, also
 one that starts with \"-\".
 
 A document may name pictures, a Word file to use as its template, or a
-Word file whose placeholders it fills. Hieratic opens only the files handed
-over with --file, and never uses the network.
+Word file to change. Hieratic opens only the files handed over with
+--file, and never uses the network.
 
 Options:
   -o, --output <file>   where the document is written
@@ -27,6 +28,13 @@ Options:
                         file name, or under the name in front of the first
                         \"=\"; may be given many times, and a later file takes
                         the place of an earlier one of the same name
+  --data <data.json>    values for the placeholders of the document, laid over
+                        its own \"data\"
+  --csv <name>=<file>   a table for the data, as a list under this name; its
+                        first line names the columns; may be given many times
+  --decimal <. or ,>    the sign before the decimal places of numbers in these
+                        tables; without it, numbers that could be read in two
+                        ways stay texts
   --json                report problems as JSON, for programs; on standard
                         error if the document itself goes to standard output
   -h, --help            show this text
@@ -42,6 +50,9 @@ struct Args {
     output: Option<String>,
     json: bool,
     files: Vec<String>,
+    data: Option<String>,
+    tables: Vec<String>,
+    decimal: Option<char>,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -51,6 +62,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         output: None,
         json: false,
         files: Vec::new(),
+        data: None,
+        tables: Vec::new(),
+        decimal: None,
     };
     let mut it = args.iter();
     let mut only_names = false;
@@ -87,6 +101,35 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 }
                 out.output = Some(name.to_owned());
             }
+            "--data" => {
+                out.data = Some(
+                    it.next()
+                        .ok_or_else(|| format!("{arg} needs a file name"))?
+                        .clone(),
+                );
+            }
+            flag if flag.starts_with("--data=") => {
+                let name = &flag["--data=".len()..];
+                if name.is_empty() {
+                    return Err("--data needs a file name".into());
+                }
+                out.data = Some(name.to_owned());
+            }
+            "--csv" => out.tables.push(
+                it.next()
+                    .ok_or_else(|| format!("{arg} needs a name and a file, as name=file.csv"))?
+                    .clone(),
+            ),
+            flag if flag.starts_with("--csv=") => {
+                out.tables.push(flag["--csv=".len()..].to_owned());
+            }
+            "--decimal" => {
+                out.decimal = match it.next().map(String::as_str) {
+                    Some(".") => Some('.'),
+                    Some(",") => Some(','),
+                    _ => return Err("--decimal needs \".\" or \",\"".into()),
+                };
+            }
             "--json" => out.json = true,
             "-" => set_positional(&mut out, arg)?,
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
@@ -122,6 +165,46 @@ fn read_input(path: &str, limit: usize) -> Result<Vec<u8>, String> {
         std::fs::File::open(path)
             .and_then(|f| f.take(cap).read_to_end(&mut data))
             .map_err(|e| format!("cannot read {path}: {e}"))?;
+    }
+    Ok(data)
+}
+
+/// Reads the data handed over: a JSON file, and tables that are added to
+/// it as lists.
+fn load_data(args: &Args, limits: &Limits) -> Result<Option<serde_json::Value>, String> {
+    let mut data = match &args.data {
+        None => None,
+        Some(path) => {
+            let bytes = read_input(path, limits.max_input_bytes)?;
+            Some(hieratic::read_json(&bytes, limits).map_err(|e| format!("--data {path}: {e}"))?)
+        }
+    };
+    if args.tables.is_empty() {
+        return Ok(data);
+    }
+    let map = data
+        .get_or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+        .as_object_mut()
+        .ok_or("the data is not an object, so no table can be added to it")?;
+    let options = hieratic::csv::CsvOptions {
+        decimal: args.decimal,
+        delimiter: None,
+    };
+    for table in &args.tables {
+        let (name, path) = table
+            .split_once('=')
+            .filter(|(name, path)| !name.is_empty() && !path.is_empty())
+            .ok_or_else(|| format!("--csv {table} should be written as name=file.csv"))?;
+        let bytes = read_input(path, limits.max_input_bytes)?;
+        if bytes.len() > limits.max_input_bytes {
+            return Err(format!(
+                "--csv {path}: the table has more than {} bytes",
+                limits.max_input_bytes
+            ));
+        }
+        let rows =
+            hieratic::csv::read(&bytes, options).map_err(|e| format!("--csv {path}: {e}"))?;
+        map.insert(name.to_owned(), rows);
     }
     Ok(data)
 }
@@ -298,7 +381,16 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     if args.command == "schema" && !args.files.is_empty() {
         return Err("schema takes no files".into());
     }
+    if args.command == "schema"
+        && (args.data.is_some() || !args.tables.is_empty() || args.decimal.is_some())
+    {
+        return Err("schema takes no data".into());
+    }
+    if args.decimal.is_some() && args.tables.is_empty() {
+        return Err("--decimal goes with --csv".into());
+    }
     options.files = load_files(&args.files, &options.limits)?;
+    options.data = load_data(&args, &options.limits)?;
     let limits: &Limits = &options.limits;
     match args.command.as_str() {
         "schema" => {
@@ -311,7 +403,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         "check" => {
             let input = args.input.ok_or("check needs an input file")?;
             let data = read_input(&input, limits.max_input_bytes)?;
-            let problems = hieratic::check_with_files(&data, limits, &options.files);
+            let problems = hieratic::check_with_options(&data, &options);
             report(&problems, args.json, false)?;
             if problems.is_empty() {
                 if !args.json {
@@ -353,9 +445,23 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 }
             }
         }
-        "" => Err("say what to do: render, check or schema".into()),
+        "expand" => {
+            let input = args.input.ok_or("expand needs an input file")?;
+            let data = read_input(&input, limits.max_input_bytes)?;
+            match hieratic::expand(&data, options.data.as_ref(), limits) {
+                Ok(filled) => {
+                    print(&format!("{filled:#}\n"))?;
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(e) => {
+                    report(&e.problems(), args.json, false)?;
+                    Ok(ExitCode::from(1))
+                }
+            }
+        }
+        "" => Err("say what to do: render, check, expand or schema".into()),
         other => Err(format!(
-            "unknown command {other}; there are render, check and schema"
+            "unknown command {other}; there are render, check, expand and schema"
         )),
     }
 }

@@ -101,6 +101,11 @@ pub struct Cx {
     /// Whether a template was named that could not be read. Its styles
     /// are not known then, and names of styles are not checked.
     pub template_failed: bool,
+    /// The data of the request, with what "let" calculated, for the
+    /// placeholders of a file that is changed.
+    pub data: Option<std::sync::Arc<Value>>,
+    /// What filling in data may cost.
+    pub data_limits: crate::data::DataLimits,
     /// The most bytes a file written may have.
     pub max_output: usize,
 }
@@ -155,6 +160,8 @@ impl Cx {
             property_fields: Vec::new(),
             template: None,
             template_failed: false,
+            data: None,
+            data_limits: crate::data::DataLimits::default(),
             max_output: 128 << 20,
             pictures: Pictures {
                 max_bytes: 32 << 20,

@@ -59,7 +59,9 @@ contents, footnotes and endnotes, fields, figures with captions,
 cross-references, lists of figures and pictures work and are checked in Word.
 So do watermarks, comments, tracked changes, places to fill in, and writing
 into a company template (a DOCX or DOTX whose styles, headers and footers are
-taken over), and filling the placeholders of an existing Word file with
-data. Charts, shapes, other changes to existing files and the rest are still
-to come. What
+taken over), data filled into a document (placeholders, calculating,
+formats, repetition, conditions, components: the same language as in Medu),
+and changing an existing Word file: filling the placeholders in its text
+and exchanging texts. Charts, shapes, changes that name a place in a file
+and the rest are still to come. What
 works is ticked in the [roadmap](docs/ROADMAP.md).
