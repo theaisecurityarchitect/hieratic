@@ -31,7 +31,11 @@ use serde_json::Value;
 use crate::data::{DataLimits, Scope, is_a_name};
 use crate::format::Locale;
 
-use crate::template::{rels_of, resolve, usual_prefixes};
+use crate::places::{Places, Step, Story};
+use crate::template::{
+    FieldCode, FieldFault, field_codes, rels_of, resolve, safe_address, safe_link_code,
+    usual_prefixes,
+};
 use crate::xml::{self, Element, Node, XmlLimits};
 use crate::zip::{self, ZipLimits, ZipWriter};
 
@@ -91,9 +95,9 @@ pub struct Job<'a> {
     /// Fill the placeholders: the data, and the place of the change that
     /// asks for it, for messages.
     pub fill: Option<(Fill<'a>, String)>,
-    /// Texts to exchange, old for new, change by change, each with its
-    /// place for messages.
-    pub replace: Vec<(Vec<(String, String)>, String)>,
+    /// What else to do, in order, each with the place of the change in
+    /// the request, for messages.
+    pub steps: Vec<(Step, String)>,
 }
 
 /// Something that keeps a file from being changed.
@@ -109,7 +113,7 @@ pub struct Trouble {
 }
 
 impl Trouble {
-    fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self {
             path: String::new(),
             message: message.into(),
@@ -117,7 +121,7 @@ impl Trouble {
         }
     }
 
-    fn hint(message: impl Into<String>, hint: impl Into<String>) -> Self {
+    pub(crate) fn hint(message: impl Into<String>, hint: impl Into<String>) -> Self {
         Self {
             path: String::new(),
             message: message.into(),
@@ -125,14 +129,14 @@ impl Trouble {
         }
     }
 
-    fn at(mut self, path: &str) -> Self {
+    pub(crate) fn at(mut self, path: &str) -> Self {
         self.path = path.to_owned();
         self
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     /// A value.
     Value,
     /// The start of a part that repeats.
@@ -146,7 +150,7 @@ enum Kind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Tag {
+pub(crate) struct Tag {
     kind: Kind,
     /// What is calculated: the value, the list or the test. For an end,
     /// the word of the part it ends.
@@ -240,8 +244,19 @@ fn parse_tag(inner: &str) -> Option<Tag> {
 
 /// The placeholders of a text: where each stands, and what it says, or
 /// `None` where braces hold something that is no placeholder.
-fn find_tags(text: &str) -> Vec<(std::ops::Range<usize>, Option<Tag>)> {
+///
+/// The text is gone through once, whatever it holds: a file may be made
+/// of braces.
+pub(crate) fn find_tags(text: &str) -> Vec<(std::ops::Range<usize>, Option<Tag>)> {
+    let bytes = text.as_bytes();
     let mut out = Vec::new();
+    // Behind the last pair that closes, nothing is a placeholder.
+    let Some(last_close) = text.rfind("}}") else {
+        if let Some(start) = text.find("{{") {
+            out.push((start..text.len(), None));
+        }
+        return out;
+    };
     let mut from = 0;
     while let Some(at) = text[from..].find("{{") {
         let start = from + at;
@@ -260,31 +275,46 @@ fn find_tags(text: &str) -> Vec<(std::ops::Range<usize>, Option<Tag>)> {
             from = start + 2;
             continue;
         }
-        let Some(len) = text[start + 2..].find("}}") else {
+        if start + 2 > last_close {
             out.push((start..text.len(), None));
             break;
-        };
-        let inner = &text[start + 2..start + 2 + len];
+        }
         // One brace too many in front: the inner pair is the placeholder.
-        if inner.starts_with('{') {
+        if bytes.get(start + 2) == Some(&b'{') {
             out.push((start..start + 1, None));
             from = start + 1;
             continue;
         }
-        // A pair that is opened again before it ends holds no name.
-        if let Some(again) = inner.rfind("{{") {
-            out.push((start..start + 2, None));
-            from = start + 2 + again;
-            continue;
+        // The next pair of braces, opening or closing.
+        let mut at = start + 2;
+        let mut next = None;
+        while at + 1 < bytes.len() {
+            if bytes[at] == bytes[at + 1] && (bytes[at] == b'{' || bytes[at] == b'}') {
+                next = Some(at);
+                break;
+            }
+            at += 1;
         }
-        let end = start + 2 + len + 2;
-        out.push((start..end, parse_tag(inner)));
-        from = end;
+        match next {
+            Some(end) if bytes[end] == b'}' => {
+                out.push((start..end + 2, parse_tag(&text[start + 2..end])));
+                from = end + 2;
+            }
+            // A pair that is opened again before it ends holds no name.
+            Some(again) => {
+                out.push((start..start + 2, None));
+                from = again;
+            }
+            None => {
+                out.push((start..text.len(), None));
+                break;
+            }
+        }
     }
     out
 }
 
-fn shorten(text: &str) -> String {
+pub(crate) fn shorten(text: &str) -> String {
     let mut out: String = text.chars().take(60).collect();
     if text.chars().count() > 60 {
         out.push('…');
@@ -293,7 +323,7 @@ fn shorten(text: &str) -> String {
 }
 
 /// The text of a `w:t`.
-fn text_of(t: &Element) -> String {
+pub(crate) fn text_of(t: &Element) -> String {
     t.children
         .iter()
         .filter_map(|n| match n {
@@ -303,13 +333,13 @@ fn text_of(t: &Element) -> String {
         .collect()
 }
 
-fn set_text(t: &mut Element, text: String) {
+pub(crate) fn set_text(t: &mut Element, text: String) {
     t.children = vec![Node::Text(text)];
     t.attrs.retain(|(k, _)| k != "xml:space");
     t.attrs.push(("xml:space".into(), "preserve".into()));
 }
 
-fn new_text(text: &str) -> Node {
+pub(crate) fn new_text(text: &str) -> Node {
     Node::Element(Element {
         name: "w:t".into(),
         attrs: vec![("xml:space".into(), "preserve".into())],
@@ -317,7 +347,7 @@ fn new_text(text: &str) -> Node {
     })
 }
 
-fn empty(name: &str) -> Node {
+pub(crate) fn empty(name: &str) -> Node {
     Node::Element(Element {
         name: name.into(),
         ..Element::default()
@@ -446,6 +476,8 @@ fn section_tags(e: &Element, paragraph: &mut usize, out: &mut Vec<(usize, Tag)>)
                     }
                 }
             }
+            // A table in a cell has rows and parts of its own.
+            "w:tbl" => {}
             _ => section_tags(child, paragraph, out),
         }
     }
@@ -466,10 +498,82 @@ fn sole_tag(p: &Element) -> Option<Tag> {
         return None;
     };
     let alone = range.start == 0 && range.end == text.len() && tag.is_section();
-    let drawn = ["w:drawing", "w:pict", "w:object"]
-        .iter()
-        .any(|name| !p.descendants(name).is_empty());
-    (alone && !drawn).then(|| tag.clone())
+    // The paragraph goes with its tag: it must hold nothing else.
+    (alone && is_plain(p)).then(|| tag.clone())
+}
+
+/// Whether a paragraph holds text and nothing that would be lost with
+/// it: no picture, no break, no bookmark, no field, no end of a section.
+fn is_plain(p: &Element) -> bool {
+    // Word marks the place of the last change with a bookmark of its own.
+    let cursor: Vec<&str> = p
+        .elements()
+        .filter(|e| e.name == "w:bookmarkStart" && e.attr("w:name") == Some("_GoBack"))
+        .filter_map(|e| e.attr("w:id"))
+        .collect();
+    p.elements().all(|child| match child.name.as_str() {
+        "w:pPr" => child.child("w:sectPr").is_none(),
+        "w:proofErr" => true,
+        "w:bookmarkStart" => child.attr("w:name") == Some("_GoBack"),
+        "w:bookmarkEnd" => child.attr("w:id").is_some_and(|id| cursor.contains(&id)),
+        "w:r" => child
+            .elements()
+            .all(|c| matches!(c.name.as_str(), "w:rPr" | "w:t" | "w:lastRenderedPageBreak")),
+        _ => false,
+    })
+}
+
+/// For every place where a part starts, the place where it ends. `kinds`
+/// says of each place whether a part starts there (`Some(true)`), ends
+/// there (`Some(false)`) or neither. One pass, however many parts never
+/// end.
+fn pair_up(kinds: impl Iterator<Item = Option<bool>>) -> Vec<Option<usize>> {
+    let mut ends = Vec::new();
+    let mut open = Vec::new();
+    for (i, kind) in kinds.enumerate() {
+        ends.push(None);
+        match kind {
+            Some(true) => open.push(i),
+            Some(false) => {
+                if let Some(start) = open.pop() {
+                    ends[start] = Some(i);
+                }
+            }
+            None => {}
+        }
+    }
+    ends
+}
+
+/// Whether a table has a row.
+fn has_rows(table: &Element) -> bool {
+    let mut stack = vec![table];
+    while let Some(e) = stack.pop() {
+        for child in e.elements() {
+            match child.name.as_str() {
+                "w:tr" => return true,
+                "w:sdt" | "w:sdtContent" | "w:customXml" => stack.push(child),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// A cell, a text box, a header, a footer and a note end with a
+/// paragraph: Word takes a file for damaged where one does not.
+fn end_with_paragraph(children: &mut Vec<Node>) {
+    let last = children.iter().rev().find_map(|n| match n {
+        Node::Element(e)
+            if matches!(e.name.as_str(), "w:p" | "w:tbl" | "w:sdt" | "w:customXml") =>
+        {
+            Some(e.name.as_str())
+        }
+        _ => None,
+    });
+    if matches!(last, None | Some("w:tbl")) {
+        children.push(empty("w:p"));
+    }
 }
 
 /// Takes the first or the last start or end of a part out of the text
@@ -493,6 +597,9 @@ fn strip_tag(e: &mut Element, last: bool) -> bool {
                 return true;
             }
             false
+        } else if child.name == "w:tbl" {
+            // As in `section_tags`.
+            false
         } else {
             strip_tag(child, last)
         }
@@ -504,16 +611,47 @@ fn strip_tag(e: &mut Element, last: bool) -> bool {
     }
 }
 
-fn count_nodes(nodes: &[Node]) -> usize {
-    let mut n = 0;
+/// What nodes weigh: how many there are, and about how many bytes they
+/// take when written.
+fn weigh(nodes: &[Node]) -> (usize, usize) {
+    let (mut n, mut bytes) = (0usize, 0usize);
     let mut stack: Vec<&Node> = nodes.iter().collect();
     while let Some(node) = stack.pop() {
         n += 1;
-        if let Node::Element(e) = node {
-            stack.extend(e.children.iter());
+        match node {
+            Node::Text(text) => bytes += text.len(),
+            Node::Element(e) => {
+                bytes += 2 * e.name.len() + 5;
+                for (key, value) in &e.attrs {
+                    bytes += key.len() + value.len() + 4;
+                }
+                stack.extend(e.children.iter());
+            }
         }
     }
-    n
+    (n, bytes)
+}
+
+pub(crate) fn count_nodes(nodes: &[Node]) -> usize {
+    weigh(nodes).0
+}
+
+fn weigh_items(items: &[Item]) -> (usize, usize) {
+    let (mut n, mut bytes) = (0usize, 0usize);
+    for item in items {
+        match item {
+            Item::Node(node) => {
+                let (more, wide) = weigh(std::slice::from_ref(node));
+                n += more;
+                bytes += wide;
+            }
+            Item::Open(tag) | Item::Close(tag) => {
+                n += 1;
+                bytes += tag.raw.len();
+            }
+        }
+    }
+    (n, bytes)
 }
 
 /// One piece of a paragraph: something to keep, or the start or end of a
@@ -538,7 +676,13 @@ struct Filler<'d> {
     /// Where the change that asks for filling stands in the request.
     path: String,
     troubles: Vec<Trouble>,
+    /// How many elements may still be written.
     budget: usize,
+    /// How many bytes of text may still be written.
+    bytes: usize,
+    /// In which part of the file the work is, for messages: empty for
+    /// the text itself.
+    place: &'static str,
     deadline: Option<std::time::Instant>,
     ticks: u32,
     stopped: bool,
@@ -557,31 +701,38 @@ impl<'d> Filler<'d> {
         }
     }
 
-    /// Counts work done; stops everything when it is too much or takes
-    /// too long.
-    fn charge(&mut self, nodes: usize) -> bool {
-        if self.stopped {
-            return false;
-        }
+    /// Looks at the clock now and then; stops everything when the work
+    /// takes too long.
+    fn tick(&mut self) {
         self.ticks = self.ticks.wrapping_add(1);
-        if self.ticks.is_multiple_of(256)
+        if !self.stopped
+            && self.ticks.is_multiple_of(64)
             && self
                 .deadline
                 .is_some_and(|d| std::time::Instant::now() >= d)
         {
             self.stopped = true;
             self.trouble(Trouble::new("filling the file takes too long"));
+        }
+    }
+
+    /// Counts what is written; stops everything when it is too much or
+    /// takes too long.
+    fn charge(&mut self, nodes: usize, bytes: usize) -> bool {
+        self.tick();
+        if self.stopped {
             return false;
         }
-        if nodes > self.budget {
+        if nodes > self.budget || bytes > self.bytes {
             self.stopped = true;
             self.trouble(Trouble::hint(
                 "the filled file would be too large",
-                "give fewer entries in the lists of the data",
+                "the data is long, or parts that are repeated stand inside one another: give less data, or repeat less",
             ));
             return false;
         }
         self.budget -= nodes;
+        self.bytes -= bytes;
         true
     }
 
@@ -589,7 +740,11 @@ impl<'d> Filler<'d> {
     fn fault(&mut self, tag: &Tag, (message, hint): crate::data::Fault) {
         self.trouble(Trouble {
             path: String::new(),
-            message: format!("the file has the placeholder {}: {message}", tag.shown()),
+            message: format!(
+                "the file has the placeholder {}{}: {message}",
+                tag.shown(),
+                self.place
+            ),
             hint,
         });
     }
@@ -599,6 +754,9 @@ impl<'d> Filler<'d> {
         match self.scope.text(&tag.name) {
             Ok(text) => {
                 self.filled += 1;
+                if !self.charge(0, text.len()) {
+                    return String::new();
+                }
                 text.replace("\r\n", "\n").replace('\r', "\n")
             }
             Err(fault) => {
@@ -639,12 +797,12 @@ impl<'d> Filler<'d> {
         &mut self,
         tag: &Tag,
         inner: &[T],
-        size: usize,
+        size: (usize, usize),
         mut body: impl FnMut(&mut Self, Vec<T>) -> Vec<Node>,
     ) -> Vec<Node> {
         let mut out = Vec::new();
         for (round, entry) in self.rounds(tag).into_iter().enumerate() {
-            if !self.charge(size + 1) {
+            if !self.charge(size.0 + 1, size.1) {
                 break;
             }
             let depth = self.scope.depth();
@@ -670,6 +828,7 @@ impl<'d> Filler<'d> {
     /// their own, and refuses what cannot be there twice.
     fn renumber(&mut self, nodes: &mut [Node], tag: &Tag) {
         let mut ids: BTreeMap<String, String> = BTreeMap::new();
+        let mut pairs: BTreeMap<String, String> = BTreeMap::new();
         let mut stack: Vec<&mut Node> = nodes.iter_mut().collect();
         let mut twice = None;
         // Starts come before their ends; the stack gives the last first.
@@ -709,6 +868,71 @@ impl<'d> Filler<'d> {
                         }
                     }
                 }
+                // Marks that come in pairs: the end has the number of
+                // its start.
+                "w:permStart"
+                | "w:moveFromRangeStart"
+                | "w:moveToRangeStart"
+                | "w:customXmlInsRangeStart"
+                | "w:customXmlDelRangeStart"
+                | "w:customXmlMoveFromRangeStart"
+                | "w:customXmlMoveToRangeStart" => {
+                    self.next_id += 1;
+                    let fresh = self.next_id.to_string();
+                    for (key, value) in &mut e.attrs {
+                        if key == "w:id" {
+                            pairs.insert(value.clone(), fresh.clone());
+                            value.clone_from(&fresh);
+                        } else if key == "w:name" {
+                            let base: String = value.chars().take(28).collect();
+                            *value = format!("{base}_{fresh}");
+                        }
+                    }
+                }
+                "w:permEnd"
+                | "w:moveFromRangeEnd"
+                | "w:moveToRangeEnd"
+                | "w:customXmlInsRangeEnd"
+                | "w:customXmlDelRangeEnd"
+                | "w:customXmlMoveFromRangeEnd"
+                | "w:customXmlMoveToRangeEnd" => {
+                    for (key, value) in &mut e.attrs {
+                        if key == "w:id"
+                            && let Some(fresh) = pairs.get(value.as_str())
+                        {
+                            value.clone_from(fresh);
+                        }
+                    }
+                }
+                // A tracked change has a number of its own.
+                "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo" | "w:rPrChange" | "w:pPrChange"
+                | "w:tblPrChange" | "w:trPrChange" | "w:tcPrChange" | "w:sectPrChange"
+                | "w:tblGridChange" | "w:numberingChange" | "w:cellIns" | "w:cellDel"
+                | "w:cellMerge" => {
+                    self.next_id += 1;
+                    let fresh = self.next_id.to_string();
+                    for (key, value) in &mut e.attrs {
+                        if key == "w:id" {
+                            value.clone_from(&fresh);
+                        }
+                    }
+                }
+                // So has a content control.
+                "w:sdtPr" => {
+                    self.next_id += 1;
+                    let fresh = self.next_id.to_string();
+                    for child in &mut e.children {
+                        if let Node::Element(id) = child
+                            && id.name == "w:id"
+                        {
+                            for (key, value) in &mut id.attrs {
+                                if key == "w:val" {
+                                    value.clone_from(&fresh);
+                                }
+                            }
+                        }
+                    }
+                }
                 "w:footnoteReference" | "w:endnoteReference" => twice = Some("a footnote"),
                 "w:commentRangeStart" | "w:commentRangeEnd" | "w:commentReference" => {
                     twice = Some("a comment");
@@ -737,9 +961,27 @@ impl<'d> Filler<'d> {
     /// Fills what stands in a body, a cell, a header, a footer, a note or
     /// a text box.
     fn blocks(&mut self, children: Vec<Node>) -> Vec<Node> {
+        // The paragraphs that are the start or the end of a part, and
+        // which end belongs to which start.
+        let sole: Vec<Option<Tag>> = children
+            .iter()
+            .map(|n| match n {
+                Node::Element(e) if e.name == "w:p" => sole_tag(e),
+                _ => None,
+            })
+            .collect();
+        let ends = pair_up(
+            sole.iter()
+                .map(|t| t.as_ref().map(|t| t.kind != Kind::Close)),
+        );
+        // The last paragraph stays: a table cell ends with one.
+        let last_block = children.iter().rposition(
+            |n| matches!(n, Node::Element(e) if matches!(e.name.as_str(), "w:p" | "w:tbl")),
+        );
         let mut out = Vec::with_capacity(children.len());
         let mut i = 0;
         while i < children.len() {
+            self.tick();
             if self.stopped {
                 out.extend(children[i..].iter().cloned());
                 break;
@@ -750,7 +992,7 @@ impl<'d> Filler<'d> {
                 continue;
             };
             match e.name.as_str() {
-                "w:p" => match sole_tag(e) {
+                "w:p" => match &sole[i] {
                     Some(tag) if tag.kind == Kind::Close => {
                         self.trouble(Trouble::hint(
                             format!("{} ends a part that was not started", tag.shown()),
@@ -758,55 +1000,26 @@ impl<'d> Filler<'d> {
                         ));
                         i += 1;
                     }
-                    Some(tag) => {
-                        // The end: a paragraph of its own further down.
-                        let mut depth = 0usize;
-                        let mut end = None;
-                        for (j, later) in children.iter().enumerate().skip(i + 1) {
-                            let Node::Element(later) = later else {
-                                continue;
-                            };
-                            if later.name != "w:p" {
-                                continue;
-                            }
-                            match sole_tag(later) {
-                                Some(t) if t.kind == Kind::Close => {
-                                    if depth == 0 {
-                                        end = Some((j, t));
-                                        break;
-                                    }
-                                    depth -= 1;
-                                }
-                                Some(_) => depth += 1,
-                                None => {}
-                            }
+                    Some(tag) => match ends[i].and_then(|j| Some((j, sole[j].as_ref()?))) {
+                        Some((j, close)) if close.name == tag.word() => {
+                            let inner = &children[i + 1..j];
+                            let size = weigh(inner);
+                            out.extend(self.each_round(tag, inner, size, Self::blocks));
+                            i = j + 1;
                         }
-                        match end {
-                            Some((j, close)) if close.name == tag.word() => {
-                                let inner = &children[i + 1..j];
-                                let size = count_nodes(inner);
-                                out.extend(self.each_round(&tag, inner, size, Self::blocks));
-                                i = j + 1;
-                            }
-                            Some((j, close)) => {
-                                self.mismatch(&tag, &close);
-                                i = j + 1;
-                            }
-                            None => {
-                                self.unclosed(&tag);
-                                i += 1;
-                            }
+                        Some((j, close)) => {
+                            self.mismatch(tag, close);
+                            i = j + 1;
                         }
-                    }
+                        None => {
+                            self.unclosed(tag);
+                            i += 1;
+                        }
+                    },
                     None => {
                         // A paragraph that holds nothing but parts, all
-                        // of which were left out, goes with them. The
-                        // last block stays: a table cell ends with a
-                        // paragraph.
-                        let last = !children[i + 1..]
-                            .iter()
-                            .any(|n| matches!(n, Node::Element(l) if l.name != "w:sectPr"));
-                        let only_parts = !last && only_parts(e);
+                        // of which were left out, goes with them.
+                        let only_parts = Some(i) != last_block && only_parts(e);
                         let filled = self.paragraph(e.clone());
                         if !(only_parts && is_bare(&filled)) {
                             out.push(Node::Element(filled));
@@ -815,7 +1028,12 @@ impl<'d> Filler<'d> {
                     }
                 },
                 "w:tbl" => {
-                    out.push(Node::Element(self.table(e.clone())));
+                    let table = self.table(e.clone());
+                    // A table whose rows were all left out goes with
+                    // them: Word does not open a table without rows.
+                    if has_rows(&table) || !has_rows(e) {
+                        out.push(Node::Element(table));
+                    }
                     i += 1;
                 }
                 _ => {
@@ -829,9 +1047,13 @@ impl<'d> Filler<'d> {
 
     fn unclosed(&mut self, tag: &Tag) {
         self.trouble(Trouble::hint(
-            format!("{} starts a part that does not end", tag.shown()),
             format!(
-                "put {{{{/{}}}}} behind the part: in the same paragraph, in the same table, or, if the start is a paragraph of its own, in a paragraph of its own",
+                "{} starts a part that does not end{}",
+                tag.shown(),
+                self.place
+            ),
+            format!(
+                "put {{{{/{}}}}} behind the part: in the same paragraph, in the same table, or, if the start is a paragraph of its own, in a paragraph of its own; a link, a tracked change or a content control must hold both the start and the end, or neither",
                 tag.word()
             ),
         ));
@@ -839,7 +1061,12 @@ impl<'d> Filler<'d> {
 
     fn mismatch(&mut self, open: &Tag, close: &Tag) {
         self.trouble(Trouble::hint(
-            format!("{} is ended by {}", open.shown(), close.shown()),
+            format!(
+                "{} is ended by {}{}",
+                open.shown(),
+                close.shown(),
+                self.place
+            ),
             "parts end in the order they start, the inner one first",
         ));
     }
@@ -861,7 +1088,11 @@ impl<'d> Filler<'d> {
         );
         let children = std::mem::take(&mut e.children);
         e.children = if holds_blocks {
-            self.blocks(children)
+            let mut filled = self.blocks(children);
+            if matches!(e.name.as_str(), "w:tc" | "w:txbxContent") {
+                end_with_paragraph(&mut filled);
+            }
+            filled
         } else if matches!(e.name.as_str(), "w:sdt") {
             children
                 .into_iter()
@@ -878,9 +1109,41 @@ impl<'d> Filler<'d> {
 
     fn table(&mut self, mut table: Element) -> Element {
         let children = std::mem::take(&mut table.children);
+        table.children = self.rows(children);
+        table
+    }
+
+    /// Fills rows that stand behind one another, and repeats those that
+    /// a part holds.
+    fn rows(&mut self, children: Vec<Node>) -> Vec<Node> {
+        // The starts and ends of parts of all rows: the row each stands
+        // in, and whether it is the last one there.
+        let mut tags: Vec<(usize, Tag, bool)> = Vec::new();
+        let mut first_of: Vec<Option<usize>> = vec![None; children.len()];
+        for (i, node) in children.iter().enumerate() {
+            let Node::Element(row) = node else { continue };
+            if row.name != "w:tr" {
+                continue;
+            }
+            let mut found = Vec::new();
+            section_tags(row, &mut 0, &mut found);
+            if !found.is_empty() {
+                first_of[i] = Some(tags.len());
+            }
+            let count = found.len();
+            for (k, (_, tag)) in found.into_iter().enumerate() {
+                tags.push((i, tag, k + 1 == count));
+            }
+        }
+        let ends = pair_up(tags.iter().map(|(_, t, _)| Some(t.kind != Kind::Close)));
         let mut out = Vec::with_capacity(children.len());
         let mut i = 0;
         while i < children.len() {
+            self.tick();
+            if self.stopped {
+                out.extend(children[i..].iter().cloned());
+                break;
+            }
             let row = match &children[i] {
                 Node::Element(e) if e.name == "w:tr" => e,
                 Node::Element(e) => {
@@ -900,50 +1163,27 @@ impl<'d> Filler<'d> {
                 continue;
             };
             // The end of the part: the last start or end in its row.
-            let mut depth = 0usize;
-            let mut end = None;
-            'rows: for (j, later) in children.iter().enumerate().skip(i) {
-                let Node::Element(later) = later else {
-                    continue;
-                };
-                if later.name != "w:tr" {
-                    continue;
-                }
-                let mut tags = Vec::new();
-                section_tags(later, &mut 0, &mut tags);
-                let skip = usize::from(j == i);
-                for (k, (_, t)) in tags.iter().enumerate().skip(skip) {
-                    if t.kind == Kind::Close {
-                        if depth == 0 {
-                            end = Some((j, t.clone(), k + 1 == tags.len()));
-                            break 'rows;
-                        }
-                        depth -= 1;
-                    } else {
-                        depth += 1;
-                    }
-                }
-            }
+            let end = first_of[i]
+                .and_then(|k| ends[k])
+                .map(|k| (tags[k].0, tags[k].1.clone(), tags[k].2));
             match end {
                 Some((j, close, true)) if close.name == tag.word() => {
                     let mut rows: Vec<Node> = children[i..=j].to_vec();
+                    let mut stripped = false;
                     if let Some(Node::Element(first)) = rows.first_mut() {
-                        strip_tag(first, false);
+                        stripped = strip_tag(first, false);
                     }
                     if let Some(Node::Element(last)) = rows.last_mut() {
-                        strip_tag(last, true);
+                        stripped &= strip_tag(last, true);
                     }
-                    let size = count_nodes(&rows);
-                    out.extend(self.each_round(&tag, &rows, size, |filler, rows| {
-                        rows.into_iter()
-                            .map(|n| match n {
-                                Node::Element(row) if row.name == "w:tr" => {
-                                    Node::Element(filler.row(row))
-                                }
-                                other => other,
-                            })
-                            .collect()
-                    }));
+                    if !stripped {
+                        self.unclosed(&tag);
+                        i += 1;
+                        continue;
+                    }
+                    let size = weigh(&rows);
+                    // The rows of a part may hold parts of rows again.
+                    out.extend(self.each_round(&tag, &rows, size, Self::rows));
                     i = j + 1;
                 }
                 Some((j, close, true)) => {
@@ -967,8 +1207,7 @@ impl<'d> Filler<'d> {
                 }
             }
         }
-        table.children = out;
-        table
+        out
     }
 
     fn row(&mut self, mut row: Element) -> Element {
@@ -986,7 +1225,7 @@ impl<'d> Filler<'d> {
     // -- Text ---------------------------------------------------------------
 
     fn paragraph(&mut self, mut p: Element) -> Element {
-        if !self.charge(1) {
+        if !self.charge(1, 0) {
             return p;
         }
         let children = std::mem::take(&mut p.children);
@@ -1008,9 +1247,18 @@ impl<'d> Filler<'d> {
     }
 
     fn items(&mut self, items: Vec<Item>) -> Vec<Node> {
+        let ends = pair_up(items.iter().map(|item| match item {
+            Item::Open(_) => Some(true),
+            Item::Close(_) => Some(false),
+            Item::Node(_) => None,
+        }));
         let mut out = Vec::with_capacity(items.len());
         let mut i = 0;
         while i < items.len() {
+            self.tick();
+            if self.stopped {
+                break;
+            }
             match &items[i] {
                 Item::Node(node) => {
                     out.push(self.inline_node(node.clone()));
@@ -1027,25 +1275,14 @@ impl<'d> Filler<'d> {
                     i += 1;
                 }
                 Item::Open(tag) => {
-                    let mut depth = 0usize;
-                    let mut end = None;
-                    for (j, later) in items.iter().enumerate().skip(i + 1) {
-                        match later {
-                            Item::Open(_) => depth += 1,
-                            Item::Close(t) => {
-                                if depth == 0 {
-                                    end = Some((j, t));
-                                    break;
-                                }
-                                depth -= 1;
-                            }
-                            Item::Node(_) => {}
-                        }
-                    }
+                    let end = ends[i].and_then(|j| match &items[j] {
+                        Item::Close(close) => Some((j, close)),
+                        _ => None,
+                    });
                     match end {
                         Some((j, close)) if close.name == tag.word() => {
                             let inner = &items[i + 1..j];
-                            let size = inner.len();
+                            let size = weigh_items(inner);
                             let tag = tag.clone();
                             out.extend(self.each_round(&tag, inner, size, Self::items));
                             i = j + 1;
@@ -1118,8 +1355,14 @@ impl<'d> Filler<'d> {
                             None => {
                                 self.trouble(Trouble::hint(
                                     format!(
-                                        "the file has braces that are no placeholder: {}",
-                                        shorten(&text[range.clone()])
+                                        "the file has braces that are no placeholder{}: {}",
+                                        self.place,
+                                        // With what follows, so that
+                                        // the place can be found.
+                                        text[range.start..]
+                                            .chars()
+                                            .take(30)
+                                            .collect::<String>()
                                     ),
                                     "a placeholder is a value between two pairs of braces, such as {{ name }}; parts are {{#each list}} … {{/each}} and {{#if test}} … {{/if}}; write \\{{ for two braces that are meant as text",
                                 ));
@@ -1311,79 +1554,6 @@ fn split_run(run: Element, items: &mut Vec<Item>) {
     piece(&mut current, items);
 }
 
-/// The name of a field, in capital letters.
-fn field_name(code: &str) -> String {
-    code.trim_start()
-        .chars()
-        .take_while(|c| !c.is_whitespace() && *c != '\\' && *c != '"')
-        .take(40)
-        .collect::<String>()
-        .to_ascii_uppercase()
-}
-
-/// Looks for fields that load or run something.
-fn check_fields(root: &Element) -> Result<(), Trouble> {
-    let refuse = |code: &str| -> Result<(), Trouble> {
-        let name = field_name(code);
-        if LOADING_FIELDS.contains(&name.as_str()) {
-            return Err(Trouble::hint(
-                format!("the file holds the field \"{name}\", which loads, runs or asks something"),
-                "remove the field in Word, then fill the file",
-            ));
-        }
-        Ok(())
-    };
-    let mut open: Vec<String> = Vec::new();
-    let mut stack = vec![root];
-    let mut order = Vec::new();
-    while let Some(e) = stack.pop() {
-        order.push(e);
-        let kids: Vec<&Element> = e.elements().collect();
-        stack.extend(kids.into_iter().rev());
-    }
-    for e in order {
-        match e.name.as_str() {
-            "w:fldSimple" => refuse(e.attr("w:instr").unwrap_or_default())?,
-            "w:fldChar" => match e.attr("w:fldCharType") {
-                Some("begin") => {
-                    // A name made up by a field inside could be any name.
-                    if open.last().is_some_and(|code| code.trim().is_empty()) {
-                        return Err(Trouble::hint(
-                            "the file holds a field whose name is worked out by another field",
-                            "remove the field in Word, then fill the file",
-                        ));
-                    }
-                    if open.len() < 64 {
-                        open.push(String::new());
-                    }
-                }
-                Some("separate" | "end") => {
-                    if let Some(code) = open.pop() {
-                        refuse(&code)?;
-                        if e.attr("w:fldCharType") == Some("separate") {
-                            // The result follows; the name is known.
-                            open.push("=".into());
-                        }
-                    }
-                }
-                _ => {}
-            },
-            "w:instrText" | "w:delInstrText" => {
-                if let Some(code) = open.last_mut()
-                    && code.len() < 8192
-                {
-                    code.push_str(&e.text());
-                }
-            }
-            _ => {}
-        }
-    }
-    for code in open {
-        refuse(&code)?;
-    }
-    Ok(())
-}
-
 /// Whether all the text of a paragraph stands inside parts: between
 /// `{{#x}}` or `{{^x}}` and its end.
 fn only_parts(p: &Element) -> bool {
@@ -1446,7 +1616,11 @@ fn fill_story(filler: &mut Filler, root: &mut Element) {
                 other => other,
             })
             .collect(),
-        "w:hdr" | "w:ftr" => filler.blocks(children),
+        "w:hdr" | "w:ftr" => {
+            let mut filled = filler.blocks(children);
+            end_with_paragraph(&mut filled);
+            filled
+        }
         // Notes: each is a body of its own.
         _ => children
             .into_iter()
@@ -1456,6 +1630,7 @@ fn fill_story(filler: &mut Filler, root: &mut Element) {
                 {
                     let inner = std::mem::take(&mut note.children);
                     note.children = filler.blocks(inner);
+                    end_with_paragraph(&mut note.children);
                     Node::Element(note)
                 }
                 other => other,
@@ -1537,6 +1712,8 @@ struct Exchange<'j> {
 /// Exchanges texts, old for new, paragraph by paragraph.
 struct Replacer<'j> {
     exchanges: Vec<Exchange<'j>>,
+    /// Which of them is at work.
+    current: usize,
     /// How many places may still be changed.
     places: usize,
     /// How many bytes of new text may still be written.
@@ -1549,8 +1726,12 @@ impl<'j> Replacer<'j> {
     fn new(job: &'j Job, bounds: &EditLimits) -> Self {
         Self {
             exchanges: job
-                .replace
+                .steps
                 .iter()
+                .filter_map(|(step, path)| match step {
+                    Step::Replace(pairs) => Some((pairs, path)),
+                    _ => None,
+                })
                 .map(|(pairs, path)| {
                     let mut pairs: Vec<(&str, &str)> = pairs
                         .iter()
@@ -1565,8 +1746,9 @@ impl<'j> Replacer<'j> {
                     }
                 })
                 .collect(),
+            current: 0,
             places: bounds.max_replacements,
-            bytes: bounds.max_bytes,
+            bytes: bounds.max_bytes.min(64 << 20),
             deadline: bounds.deadline,
             stopped: None,
         }
@@ -1574,7 +1756,7 @@ impl<'j> Replacer<'j> {
 
     /// Exchanges the texts of one part. Says whether anything changed.
     fn story(&mut self, root: &mut Element) -> bool {
-        if self.exchanges.is_empty() {
+        if self.current >= self.exchanges.len() {
             return false;
         }
         let mut changed = false;
@@ -1630,7 +1812,7 @@ impl<'j> Replacer<'j> {
             runs.push(from..texts.len());
         }
         let before = texts.clone();
-        for exchange in &mut self.exchanges {
+        for exchange in self.exchanges.iter_mut().skip(self.current).take(1) {
             for run in &runs {
                 let joined: String = texts[run.clone()].concat();
                 // Most paragraphs hold none of the texts.
@@ -1717,6 +1899,217 @@ impl<'j> Replacer<'j> {
     }
 }
 
+/// The fields a file that is changed may hold: those that show something
+/// about the document, point at a place in it, or take a value of a
+/// mail merge. Fields that load a file, run a program or ask the reader
+/// are refused, and so is every field that is not listed here.
+const EDIT_FIELDS: &[&str] = &[
+    "PAGE",
+    "NUMPAGES",
+    "SECTION",
+    "SECTIONPAGES",
+    "DATE",
+    "TIME",
+    "CREATEDATE",
+    "SAVEDATE",
+    "PRINTDATE",
+    "EDITTIME",
+    "AUTHOR",
+    "TITLE",
+    "SUBJECT",
+    "KEYWORDS",
+    "COMMENTS",
+    "FILENAME",
+    "FILESIZE",
+    "NUMCHARS",
+    "NUMWORDS",
+    "REVNUM",
+    "TEMPLATE",
+    "LASTSAVEDBY",
+    "USERNAME",
+    "USERINITIALS",
+    "USERADDRESS",
+    "INFO",
+    "DOCPROPERTY",
+    "DOCVARIABLE",
+    "REF",
+    "PAGEREF",
+    "NOTEREF",
+    "STYLEREF",
+    "SEQ",
+    "TOC",
+    "TC",
+    "XE",
+    "INDEX",
+    "TOA",
+    "TA",
+    "HYPERLINK",
+    "IF",
+    "COMPARE",
+    "QUOTE",
+    "SET",
+    "SYMBOL",
+    "EQ",
+    "ADVANCE",
+    "LISTNUM",
+    "AUTONUM",
+    "AUTONUMLGL",
+    "AUTONUMOUT",
+    "BIBLIOGRAPHY",
+    "CITATION",
+    "MERGEFIELD",
+    "MERGEREC",
+    "MERGESEQ",
+    "NEXT",
+    "NEXTIF",
+    "SKIPIF",
+    "ADDRESSBLOCK",
+    "GREETINGLINE",
+    "FORMTEXT",
+    "FORMCHECKBOX",
+    "FORMDROPDOWN",
+    "SHAPE",
+    "BIDIOUTLINE",
+];
+
+/// Looks at the fields of a part: only those of [`EDIT_FIELDS`] may be
+/// there.
+fn check_fields(root: &Element, fills: bool) -> Result<(), Trouble> {
+    const REMOVE: &str = "remove the field in Word, then change the file";
+    let codes = field_codes(root).map_err(|fault| {
+        Trouble::hint(
+            match fault {
+                FieldFault::Deep => "the file holds fields that stand too deep inside one another",
+                FieldFault::Long => "the file holds a field whose code is too long",
+                FieldFault::MadeUpName => {
+                    "the file holds a field whose name is worked out by another field"
+                }
+            },
+            REMOVE,
+        )
+    })?;
+    for field in &codes {
+        for code in field.readings() {
+            let code = code.trim_start();
+            // An empty field, or a formula, which starts with the sign
+            // itself.
+            if code.is_empty() || code.starts_with('=') {
+                continue;
+            }
+            let name = FieldCode::name(code);
+            if name.is_empty() {
+                return Err(Trouble::hint(
+                    "the file holds a field Hieratic cannot read",
+                    REMOVE,
+                ));
+            }
+            if !EDIT_FIELDS.contains(&name.as_str()) {
+                let message = if LOADING_FIELDS.contains(&name.as_str()) {
+                    format!(
+                        "the file holds the field \"{name}\", which loads, runs or asks something"
+                    )
+                } else {
+                    format!(
+                        "the file holds the field \"{}\", which Hieratic does not know",
+                        shorten(&name)
+                    )
+                };
+                let hint = if LOADING_FIELDS.contains(&name.as_str()) {
+                    REMOVE
+                } else {
+                    "fields are known by the English names Word usually writes; remove the field in Word, then change the file"
+                };
+                return Err(Trouble::hint(message, hint));
+            }
+            if name == "HYPERLINK" && (field.holds_field || !safe_link_code(code)) {
+                return Err(Trouble::hint(
+                    "the file holds a link that goes neither to a web address, an e-mail address or a telephone number nor to a place in the file",
+                    "remove the link in Word, then change the file",
+                ));
+            }
+            if fills && code.contains("{{") {
+                return Err(Trouble::hint(
+                    format!(
+                        "a placeholder stands in the code of the field \"{name}\", where Word would read its value as a command"
+                    ),
+                    "write the placeholder into the text, not into a field",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Looks for what a file must not hold besides fields, since it is
+/// passed on as it is: things that are loaded or run when it is opened.
+fn check_content(root: &Element) -> Result<(), Trouble> {
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        let local = e.name.rsplit(':').next().unwrap_or_default();
+        match local {
+            "altChunk" | "subDoc" => {
+                return Err(Trouble::hint(
+                    "the file takes in another file when it is opened",
+                    "put the text into the file itself, in Word, then change it",
+                ));
+            }
+            "control" | "object" | "OLEObject" => {
+                return Err(Trouble::hint(
+                    "the file holds an embedded object or a control",
+                    "replace it by a picture in Word, then change the file",
+                ));
+            }
+            "webVideoPr" => {
+                return Err(Trouble::hint(
+                    "the file holds a video from the web",
+                    "remove it in Word, then change the file",
+                ));
+            }
+            _ => {}
+        }
+        for (key, value) in &e.attrs {
+            let local = key.rsplit(':').next().unwrap_or_default();
+            if !key.starts_with("xmlns")
+                && matches!(local, "href" | "src" | "althref" | "movie" | "embeddedHtml")
+                && !value.trim().is_empty()
+            {
+                return Err(Trouble::hint(
+                    "the file names an address inside a drawing",
+                    "store the linked pictures in the file (in Word: break the links), then change it",
+                ));
+            }
+        }
+        stack.extend(e.elements());
+    }
+    Ok(())
+}
+
+/// Placeholders that stand where they are not filled, although a reader
+/// would see them.
+fn left_over(root: &Element) -> Option<Trouble> {
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        if e.name == "m:t" {
+            let text = e.text();
+            if text.contains("{{")
+                && let Some((_, Some(tag))) = find_tags(&text)
+                    .into_iter()
+                    .find(|(_, tag)| tag.as_ref().is_some_and(|t| t.kind != Kind::Braces))
+            {
+                return Some(Trouble::hint(
+                    format!(
+                        "the file has the placeholder {} in a formula, where it is not filled",
+                        tag.shown()
+                    ),
+                    "write the placeholder into the text, not into a formula",
+                ));
+            }
+        }
+        stack.extend(e.elements());
+    }
+    None
+}
+
 /// Checks that a web address the part may link to is used for nothing
 /// else: a picture that names it would be loaded from there when the file
 /// is opened.
@@ -1735,7 +2128,7 @@ fn check_link_uses(root: &Element, addresses: &BTreeSet<String>) -> Result<(), T
             if !link {
                 return Err(Trouble::hint(
                     "the file loads something from a web address it gives as a link",
-                    "store the linked pictures and objects in the file (in Word: break the links), then fill it",
+                    "store the linked pictures and objects in the file (in Word: break the links), then change it",
                 ));
             }
         }
@@ -1759,9 +2152,59 @@ fn limits() -> XmlLimits {
     }
 }
 
-/// Fills the placeholders of the Word file `archive` with `data`.
-/// Changes a Word file as `job` says and gives back the new file.
-pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, Vec<Trouble>> {
+/// What a relationship of this type would bring into the file, if it is
+/// something a changed file must not hold.
+fn refused_kind(kind: &str) -> Option<Trouble> {
+    let lower = kind.to_ascii_lowercase();
+    let ends = |tails: &[&str]| tails.iter().any(|t| lower.ends_with(t));
+    if lower.contains("vba") || ends(&["/keymapcustomizations", "/attachedtoolbars"]) {
+        Some(Trouble::hint(
+            "the file holds macros",
+            "save it in Word as .docx, which holds none",
+        ))
+    } else if lower.contains("digital-signature") {
+        Some(Trouble::hint(
+            "the file is signed, and changing it would break the signature",
+            "change a copy without the signature and sign it afterwards",
+        ))
+    } else if ends(&["/afchunk", "/subdocument", "/frame"]) {
+        Some(Trouble::hint(
+            "the file takes in another file when it is opened",
+            "put the text into the file itself, in Word, then change it",
+        ))
+    } else if ends(&[
+        "/oleobject",
+        "/control",
+        "/package",
+        "/activexcontrolbinary",
+    ]) {
+        Some(Trouble::hint(
+            "the file holds an embedded object or a control",
+            "replace it by a picture in Word, then change the file",
+        ))
+    } else {
+        None
+    }
+}
+
+/// A Word file, read and checked.
+struct Opened {
+    /// The names of the parts in the order of the package.
+    order: Vec<String>,
+    files: BTreeMap<String, Vec<u8>>,
+    /// The parts that are written anew, whatever the changes do.
+    changed: BTreeMap<String, Vec<u8>>,
+    /// The parts with text: the document first, then headers, footers
+    /// and notes, then those that are only looked at.
+    stories: Vec<Story>,
+    /// How many of the stories may be changed.
+    live: usize,
+    /// The names of the styles, by their identifiers.
+    styles: BTreeMap<String, String>,
+}
+
+/// Reads a Word file and refuses what must not be passed on.
+fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<Trouble>> {
     let one = |trouble: Trouble| vec![trouble];
     if archive.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
         return Err(one(Trouble::hint(
@@ -1769,6 +2212,12 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
             "save it as .docx without a password",
         )));
     }
+    let unread = |e: String| {
+        one(Trouble::hint(
+            format!("the file cannot be read: {e}"),
+            "hand over a Word document (.docx)",
+        ))
+    };
     let entries = zip::read(
         archive,
         ZipLimits {
@@ -1777,7 +2226,7 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
             max_total_bytes: bounds.max_bytes.min(256 << 20),
         },
     )
-    .map_err(|e| one(Trouble::new(format!("the file cannot be read: {e}"))))?;
+    .map_err(unread)?;
     let mut order: Vec<String> = Vec::with_capacity(entries.len());
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for entry in entries {
@@ -1786,10 +2235,49 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
         }
     }
     let not_word = || one(Trouble::new("the file is not a Word document (.docx)"));
-    let read_rels = |part: &str| {
-        rels_of(&files, part)
-            .map_err(|e| one(Trouble::new(format!("the file cannot be read: {e}"))))
+    // Word finds the parts that say what belongs together whatever the
+    // case of their names; here they are found by their usual names.
+    for name in files.keys() {
+        let lower = name.to_ascii_lowercase();
+        let rels = lower.ends_with(".rels") || lower.contains("_rels/");
+        let usual = name.ends_with(".rels")
+            && name
+                .rsplit_once('/')
+                .map_or(name.as_str(), |(folder, _)| folder)
+                .ends_with("_rels");
+        if rels && !usual || lower == "[content_types].xml" && name != "[Content_Types].xml" {
+            return Err(one(odd_file()));
+        }
+    }
+    let read_rels = |part: &str| rels_of(&files, part).map_err(|e| one(Trouble::new(e)));
+    let parse = |name: &str, bytes: &[u8]| {
+        xml::parse_bytes(bytes, limits()).map_err(|e| {
+            one(Trouble::new(format!(
+                "the file cannot be read: {}: {e}",
+                shorten(name)
+            )))
+        })
     };
+
+    // What kinds of parts the file says it holds.
+    let types = files.get("[Content_Types].xml").ok_or_else(not_word)?;
+    let types = parse("[Content_Types].xml", types)?;
+    for kind in types.elements().filter_map(|e| e.attr("ContentType")) {
+        let lower = kind.to_ascii_lowercase();
+        let trouble = if lower.contains("macroenabled") || lower.contains("vba") {
+            refused_kind("/vbaProject")
+        } else if lower.contains("signature") {
+            refused_kind("digital-signature")
+        } else if lower.contains("activex") || lower.contains("oleobject") {
+            refused_kind("/oleObject")
+        } else {
+            None
+        };
+        if let Some(trouble) = trouble {
+            return Err(one(trouble));
+        }
+    }
+
     let main = read_rels("")?
         .into_iter()
         .find(|r| r.kind.ends_with("/officeDocument") && !r.external)
@@ -1798,21 +2286,15 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     if !files.contains_key(&main) {
         return Err(not_word());
     }
-
-    // What the file must not hold, since it is passed on as it is.
     for name in files.keys() {
         let lower = name.to_ascii_lowercase();
         if lower.contains("vbaproject") || lower.ends_with(".bin") && lower.contains("vba") {
-            return Err(one(Trouble::hint(
-                "the file holds macros",
-                "save it in Word as .docx, which holds none",
-            )));
+            return Err(one(refused_kind("/vbaProject").unwrap_or_else(odd_file)));
         }
         if lower.starts_with("_xmlsignatures/") {
-            return Err(one(Trouble::hint(
-                "the file is signed, and filling it would break the signature",
-                "fill a copy without the signature and sign it afterwards",
-            )));
+            return Err(one(
+                refused_kind("digital-signature").unwrap_or_else(odd_file)
+            ));
         }
     }
     let main_rels = read_rels(&main)?;
@@ -1829,11 +2311,7 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     // The web addresses each part may link to, by the name of the part.
     let mut addresses: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for name in &rels_names {
-        let root = xml::parse_bytes(&files[name], limits()).map_err(|e| {
-            one(Trouble::new(format!(
-                "the file cannot be read: {name}: {e}"
-            )))
-        })?;
+        let root = parse(name, &files[name])?;
         let mut kept = root.clone();
         let mut dropped = false;
         kept.children.retain(|n| {
@@ -1853,6 +2331,9 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
                 .attr("TargetMode")
                 .is_some_and(|m| m.eq_ignore_ascii_case("external"));
             let kind = rel.attr("Type").unwrap_or_default();
+            if let Some(trouble) = refused_kind(kind) {
+                return Err(one(trouble));
+            }
             if external
                 && let Some((folder, file)) = name.rsplit_once("_rels/")
                 && let Some(file) = file.strip_suffix(".rels")
@@ -1869,7 +2350,13 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
                         "the file loads something from outside itself ({})",
                         shorten(what)
                     ),
-                    "store the linked pictures and objects in the file (in Word: break the links), then fill it",
+                    "store the linked pictures and objects in the file (in Word: break the links), then change it",
+                )));
+            }
+            if external && !safe_address(rel.attr("Target").unwrap_or_default()) {
+                return Err(one(Trouble::hint(
+                    "the file holds a link that goes neither to a web address, an e-mail address nor a telephone number",
+                    "remove the link in Word, then change the file",
                 )));
             }
         }
@@ -1883,112 +2370,258 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
         && let Some(bytes) = files.get(settings)
         && bytes.windows(16).any(|w| w == b"attachedTemplate")
     {
-        let mut root = xml::parse_bytes(bytes, limits()).map_err(|e| {
-            one(Trouble::new(format!(
-                "the file cannot be read: {settings}: {e}"
-            )))
-        })?;
-        root.children
-            .retain(|n| !matches!(n, Node::Element(e) if e.name.ends_with(":attachedTemplate")));
+        let mut root = parse(settings, bytes)?;
+        // Wherever it stands.
+        let mut stack = vec![&mut root];
+        while let Some(e) = stack.pop() {
+            e.children.retain(
+                |n| !matches!(n, Node::Element(e) if e.name.ends_with(":attachedTemplate") || e.name == "attachedTemplate"),
+            );
+            for child in &mut e.children {
+                if let Node::Element(child) = child {
+                    stack.push(child);
+                }
+            }
+        }
         let mut text = String::from(xml::DECLARATION);
         root.write(&mut text);
         changed.insert(settings.clone(), text.into_bytes());
     }
 
-    // A part that links to web addresses must use them as links. The
-    // parts with text are looked at below.
-    let reads_as_xml = |name: &str| {
-        let lower = name.to_ascii_lowercase();
-        lower.ends_with(".xml") || lower.ends_with(".vml")
-    };
+    // A part that links to web addresses must use them as links,
+    // whatever its name says about what it holds.
     for (name, ids) in &addresses {
-        let Some(bytes) = files.get(name).filter(|_| reads_as_xml(name)) else {
+        let Some(bytes) = changed.get(name).or_else(|| files.get(name)) else {
             continue;
         };
-        let root = xml::parse_bytes(bytes, limits()).map_err(|e| {
-            one(Trouble::new(format!(
-                "the file cannot be read: {name}: {e}"
-            )))
-        })?;
+        let root = parse(name, bytes)?;
         if !usual_prefixes(&root) {
             return Err(one(odd_file()));
         }
         check_link_uses(&root, ids).map_err(one)?;
     }
 
-    // The parts that hold text: the document, its headers, footers,
-    // notes and comments. Comments are looked at and left as they are.
-    let mut stories = vec![main.clone()];
+    // The parts that hold text: the document, its headers, footers and
+    // notes. Comments are looked at and left as they are, and so is
+    // the text Word keeps ready for inserting.
+    let mut names = vec![(main.clone(), false)];
+    let mut later = Vec::new();
+    let mut styles_part = None;
     for rel in &main_rels {
-        let story = ["/header", "/footer", "/footnotes", "/endnotes", "/comments"]
-            .iter()
-            .any(|ending| rel.kind.ends_with(ending));
-        if story
-            && !rel.external
-            && let Some(name) = resolve(&main, &rel.target)
-            && files.contains_key(&name)
-            && !stories.contains(&name)
-        {
-            stories.push(name);
+        if rel.external {
+            continue;
+        }
+        let Some(name) = resolve(&main, &rel.target) else {
+            continue;
+        };
+        if !files.contains_key(&name) {
+            continue;
+        }
+        let ends = |tails: &[&str]| tails.iter().any(|t| rel.kind.ends_with(t));
+        if ends(&["/header", "/footer", "/footnotes", "/endnotes"]) {
+            names.push((name, false));
+        } else if ends(&["/comments"]) {
+            later.push(name);
+        } else if ends(&["/glossaryDocument"]) {
+            // It has headers, footers and notes of its own.
+            for inner in read_rels(&name)? {
+                if !inner.external
+                    && ["/header", "/footer", "/footnotes", "/endnotes", "/comments"]
+                        .iter()
+                        .any(|t| inner.kind.ends_with(t))
+                    && let Some(inner) = resolve(&name, &inner.target)
+                    && files.contains_key(&inner)
+                {
+                    later.push(inner);
+                }
+            }
+            later.push(name);
+        } else if ends(&["/styles"]) {
+            styles_part = Some(name);
         }
     }
-    let mut filler = job.fill.as_ref().map(|(fill, path)| Filler {
-        scope: Scope::new(fill.data, fill.locale, fill.limits),
-        path: path.clone(),
-        troubles: Vec::new(),
-        budget: bounds.max_nodes,
-        deadline: bounds.deadline,
-        ticks: 0,
-        stopped: false,
-        filled: 0,
-        // Far above the numbers Word gives.
-        next_id: 0x4000_0000,
-    });
-    let mut replacer = Replacer::new(job, bounds);
-    let mut seen = false;
-    for name in &stories {
-        let bytes = &files[name];
-        let mut root = xml::parse_bytes(bytes, limits()).map_err(|e| {
-            one(Trouble::new(format!(
-                "the file cannot be read: {name}: {e}"
-            )))
-        })?;
+    let live = {
+        let mut seen = BTreeSet::new();
+        names.retain(|(name, _)| seen.insert(name.clone()));
+        let live = names.len();
+        for name in later {
+            if seen.insert(name.clone()) {
+                names.push((name, true));
+            }
+        }
+        live
+    };
+    let mut stories = Vec::with_capacity(names.len());
+    let mut nodes = 0usize;
+    for (name, fixed) in names {
+        if bounds
+            .deadline
+            .is_some_and(|d| std::time::Instant::now() >= d)
+        {
+            return Err(one(Trouble::new("reading the file takes too long")));
+        }
+        let bytes = &files[&name];
+        let mut root = parse(&name, bytes)?;
         // The checks tell elements apart by the short names Word gives
         // its languages.
         if root.attr("xmlns:w") != Some(W) || !usual_prefixes(&root) {
             return Err(one(odd_file()));
         }
-        check_fields(&root).map_err(one)?;
-        // Comments are looked at and left as they are.
-        if root.name == "w:comments" {
-            continue;
+        check_fields(&root, fills && !fixed).map_err(one)?;
+        check_content(&root).map_err(one)?;
+        nodes = nodes.saturating_add(count_nodes(std::slice::from_ref(&Node::Element(
+            Element::default(),
+        ))));
+        nodes = nodes.saturating_add(count_nodes(&root.children));
+        if nodes > bounds.max_nodes {
+            return Err(one(Trouble::new(
+                "the file holds more text than Hieratic changes in one go",
+            )));
         }
+        // Old drawings carry a copy of themselves as a package of its
+        // own, which nothing here looks into. Word does without it.
         let mut touched = false;
-        if let Some(filler) = &mut filler
-            && bytes.contains(&b'{')
-        {
-            join_everywhere(&mut root);
-            let any = root
+        if !fixed && bytes.windows(9).any(|w| w == b"o:gfxdata") {
+            let mut stack = vec![&mut root];
+            while let Some(e) = stack.pop() {
+                let before = e.attrs.len();
+                e.attrs.retain(|(k, _)| k != "o:gfxdata");
+                touched |= e.attrs.len() != before;
+                for child in &mut e.children {
+                    if let Node::Element(child) = child {
+                        stack.push(child);
+                    }
+                }
+            }
+        } else if fixed && bytes.windows(9).any(|w| w == b"o:gfxdata") {
+            let mut stack = vec![&mut root];
+            let mut found = false;
+            while let Some(e) = stack.pop() {
+                let before = e.attrs.len();
+                e.attrs.retain(|(k, _)| k != "o:gfxdata");
+                found |= e.attrs.len() != before;
+                for child in &mut e.children {
+                    if let Node::Element(child) = child {
+                        stack.push(child);
+                    }
+                }
+            }
+            if found {
+                let mut text = String::from(xml::DECLARATION);
+                root.write(&mut text);
+                changed.insert(name.clone(), text.into_bytes());
+            }
+        }
+        stories.push(Story {
+            braces: bytes.contains(&b'{'),
+            name,
+            root,
+            touched,
+        });
+    }
+    let mut styles = BTreeMap::new();
+    if let Some(name) = styles_part
+        && let Ok(root) = xml::parse_bytes(&files[&name], limits())
+    {
+        for style in root.elements().filter(|e| e.name == "w:style").take(5000) {
+            if let Some(id) = style.attr("w:styleId")
+                && let Some(shown) = style.child("w:name").and_then(|n| n.attr("w:val"))
+            {
+                styles.insert(id.to_owned(), shown.to_owned());
+            }
+        }
+    }
+    Ok(Opened {
+        order,
+        files,
+        changed,
+        stories,
+        live,
+        styles,
+    })
+}
+
+/// Says what a Word file holds that changes can name: its paragraphs
+/// and tables by number, its bookmarks, content controls and
+/// placeholders.
+pub fn inspect(archive: &[u8], bounds: &EditLimits) -> Result<Value, Vec<Trouble>> {
+    let mut opened = open(archive, bounds, false)?;
+    // Placeholders are shown as they are read, whole.
+    for story in &mut opened.stories {
+        if story.braces {
+            join_everywhere(&mut story.root);
+        }
+    }
+    Ok(crate::places::describe(&opened.stories, &opened.styles))
+}
+
+/// Changes a Word file as `job` says and gives back the new file.
+pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, Vec<Trouble>> {
+    let one = |trouble: Trouble| vec![trouble];
+    let Opened {
+        order,
+        files,
+        mut changed,
+        mut stories,
+        live,
+        ..
+    } = open(archive, bounds, job.fill.is_some())?;
+    let late = || {
+        bounds
+            .deadline
+            .is_some_and(|d| std::time::Instant::now() >= d)
+    };
+    // Text that is put in may take as much room as the data may.
+    let room = bounds.max_bytes.min(64 << 20);
+    let mut places = Places::new(bounds.max_nodes, room);
+    let counts = job.steps.iter().any(|(step, _)| step.counts());
+    if counts && let Some(document) = stories.first_mut() {
+        places.mark(&mut document.root);
+        document.touched = true;
+    }
+    let mut troubles = Vec::new();
+    if let Some((fill, path)) = &job.fill {
+        let mut filler = Filler {
+            scope: Scope::new(fill.data, fill.locale, fill.limits),
+            path: path.clone(),
+            troubles: Vec::new(),
+            budget: bounds.max_nodes,
+            bytes: room,
+            place: "",
+            deadline: bounds.deadline,
+            ticks: 0,
+            stopped: false,
+            filled: 0,
+            // Far above the numbers Word gives.
+            next_id: 0x4000_0000,
+        };
+        let mut seen = false;
+        for story in stories.iter_mut().take(live) {
+            if !story.braces || filler.stopped {
+                continue;
+            }
+            join_everywhere(&mut story.root);
+            let any = story
+                .root
                 .descendants("w:t")
                 .iter()
                 .any(|t| text_of(t).contains("{{"));
+            if let Some(trouble) = left_over(&story.root) {
+                filler.trouble(trouble);
+            }
             if any {
                 seen = true;
-                touched = true;
-                fill_story(filler, &mut root);
+                story.touched = true;
+                filler.place = match story.root.name.as_str() {
+                    "w:hdr" => " (in a header)",
+                    "w:ftr" => " (in a footer)",
+                    "w:footnotes" => " (in a footnote)",
+                    "w:endnotes" => " (in an endnote)",
+                    _ => "",
+                };
+                fill_story(&mut filler, &mut story.root);
             }
         }
-        // Texts are exchanged after the placeholders are filled, so
-        // that what the data brings is exchanged as well.
-        touched |= replacer.story(&mut root);
-        if touched {
-            let mut text = String::from(xml::DECLARATION);
-            root.write(&mut text);
-            changed.insert(name.clone(), text.into_bytes());
-        }
-    }
-    let mut troubles = Vec::new();
-    if let Some(filler) = filler {
         if !seen {
             troubles.push(
                 Trouble::hint(
@@ -2000,19 +2633,57 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
         }
         troubles.extend(filler.troubles);
     }
+    // Then the other changes, in their order: what the data brought is
+    // changed as well.
+    let mut replacer = Replacer::new(job, bounds);
+    let mut exchange = 0;
+    for (step, path) in &job.steps {
+        if troubles.len() >= MAX_TROUBLES {
+            break;
+        }
+        if late() {
+            troubles.push(Trouble::new("changing the file takes too long").at(path));
+            break;
+        }
+        match step {
+            Step::Replace(_) => {
+                replacer.current = exchange;
+                exchange += 1;
+                for story in stories.iter_mut().take(live) {
+                    story.touched |= replacer.story(&mut story.root);
+                }
+            }
+            other => {
+                if let Err(trouble) = places.apply(other, &mut stories[..live]) {
+                    troubles.push(trouble.at(path));
+                }
+            }
+        }
+    }
     troubles.extend(replacer.troubles());
     if !troubles.is_empty() {
         troubles.truncate(MAX_TROUBLES);
         return Err(troubles);
     }
+    if counts && let Some(document) = stories.first_mut() {
+        places.tidy(&mut document.root);
+    }
+    for story in stories.into_iter().take(live) {
+        if story.touched {
+            let mut text = String::from(xml::DECLARATION);
+            story.root.write(&mut text);
+            changed.insert(story.name, text.into_bytes());
+        }
+    }
 
     let mut zip = ZipWriter::new();
     zip.max_bytes = bounds.max_bytes;
+    let large = |e: String| one(Trouble::hint(e, "give less data, or change a smaller file"));
     for name in &order {
         let data = changed.get(name).unwrap_or(&files[name]);
-        zip.add(name, data).map_err(|e| one(Trouble::new(e)))?;
+        zip.add(name, data).map_err(large)?;
     }
-    zip.finish().map_err(|e| one(Trouble::new(e)))
+    zip.finish().map_err(large)
 }
 
 #[cfg(test)]

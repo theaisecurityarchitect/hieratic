@@ -359,8 +359,47 @@ fn the_documents_in_the_description_work() {
     let form = serde_json::json!({"hieratic": 1, "content": paragraphs}).to_string();
     let form = hieratic::render(form.as_bytes(), &hieratic::Options::default()).expect("the form");
 
+    // The file whose places the description changes.
+    let offer = br##"{"hieratic": 1, "content": [
+        {"type": "heading", "level": 1, "text": "Offer"},
+        {"type": "paragraph", "text": ["For ", {"type": "strong", "text": "CUSTOMER"}]},
+        {"type": "table", "header": [["Item", "Qty", "Price"]],
+         "rows": [["Desk", "1", "320.00"], ["Chair", "4", "560.00"], ["Shelf", "1", "80.00"], ["Rug", "1", "75.00"]]},
+        {"type": "paragraph", "text": "Valid for 30 days."},
+        {"type": "paragraph", "text": ["Plan: ", {"type": "control", "kind": "choice", "tag": "plan", "options": ["Basic", "Premium"], "value": "Basic"}]},
+        {"type": "paragraph", "text": [{"type": "control", "kind": "checkbox", "tag": "newsletter"}, " Send me the newsletter"]},
+        {"type": "paragraph", "text": "We deliver within two weeks."},
+        {"type": "paragraph", "text": "Payment within 14 days."},
+        {"type": "paragraph", "text": "DRAFT"},
+        {"type": "paragraph", "text": "Kind regards"}
+      ]}"##;
+    let offer = hieratic::render(offer, &hieratic::Options::default()).expect("the offer");
+    let offer = {
+        let mut zip = hieratic::zip::ZipWriter::new();
+        for entry in hieratic::zip::read(&offer, hieratic::zip::ZipLimits::default()).unwrap() {
+            if entry.name == "word/document.xml" {
+                // A bookmark around the name, as set in Word.
+                let text = String::from_utf8(entry.data).unwrap();
+                let at = text.find("CUSTOMER").expect("the name");
+                let start = text[..at].rfind("<w:r>").expect("its run");
+                let end = at + text[at..].find("</w:r>").expect("its end") + "</w:r>".len();
+                let text = format!(
+                    r#"{}<w:bookmarkStart w:id="40" w:name="customer"/>{}<w:bookmarkEnd w:id="40"/>{}"#,
+                    &text[..start],
+                    &text[start..end],
+                    &text[end..]
+                );
+                zip.add(&entry.name, text.as_bytes()).unwrap();
+            } else {
+                zip.add(&entry.name, &entry.data).unwrap();
+            }
+        }
+        zip.finish().unwrap()
+    };
+
     let mut seen = 0;
     let mut changed = None;
+    let mut places = None;
     for block in blocks_of(&description, "json") {
         let Ok(serde_json::Value::Object(doc)) = serde_json::from_str(&block) else {
             continue;
@@ -372,6 +411,7 @@ fn the_documents_in_the_description_work() {
         let mut files = assets();
         assert!(files.insert("letterhead.docx", example("letterhead")));
         assert!(files.insert("order.docx", form.clone()));
+        assert!(files.insert("offer.docx", offer.clone()));
         let options = hieratic::Options {
             files,
             ..hieratic::Options::default()
@@ -380,11 +420,28 @@ fn the_documents_in_the_description_work() {
             .unwrap_or_else(|e| panic!("{e}\nin the description:\n{block}"));
         let p = Package::open(&made);
         p.assert_sound();
-        if doc.contains_key("edit") {
-            changed = Some(p.paragraphs());
+        match doc.get("edit").and_then(|e| e.as_str()) {
+            Some("order.docx") => changed = Some(p.paragraphs()),
+            Some("offer.docx") => places = Some(p.text()),
+            _ => {}
         }
     }
-    assert!(seen >= 5, "{seen} documents found in the description");
+    assert!(seen >= 6, "{seen} documents found in the description");
+    let places = places.expect("a request that changes places");
+    for piece in [
+        "For Harbour Bakery Ltd",
+        "Desk\n1\n330.00",
+        "Lamp\n2\n90.00",
+        "Valid until 31 March.\nPrices are net.\nTerms",
+        "Plan: Premium",
+        "\u{2612} Send me the newsletter",
+    ] {
+        assert!(places.contains(piece), "{piece:?} is not in {places:?}");
+    }
+    assert!(
+        !places.contains("DRAFT") && !places.contains("Rug"),
+        "{places:?}"
+    );
     assert_eq!(
         changed.expect("a request that changes a file"),
         [

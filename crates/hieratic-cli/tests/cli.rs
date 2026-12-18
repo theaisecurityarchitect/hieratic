@@ -390,3 +390,41 @@ fn a_form_is_written_and_then_changed() {
     assert!(err.contains("schema takes no data"), "{err}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn inspect_shows_what_a_word_file_holds() {
+    let dir = std::env::temp_dir().join(format!("hieratic-cli-inspect-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("file.docx");
+    let path = file.to_str().unwrap();
+    let (code, _, err) = run(
+        &["render", "-", "-o", path],
+        br#"{"hieratic": 1, "content": ["Dear {{name}},", {"type": "table", "rows": [["a", "b"]]}]}"#,
+    );
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(&["inspect", path], b"");
+    assert_eq!(code, 0, "{err}");
+    let found: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(found["blocks"][0]["text"], "Dear {{name}},");
+    assert_eq!(found["tables"][0]["cells"][0][1], "b");
+    assert_eq!(found["placeholders"][0], "{{name}}");
+    // From standard input as well.
+    let bytes = std::fs::read(&file).unwrap();
+    let (code, again, _) = run(&["inspect", "-"], &bytes);
+    assert_eq!((code, again), (0, out));
+    // What is no Word file is a problem; what is no file at all is
+    // wrong usage.
+    let (code, out, err) = run(&["inspect", "-"], b"not a file");
+    assert_eq!(code, 1);
+    assert!(out.is_empty() && err.contains("cannot be read"), "{err}");
+    let (code, out, err) = run(&["inspect", "-", "--json"], b"not a file");
+    assert_eq!(code, 1);
+    let report = format!("{}{err}", String::from_utf8_lossy(&out));
+    let report: serde_json::Value = serde_json::from_str(report.trim()).expect("a report as JSON");
+    assert!(report.to_string().contains("cannot be read"), "{report}");
+    let (code, _, _) = run(&["inspect"], b"");
+    assert_eq!(code, 2);
+    let (code, _, err) = run(&["inspect", path, "--file", path], b"");
+    assert_eq!(code, 2, "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

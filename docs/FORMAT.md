@@ -685,16 +685,23 @@ anywhere:
   that loads a file, runs a program or asks the reader (`INCLUDETEXT`,
   `INCLUDEPICTURE`, `DDE`, `LINK`, `MACROBUTTON`, `FILLIN` and the like)
   makes Hieratic refuse the template, and so does a field whose name is made
-  up by another field, and a field such as `AUTHOR "somebody"` that would
-  change a property instead of showing it.
+  up by another field, a link or a property field that takes its words from
+  another field, and a field such as `AUTHOR "somebody"` that would change a
+  property instead of showing it. The packed copy an old drawing carries of
+  itself is left behind.
 - Headers and footers with tracked changes, comments or notes are refused:
   accept or reject the changes in Word first. Their bookmarks and drawings
   get numbers of their own, apart from those of the document.
 - The file must be written the usual way: not as "Strict Open XML", not an
   old `.doc`, not protected with a password, as UTF-8, and with the short
   names Word gives its XML languages (`w:`, `r:`, `a:` and so on). A part
-  that gives one of them another name is refused, because it could hide a
-  field from these checks. Word saves a file the usual way with "Save as".
+  that gives one of them another name, or that names a language of the
+  strict form, is refused, because it could hide a field from these checks.
+  Word saves a file the usual way with "Save as".
+- Of two styles with one identifier or one name the first counts, and a
+  style without an identifier is left behind. A style of the template that
+  has the name of a style Hieratic writes, but is of another kind, gets
+  "(template)" behind its name.
 
 ## Data
 
@@ -860,6 +867,16 @@ and in the others only the text that is named changes. Besides `edit` and
 | --- | --- |
 | `fill` | `true` fills the placeholders that stand in the text of the file with the data of the request. It is done first and once, however many changes ask for it. |
 | `replace` | Texts to exchange, old to new, wherever they stand in the text of the file. |
+| `bookmark`, `text` | New text between the two ends of a bookmark. |
+| `control`, with `text` or `checked` | New text for a content control, or the tick of a checkbox. |
+| `table`, with `row` and `cells`, `row` and `remove`, or `add` | New texts for the cells of a row, a row taken out, or new rows. |
+| `block`, with `text` or `remove` | New text for a paragraph, or a paragraph or table taken out. |
+| `add`, `after` | New paragraphs. |
+
+A change says one thing: it names one place and what to do there. After the
+placeholders are filled, the changes are made in the order they stand in, so
+a later change sees what an earlier one wrote. See [Places in the
+file](#places-in-the-file) for the changes that name a place.
 
 The changes themselves may use the data as well: `{"replace": {"DRAFT":
 "Final, {{ date | date:long }}"}}`.
@@ -899,9 +916,20 @@ read again. Placeholders are filled in the text of the document, its
 headers, footers, footnotes, endnotes and text boxes. A file in which
 `fill` finds no placeholder at all is an error.
 
-Bookmarks and pictures in a part that is written several times get names
-and numbers of their own in every further copy. A footnote or a comment
-cannot be repeated; a part that holds one may have one entry.
+A paragraph that is the start or the end of a part goes with it, so it must
+hold nothing else: no picture, no bookmark, no field, no end of a section.
+A table cell, a text box, a header, a footer and a note always keep one
+paragraph, and a table whose rows are all left out goes with them.
+
+Bookmarks, pictures, tracked changes and content controls in a part that is
+written several times get names and numbers of their own in every further
+copy; a field that refers to a bookmark by its name still means the first
+copy. A footnote or a comment cannot be repeated; a part that holds one may
+have one entry.
+
+Placeholders are not filled in comments and in text that a tracked change
+has deleted: they stay as they are. A placeholder in the code of a field or
+in a formula is an error, since nothing could fill it safely there.
 
 ### Exchanging texts
 
@@ -927,27 +955,107 @@ the old one started at.
 One request may hold 2000 changes, each with up to 500 texts; texts are
 exchanged at up to 200 000 places.
 
+### Places in the file
+
+```json
+{"hieratic": 1, "edit": "offer.docx", "changes": [
+  {"bookmark": "customer", "text": "Harbour Bakery Ltd"},
+  {"control": "plan", "text": "Premium"},
+  {"control": "newsletter", "checked": true},
+  {"table": 1, "row": 2, "cells": ["Desk", null, "330.00"]},
+  {"table": 1, "row": 5, "remove": true},
+  {"table": 1, "after_row": 3, "add": [["Lamp", "2", "90.00"]]},
+  {"block": 4, "text": "Valid until 31 March."},
+  {"block": 9, "remove": true},
+  {"after": 4, "add": ["Prices are net.", {"text": "Terms", "like": 1}]}
+]}
+```
+
+`hieratic inspect offer.docx` (in the library: `inspect`) prints what a file
+holds, as JSON: its paragraphs and tables with their numbers and the start
+of their text, the rows of its tables, its bookmarks, its content controls
+with their kind and choices, and its placeholders. A program reads this
+before it writes its changes.
+
+**Numbers** of blocks, tables and rows count from 1 in the file as it was
+handed over. They keep their meaning while the changes are made: taking out
+block 3 does not make block 4 the third, and what is added has no number. A
+block is a paragraph or a table of the text itself; the paragraphs inside a
+table, a header, a footer or a note have no number. A place that the
+placeholders leave out or repeat cannot be named by its number: let the data
+fill such a part.
+
+**A new text** takes the look of what it replaces: the paragraph keeps its
+style, and the text the format of the first text that stood there. A line
+end in the text is a line break, a tab a tab. The text is always text: it
+is not read as a placeholder or as markup. A paragraph, a cell, a bookmark
+or a content control that holds more than text, such as a picture, a link, a
+field, a footnote, a comment, a tracked change or a content control inside
+it, is not given a new text, because the new text would wipe that out: the
+change is an error that says what is in the way. Use `replace` to exchange
+only the words.
+
+| Change | What it does |
+| --- | --- |
+| `bookmark`, `text` | Puts the text between the two ends of the bookmark, in place of what stands there. The bookmark stays, so the place can be changed again. Its two ends must lie in one paragraph. An empty bookmark gets the look of the text beside it. |
+| `control`, `text` | Puts the text into every content control that has this tag, or, if none has, this title. A control with a list of choices takes one of them, named by what is shown or by what is stored; a list that also takes other text takes any. The words that ask for input go, and the text looks as text put in by a reader. |
+| `control`, `checked` | Ticks a checkbox, or takes the tick away. |
+| `table`, `row`, `cells` | Gives the cells of the row new texts, in their order; `null` leaves a cell as it is, and cells behind the last text are left alone. Cells that are joined count as one. |
+| `table`, `row`, `remove` | Takes the row out. A table keeps at least one row; cells that were joined with a cell of the row downwards stay joined. |
+| `table`, `add`, `after_row` | New rows, each a list of texts. They go behind row `after_row`, at the start with 0, and at the end without it, and look like the row they follow; behind a heading row, like the row below it. Rows added behind the same row stand in the order of the changes. |
+| `block`, `text` | Gives a paragraph a new text. A table is changed through its rows. |
+| `block`, `remove` | Takes a paragraph or a table out. A paragraph that ends a section, or that keeps two tables apart, stays: give it an empty text instead. |
+| `add`, `after` | New paragraphs: texts, or `{"text": …, "like": n}`. They go behind block `after`, at the start with 0, and at the end without it. A new paragraph looks like the paragraph it follows, or like block `like`: a heading is added by naming a heading. |
+
+Bookmarks and content controls are found in the text, the headers, the
+footers and the notes. A content control that is locked against changes, or
+that shows a value stored elsewhere in the file (as the title on a cover
+page does), is not changed. A date control takes the text as it is given;
+`{{ date | date:long }}` in the change writes a date as the reader expects.
+
+Not yet: new tables, lists, pictures and other blocks written as in a new
+document; other pictures in place of those of the file; changing headers
+and footers by number; the old form fields of Word; changes that Word shows
+as tracked.
+
 ### What is refused
 
 The file is read as carefully as any other input, and because it is passed
 on as it is, some files are refused, each with a message that says what to
 do:
 
-- a file with macros, a signed file, an old `.doc`, a file with a password;
-- a file that loads pictures or objects from outside itself (links to web
-  pages are fine, as long as they are used as links);
+- a file with macros, a signed file, an old `.doc`, a file with a password,
+  whatever the names of its parts say: the file is taken at its word about
+  what it holds;
+- a file that loads pictures or objects from outside itself, or that takes
+  in another file when it is opened;
+- a file with an embedded object or a control, or with a link that goes
+  anywhere but to a web address (`http`, `https`), an e-mail address, a
+  telephone number or a place in the file itself;
 - a file whose text parts give Word's XML languages other short names than
-  Word does, since that could hide a field from the check below;
-- a file with a field that loads a file, runs a program or asks the reader
-  (`INCLUDETEXT`, `INCLUDEPICTURE`, `DDE`, `LINK`, `MACROBUTTON`, `FILLIN`,
-  `ASK` and the like), in the text, a header, a footer, a note or a comment.
+  Word does, or that is written as "Strict Open XML", since that could hide
+  a field from the check below;
+- a file with a field that is not one of the fields that show something
+  about the document, point at a place in it or take a value of a mail
+  merge. So every field that loads a file, runs a program or asks the
+  reader is refused (`INCLUDETEXT`, `INCLUDEPICTURE`, `DDE`, `LINK`,
+  `MACROBUTTON`, `FILLIN`, `ASK` and the like), wherever it stands: in the
+  text, a header, a footer, a note, a comment, or the texts Word keeps ready
+  for inserting. A field is read as Word reads it, with a tab or a line
+  break as a space and with and without what a tracked change deleted; a
+  field whose name is worked out by another field is refused, and so are
+  fields that stand more than 32 deep. Fields are known by the English
+  names Word usually writes; a field stored under a translated name is
+  refused as unknown.
 
-One thing is taken out: the name of the template the file was made from,
-which Word stores as a path on the machine of its author.
+A few things are taken out, in every file that is changed: the name of the
+template the file was made from, which Word stores as a path on the machine
+of its author, and the packed copy that an old drawing carries of itself,
+which nothing here looks into. Word does without both.
 
-Not yet: changes that name a place (a bookmark, a heading, a content
-control), new paragraphs and tables, other pictures, and changes that Word
-shows as tracked.
+A part that is changed is written anew from what was read: its text and
+order are the same, but remarks in its XML are not kept, and the way it
+quotes and spaces may differ. A part nothing changes stays byte for byte.
 
 ## Limits
 
@@ -973,6 +1081,12 @@ shows as tracked.
 | Changes to a file; texts exchanged by one change | 2 000; 500 |
 | Places at which texts are exchanged | 200 000 |
 | Elements written while the placeholders of a file are filled | 2 000 000 |
+| Text put into a file that is changed | 64 MiB |
+| Elements of the text parts of a file that is changed | 2 000 000 |
+| Size of a file to change, unpacked; of one of its parts | 128 MiB; 64 MiB |
+| Rows or paragraphs added by one change; cells of a row | 500; 63 |
+| Characters of a text a change puts in | 10 000 |
+| Fields inside one another, in a file or a template | 32 |
 | Problems reported by a file that is changed | 50 |
 | Styles of a template | 5 000 |
 | Pictures in the headers, footers and theme of a template | 200 |
@@ -983,8 +1097,10 @@ shows as tracked.
 The first eight, and the three for data, can be set through `Limits` in the
 library. The size of the
 document written is counted before compression, so a small input cannot make
-the program build something huge in memory. The time covers reading and
-writing together. A UTF-8 byte order mark at the start of the input is
+the program build something huge in memory; text that data brings into a
+file is counted as it is put in, and parts that are repeated are counted for
+every copy. The time covers reading and writing together, and filling and
+changing a file as well. A UTF-8 byte order mark at the start of the input is
 skipped.
 
 ## Where the words differ from Medu

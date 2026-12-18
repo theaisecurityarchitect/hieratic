@@ -108,6 +108,20 @@ pub(crate) fn usual_prefixes(root: &Element) -> bool {
             let Some(prefix) = key.strip_prefix("xmlns:") else {
                 continue;
             };
+            // The same languages under the names of the strict form of
+            // the format would pass every check under another short
+            // name.
+            if value.starts_with("http://purl.oclc.org/ooxml/") {
+                return false;
+            }
+            // Word 2007 gave one language another short name than its
+            // successors do. Nothing here goes by that name: what
+            // stands in it is told by the names of the elements inside.
+            if prefix == "ve"
+                && value == "http://schemas.openxmlformats.org/markup-compatibility/2006"
+            {
+                continue;
+            }
             if PREFIXES
                 .iter()
                 .any(|(p, uri)| (*p == prefix) != (*uri == value))
@@ -303,31 +317,50 @@ const STYLE_PARTS: &[&str] = &[
     "hideMark",
 ];
 
-/// Whether a short name stands for one of the languages of Word that only
-/// say how text looks.
-fn looks_only(prefix: &str) -> bool {
-    matches!(prefix, "w" | "w14" | "w15") || prefix.starts_with("w16")
-}
-
 /// Leaves in the styles or lists of a template only what says how text
 /// looks: no pictures, no objects, nothing that points at another part.
 fn keep_looks(root: &mut Element) {
-    each_mut(root, &mut |e| {
-        e.attrs.retain(|(k, _)| match k.split_once(':') {
-            Some(("xmlns" | "mc", _)) => true,
-            Some((prefix, _)) => looks_only(prefix),
-            None => k == "Requires",
-        });
-        e.children.retain(|n| match n {
-            Node::Element(c) => match c.name.split_once(':') {
+    // The later languages of Word that only say how text looks, by the
+    // short names the part gives them.
+    let later: BTreeSet<String> = root
+        .attrs
+        .iter()
+        .filter_map(|(k, v)| {
+            let prefix = k.strip_prefix("xmlns:")?;
+            (prefix.starts_with("w16")
+                && v.starts_with("http://schemas.microsoft.com/office/word/"))
+            .then(|| prefix.to_owned())
+        })
+        .collect();
+    prune_looks(root, &later);
+}
+
+/// Whether an element stays; takes out of it what does not.
+fn prune_looks(e: &mut Element, later: &BTreeSet<String>) -> bool {
+    let looks_only = |prefix: &str| matches!(prefix, "w" | "w14" | "w15") || later.contains(prefix);
+    e.attrs.retain(|(k, _)| match k.split_once(':') {
+        Some(("xmlns" | "mc", _)) => true,
+        Some((prefix, _)) => looks_only(prefix),
+        None => k == "Requires",
+    });
+    let mut lost = false;
+    e.children.retain_mut(|n| match n {
+        Node::Element(c) => {
+            let known = match c.name.split_once(':') {
                 Some(("w", name)) => STYLE_PARTS.contains(&name),
                 Some(("mc", name)) => matches!(name, "AlternateContent" | "Choice" | "Fallback"),
                 Some((prefix, _)) => looks_only(prefix),
                 None => false,
-            },
-            _ => true,
-        });
+            };
+            let keep = known && prune_looks(c, later);
+            lost |= !keep;
+            keep
+        }
+        Node::Text(_) => true,
     });
+    // What is left of an element of a later language that lost a part
+    // says something else than it did.
+    !(lost && !e.name.starts_with("w:") && !e.name.starts_with("mc:"))
 }
 
 /// Styles every Word file has, under the names Word gives them and the
@@ -780,7 +813,7 @@ fn wmf_sound(data: &[u8]) -> bool {
 }
 
 /// Whether a web address in a template may be carried over.
-fn safe_address(address: &str) -> bool {
+pub(crate) fn safe_address(address: &str) -> bool {
     let lower = address.trim().to_ascii_lowercase();
     ["https://", "http://", "mailto:", "tel:"]
         .iter()
@@ -908,38 +941,222 @@ fn check_code(code: &str, what: &str) -> Result<(), String> {
             }
         }
     }
-    if upper == "HYPERLINK" {
-        // A link goes to a place in the document or to a web address.
-        let mut rest = &code[name.len()..];
-        while let Some((word, quoted)) = field_word(&mut rest) {
-            if !quoted && word.starts_with('\\') {
-                match word.to_ascii_lowercase().as_str() {
-                    "\\l" | "\\o" | "\\t" => {
-                        field_word(&mut rest);
-                    }
-                    "\\m" | "\\n" => {}
-                    _ => {
-                        return Err(format!(
-                            "{what} of the template holds a link Hieratic cannot read"
-                        ));
-                    }
-                }
-            } else if !safe_address(word) {
-                return Err(format!(
-                    "{what} of the template links to an address that is not a web address, an e-mail address or a telephone number"
-                ));
-            }
-        }
+    // A link goes to a place in the document or to a web address.
+    if upper == "HYPERLINK" && !safe_link_code(code) {
+        return Err(format!(
+            "{what} of the template links to an address that is not a web address, an e-mail address or a telephone number, or holds a link Hieratic cannot read"
+        ));
     }
     Ok(())
+}
+
+/// The code of one field, as Word may read it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FieldCode {
+    /// The code, with what a tracked change deleted from it.
+    pub code: String,
+    /// The code without what was deleted, if anything was.
+    pub kept: Option<String>,
+    /// Whether another field stands inside the code.
+    pub holds_field: bool,
+    /// Whether text of the document stands inside the code.
+    pub holds_text: bool,
+}
+
+impl FieldCode {
+    /// The code in every way Word may read it.
+    pub fn readings(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.code.as_str()).chain(self.kept.as_deref())
+    }
+
+    /// The name of the field, in capital letters.
+    pub fn name(code: &str) -> String {
+        code.trim_start()
+            .chars()
+            .take_while(|c| !c.is_whitespace() && *c != '\\' && *c != '"')
+            .take(40)
+            .collect::<String>()
+            .to_ascii_uppercase()
+    }
+}
+
+/// Why the fields of a part cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldFault {
+    /// Fields stand too deep inside one another.
+    Deep,
+    /// The code of a field is too long.
+    Long,
+    /// The name of a field is made up, or made longer, by another field.
+    MadeUpName,
+}
+
+/// The most fields that may stand inside one another.
+const MAX_FIELD_DEPTH: usize = 32;
+
+/// The codes of all fields of a part.
+///
+/// The code of a field can be cut into pieces, and fields can stand
+/// inside fields: each has its own code, between its own marks. A tab or
+/// a line break in the code is a space to Word.
+pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> {
+    struct Open {
+        field: FieldCode,
+        kept: String,
+        deleted: bool,
+        done: bool,
+    }
+    fn close(open: Open) -> FieldCode {
+        let mut field = open.field;
+        field.kept = open.deleted.then_some(open.kept);
+        field
+    }
+    // Whether the name of a field is complete.
+    fn named(code: &str) -> bool {
+        let code = code.trim_start();
+        code.starts_with('=') || code.contains(char::is_whitespace)
+    }
+    let mut out = Vec::new();
+    let mut open: Vec<Open> = Vec::new();
+    let mut order: Vec<&Element> = Vec::new();
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        order.push(e);
+        let kids: Vec<&Element> = e.elements().collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    let add = |open: &mut Vec<Open>, text: &str, deleted: bool| -> Result<(), FieldFault> {
+        let Some(top) = open.last_mut().filter(|o| !o.done) else {
+            return Ok(());
+        };
+        if top.field.code.len() + text.len() > 8192 {
+            return Err(FieldFault::Long);
+        }
+        top.field.code.push_str(text);
+        if deleted {
+            top.deleted = true;
+        } else {
+            top.kept.push_str(text);
+        }
+        Ok(())
+    };
+    for e in order {
+        match e.name.as_str() {
+            "w:fldSimple" => out.push(FieldCode {
+                code: e.attr("w:instr").unwrap_or_default().to_owned(),
+                ..FieldCode::default()
+            }),
+            "w:fldChar" => match e.attr("w:fldCharType") {
+                Some("begin") => {
+                    if open.len() >= MAX_FIELD_DEPTH {
+                        return Err(FieldFault::Deep);
+                    }
+                    if let Some(top) = open.last_mut().filter(|o| !o.done) {
+                        // A field that makes up the name of the field
+                        // around it, or the rest of it, could name
+                        // anything.
+                        if !named(&top.field.code) || !named(&top.kept) {
+                            return Err(FieldFault::MadeUpName);
+                        }
+                        top.field.holds_field = true;
+                    }
+                    open.push(Open {
+                        field: FieldCode::default(),
+                        kept: String::new(),
+                        deleted: false,
+                        done: false,
+                    });
+                }
+                Some("separate") => {
+                    if let Some(top) = open.last_mut() {
+                        top.done = true;
+                    }
+                }
+                Some("end") => {
+                    if let Some(top) = open.pop() {
+                        out.push(close(top));
+                    }
+                }
+                _ => {}
+            },
+            "w:instrText" => add(&mut open, &e.text(), false)?,
+            "w:delInstrText" => add(&mut open, &e.text(), true)?,
+            "w:tab" | "w:br" | "w:cr" | "w:noBreakHyphen" | "w:softHyphen" => {
+                add(&mut open, " ", false)?;
+            }
+            "w:t" | "w:delText" => {
+                let text = e.text();
+                if !text.is_empty()
+                    && let Some(top) = open.last_mut().filter(|o| !o.done)
+                {
+                    top.field.holds_text = true;
+                    add(&mut open, &text, e.name == "w:delText")?;
+                }
+            }
+            _ => {}
+        }
+    }
+    out.extend(open.into_iter().map(close));
+    Ok(out)
+}
+
+/// Whether the words behind the name of a HYPERLINK field name a place
+/// in the document or an address that is safe to click on.
+pub(crate) fn safe_link_code(code: &str) -> bool {
+    let name = FieldCode::name(code);
+    let mut rest = code.trim_start().get(name.len()..).unwrap_or("");
+    while let Some((word, quoted)) = field_word(&mut rest) {
+        if !quoted && word.starts_with('\\') {
+            match word.to_ascii_lowercase().as_str() {
+                "\\l" | "\\o" | "\\t" => {
+                    field_word(&mut rest);
+                }
+                "\\m" | "\\n" => {}
+                _ => return false,
+            }
+        } else if !safe_address(word) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Checks the fields of a header or footer, and that nothing in it names
 /// an address outside the file.
 fn check_fields(root: &Element, what: &str) -> Result<(), String> {
-    // The code of a field can be cut into pieces, and fields can stand
-    // inside fields: each has its own code, between its own marks.
-    let mut open: Vec<(String, bool)> = Vec::new();
+    let codes = field_codes(root).map_err(|fault| match fault {
+        FieldFault::Deep => format!("{what} of the template nests fields too deeply"),
+        FieldFault::Long => format!("{what} of the template holds a field that is too long"),
+        FieldFault::MadeUpName => format!(
+            "{what} of the template holds a field whose name is worked out by another field; such templates are not taken"
+        ),
+    })?;
+    for field in &codes {
+        if field.kept.is_some() {
+            return Err(format!(
+                "{what} of the template holds tracked changes; accept or reject them in Word and save the template again"
+            ));
+        }
+        if field.holds_text {
+            return Err(format!(
+                "{what} of the template holds a field Hieratic cannot read; such templates are not taken"
+            ));
+        }
+        check_code(&field.code, what)?;
+        // What a field inside hands to these fields cannot be seen
+        // here: an address, or a text that changes what the file says
+        // about itself.
+        if field.holds_field
+            && matches!(
+                FieldCode::name(&field.code).as_str(),
+                "HYPERLINK" | "AUTHOR" | "TITLE" | "SUBJECT" | "KEYWORDS" | "COMMENTS"
+            )
+        {
+            return Err(format!(
+                "{what} of the template holds a field that takes its words from another field; such templates are not taken"
+            ));
+        }
+    }
     let mut order: Vec<&Element> = Vec::new();
     let mut stack = vec![root];
     while let Some(e) = stack.pop() {
@@ -961,56 +1178,6 @@ fn check_fields(root: &Element, what: &str) -> Result<(), String> {
                 ));
             }
         }
-        match e.name.as_str() {
-            "w:fldSimple" => check_code(e.attr("w:instr").unwrap_or_default(), what)?,
-            "w:fldChar" => match e.attr("w:fldCharType") {
-                Some("begin") => {
-                    if open.len() >= 32 {
-                        return Err(format!("{what} of the template nests fields too deeply"));
-                    }
-                    // A field that makes up the name of the field around
-                    // it could name anything.
-                    if open
-                        .last()
-                        .is_some_and(|(code, done)| !done && code.trim().is_empty())
-                    {
-                        return Err(format!(
-                            "{what} of the template holds a field whose name is worked out by another field; such templates are not taken"
-                        ));
-                    }
-                    open.push((String::new(), false));
-                }
-                Some("separate") => {
-                    if let Some((code, done)) = open.last_mut()
-                        && !*done
-                    {
-                        check_code(code, what)?;
-                        *done = true;
-                    }
-                }
-                Some("end") => {
-                    if let Some((code, done)) = open.pop()
-                        && !done
-                    {
-                        check_code(&code, what)?;
-                    }
-                }
-                _ => {}
-            },
-            "w:instrText" | "w:delInstrText" => {
-                let text = e.text();
-                match open.last_mut() {
-                    Some((code, false)) if code.len() + text.len() <= 8192 => code.push_str(&text),
-                    Some((_, false)) => {
-                        return Err(format!(
-                            "{what} of the template holds a field that is too long"
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
         let name = local(&e.name);
         if matches!(
             name,
@@ -1023,7 +1190,15 @@ fn check_fields(root: &Element, what: &str) -> Result<(), String> {
         if e.name.starts_with("w:")
             && (matches!(
                 name,
-                "ins" | "del" | "moveFrom" | "moveTo" | "cellIns" | "cellDel" | "cellMerge"
+                "ins"
+                    | "del"
+                    | "moveFrom"
+                    | "moveTo"
+                    | "cellIns"
+                    | "cellDel"
+                    | "cellMerge"
+                    | "delInstrText"
+                    | "delText"
             ) || name.ends_with("Change"))
         {
             return Err(format!(
@@ -1043,12 +1218,13 @@ fn check_fields(root: &Element, what: &str) -> Result<(), String> {
             ));
         }
     }
-    for (code, done) in open {
-        if !done {
-            check_code(&code, what)?;
-        }
-    }
     Ok(())
+}
+
+/// Takes out what old drawings carry besides themselves: a copy of the
+/// drawing as a package of its own, which nothing here looks into.
+fn drop_packed_copies(root: &mut Element) {
+    each_mut(root, &mut |e| e.attrs.retain(|(k, _)| k != "o:gfxdata"));
 }
 
 /// Checks that every relationship a part uses is one that was taken
@@ -1255,6 +1431,23 @@ impl Template {
                     .trim()
                     .to_owned()
             };
+            // A style without an identifier cannot be named, and of two
+            // with one identifier or one name Word takes the first.
+            {
+                let mut ids: BTreeSet<String> = BTreeSet::new();
+                let mut names: BTreeSet<String> = BTreeSet::new();
+                styles.children.retain(|n| {
+                    let Node::Element(e) = n else { return true };
+                    if e.name != "w:style" {
+                        return true;
+                    }
+                    let id = e.attr("w:styleId").unwrap_or_default();
+                    let name = first_name(e).to_lowercase();
+                    !id.is_empty()
+                        && ids.insert(id.to_owned())
+                        && (name.is_empty() || names.insert(name))
+                });
+            }
             let found: Vec<(String, String, String)> = styles
                 .elements()
                 .filter(|e| e.name == "w:style")
@@ -1336,6 +1529,33 @@ impl Template {
                 }
             }
             rename_styles(&mut styles, &renames);
+            // A style of another kind that has the name of a style
+            // Hieratic writes gets a name of its own: two styles cannot
+            // share one.
+            for e in &mut styles.children {
+                let Node::Element(e) = e else { continue };
+                if e.name != "w:style" {
+                    continue;
+                }
+                let name = first_name(e);
+                let kind = e.attr("w:type").unwrap_or("paragraph").to_owned();
+                let squats = own
+                    .iter()
+                    .any(|(_, n, k)| n.eq_ignore_ascii_case(&name) && *k != kind);
+                if squats {
+                    for child in &mut e.children {
+                        if let Node::Element(c) = child
+                            && c.name == "w:name"
+                        {
+                            for (k, v) in &mut c.attrs {
+                                if k == "w:val" {
+                                    *v = format!("{name} (template)");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             for e in styles.elements().filter(|e| e.name == "w:style") {
                 let id = e.attr("w:styleId").unwrap_or_default().to_owned();
                 let name = first_name(e);
@@ -1513,6 +1733,7 @@ impl Template {
                 check_fields(&root, what)?;
                 rename_styles(&mut root, &renames);
                 renumber(&mut root, &mut next_id);
+                drop_packed_copies(&mut root);
                 let links = out.links(&files, &part, what, true, &mut seen)?;
                 check_uses(&root, &links, what)?;
                 let mut text = String::from(xml::DECLARATION);
@@ -1550,16 +1771,38 @@ impl Template {
         }
         let e = self.settings.as_ref()?.child(name)?;
         let mut plain = true;
+        let mut count = 0usize;
         each(e, |e| {
-            plain &= e.name.starts_with("w:") && e.attrs.iter().all(|(k, _)| k.starts_with("w:"));
+            count += 1;
+            plain &= e.name.starts_with("w:")
+                && e.attrs.iter().all(|(k, v)| {
+                    k.starts_with("w:") && v.len() <= 200 && !v.chars().any(char::is_control)
+                });
             Ok(())
         })
         .ok()?;
+        plain &= count <= 500;
         plain.then(|| {
             let mut out = String::new();
             e.write(&mut out);
             out
         })
+    }
+
+    /// Whether the template says which version of Word its layout is
+    /// for.
+    pub fn has_compat_mode(&self) -> bool {
+        self.settings
+            .as_ref()
+            .and_then(|s| s.child("w:compat"))
+            .is_some_and(|compat| {
+                compat.elements().any(|e| {
+                    e.name == "w:compatSetting"
+                        && e.attr("w:name") == Some("compatibilityMode")
+                        && e.attr("w:uri") == Some("http://schemas.microsoft.com/office/word")
+                        && e.attr("w:val").is_some_and(|v| v.parse::<u8>().is_ok())
+                })
+            })
     }
 
     /// The header or footer for these pages.

@@ -664,7 +664,7 @@ fn settings(
         m.finish()
     };
     match template.and_then(|t| t.setting("w:compat")) {
-        Some(found) if found.contains("w:name=\"compatibilityMode\"") => {
+        Some(found) if template.is_some_and(|t| t.has_compat_mode()) => {
             x.raw(&found);
         }
         Some(found) => match found.strip_suffix("</w:compat>") {

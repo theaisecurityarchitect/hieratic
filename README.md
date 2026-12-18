@@ -26,6 +26,7 @@ target/debug/hieratic render examples/datasheet.json -o datasheet.docx \
     --file examples/assets/logo.svg --file examples/assets/logo.png \
     --file examples/assets/server-room.jpg
 target/debug/hieratic schema > hieratic.schema.json
+target/debug/hieratic inspect offer.docx        # what a Word file holds
 ```
 
 ```json
@@ -61,7 +62,8 @@ So do watermarks, comments, tracked changes, places to fill in, and writing
 into a company template (a DOCX or DOTX whose styles, headers and footers are
 taken over), data filled into a document (placeholders, calculating,
 formats, repetition, conditions, components: the same language as in Medu),
-and changing an existing Word file: filling the placeholders in its text
-and exchanging texts. Charts, shapes, changes that name a place in a file
-and the rest are still to come. What
+and changing an existing Word file: filling the placeholders in its text,
+exchanging texts, and changes at a place the file names or counts (a
+bookmark, a content control, a row of a table, a paragraph), with `inspect`
+to see what a file holds. Charts, shapes and the rest are still to come. What
 works is ticked in the [roadmap](docs/ROADMAP.md).

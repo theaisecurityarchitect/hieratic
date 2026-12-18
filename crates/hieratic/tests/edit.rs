@@ -206,8 +206,11 @@ fn what_is_missing_or_wrong_is_said() {
         "{found:?}"
     );
     let found = fill(form(), &DATA.replace(r#""order": 4711"#, r#""ordr": 4711"#)).unwrap_err();
+    // Once for the text and once for the footnote, which says so.
     assert!(
-        found.len() == 1 && found[0].contains("\"ordr\""),
+        found.len() == 2
+            && found.iter().all(|m| m.contains("\"ordr\""))
+            && found[1].contains("{{order}} (in a footnote)"),
         "{found:?}"
     );
     one_problem(

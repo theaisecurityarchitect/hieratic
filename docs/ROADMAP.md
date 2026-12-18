@@ -72,10 +72,11 @@ exported to PDF by Word, and the pages looked at.
 - [ ] Templates: headers and footers that hold charts, diagrams or text boxes with pictures of their own; picture bullets; fonts stored in the template; more than the last section of the template
 - [x] Data in a document written as JSON, in the language of Medu: placeholders, calculating, formats by language, `let`, `each`, `if`, components, data and tables from outside (`--data`, `--csv`), `expand`, within limits
 - [x] Change an existing DOCX and leave everything else in it untouched (`edit`, `changes`): fill the placeholders in its text with the same language, repeat rows, paragraphs and whole parts, keep or leave out parts by condition; exchange texts and keep their format
-- [ ] Changes that name a place in the file: the text of a bookmark, of a content control by its tag, of a table cell; new paragraphs and tables before or after a place; removing a part
+- [x] Changes that name a place in the file: the text of a bookmark, of a content control by its tag or title (text, choice, tick), of the cells of a table row; rows added and taken out; the text of a paragraph, paragraphs added in the look of another, paragraphs and tables taken out
+- [ ] New tables, lists, pictures and other blocks in an existing file, written as in a new document; changes in headers and footers by place; the old form fields of Word; content controls that show a stored value
 - [ ] Other pictures in the file; pictures as values; placeholders in the text of charts and diagrams
 - [ ] Changes that Word shows as tracked, with an author; accepting and rejecting the tracked changes of a file
-- [ ] Reading a file: `inspect` lists its headings, bookmarks, content controls, placeholders and tables, so that changes can be written
+- [x] Reading a file: `inspect` lists its paragraphs and tables by number, the rows of its tables, its bookmarks, content controls and placeholders, so that changes can be written
 - [ ] Good own templates: letter, offer, contract, report, minutes, CV, invoice (today: examples for a letter, a contract and a report)
 
 ## 7. Quality

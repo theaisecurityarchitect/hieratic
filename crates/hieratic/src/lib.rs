@@ -27,6 +27,7 @@ pub mod format;
 pub mod model;
 pub mod numbering;
 pub mod picture;
+pub mod places;
 mod strict;
 pub mod template;
 pub mod values;
@@ -325,6 +326,34 @@ fn write_until(
         )));
     }
     Ok(bytes)
+}
+
+/// Says what an existing Word file holds that changes can name: its
+/// paragraphs and tables by number, the rows of its tables, its
+/// bookmarks, content controls and placeholders. A program reads this
+/// before it writes `changes`.
+///
+/// The file is checked as it is before it is changed, so a file that
+/// would be refused is refused here.
+pub fn inspect(file: &[u8], limits: &Limits) -> Result<serde_json::Value, Error> {
+    let bounds = edit::EditLimits {
+        max_nodes: 2_000_000,
+        max_bytes: limits.max_output_bytes,
+        max_replacements: 0,
+        deadline: deadline(limits),
+    };
+    edit::inspect(file, &bounds).map_err(|troubles| {
+        Error::Invalid(
+            troubles
+                .into_iter()
+                .map(|t| Problem {
+                    path: t.path,
+                    message: t.message,
+                    hint: t.hint,
+                })
+                .collect(),
+        )
+    })
 }
 
 /// The JSON Schema of the document format.

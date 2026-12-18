@@ -5084,6 +5084,11 @@ pub const MAX_REPLACE_OLD: usize = 1000;
 /// The most characters of a text that is put in.
 pub const MAX_REPLACE_NEW: usize = 10_000;
 
+/// The most cells of a row that one change gives texts.
+pub const MAX_CHANGE_CELLS: usize = 63;
+/// The largest number of a block, a table or a row.
+pub const MAX_PLACE: u64 = 1_000_000;
+
 /// One change to a file.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FileChange {
@@ -5091,14 +5096,120 @@ pub struct FileChange {
     pub fill: bool,
     /// Texts to exchange, old for new.
     pub replace: Vec<(String, String)>,
+    /// A change at a place the file names or counts.
+    pub place: Option<crate::places::Step>,
 }
 
 /// The changes to a file, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Changes(pub Vec<FileChange>);
 
+/// The keys of a change, for suggestions.
+const CHANGE_KEYS: &[&str] = &[
+    "fill",
+    "replace",
+    "bookmark",
+    "control",
+    "table",
+    "row",
+    "after_row",
+    "cells",
+    "block",
+    "after",
+    "add",
+    "text",
+    "checked",
+    "remove",
+];
+
+const CHANGE_FORMS: &str = "a change is one of: {\"fill\": true}, {\"replace\": {\"old\": \"new\"}}, {\"bookmark\": \"name\", \"text\": \"…\"}, {\"control\": \"tag\", \"text\": \"…\"}, {\"control\": \"tag\", \"checked\": true}, {\"table\": 1, \"row\": 2, \"cells\": [\"…\"]}, {\"table\": 1, \"row\": 2, \"remove\": true}, {\"table\": 1, \"after_row\": 2, \"add\": [[\"…\"]]}, {\"block\": 3, \"text\": \"…\"}, {\"block\": 3, \"remove\": true}, {\"after\": 3, \"add\": [\"…\"]}";
+
+/// A text that a change puts into the file: a line end in it is a line
+/// break, a tab a tab.
+fn change_text(v: &Value, cx: &mut Cx) -> Option<String> {
+    let Value::String(text) = v else {
+        cx.expected("a text", v);
+        return None;
+    };
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    if text.chars().count() > MAX_REPLACE_NEW {
+        cx.error(
+            format!("a new text has at most {MAX_REPLACE_NEW} characters"),
+            None,
+        );
+        return None;
+    }
+    if text
+        .chars()
+        .any(|c| (c.is_control() && c != '\n' && c != '\t') || hidden_sign(c))
+    {
+        cx.error_hint(
+            "the text holds a sign that cannot be seen",
+            "leave such signs out; a line end and a tab are fine",
+        );
+        return None;
+    }
+    Some(text)
+}
+
+/// The name of a bookmark or a content control.
+fn change_name(v: &Value, what: &str, cx: &mut Cx) -> Option<String> {
+    match v {
+        Value::String(name) if !name.is_empty() && name.chars().count() <= 255 => {
+            Some(name.clone())
+        }
+        _ => {
+            cx.expected(what, v);
+            None
+        }
+    }
+}
+
+/// The number of a block, a table or a row.
+fn change_number(v: &Value, least: u64, cx: &mut Cx) -> Option<usize> {
+    match v.as_u64() {
+        Some(n) if n >= least && n <= MAX_PLACE => usize::try_from(n).ok(),
+        _ => {
+            cx.expected(
+                if least == 0 {
+                    "a whole number from 0: the place to add behind, 0 for the start"
+                } else {
+                    "a whole number from 1, counted in the file as it was handed over"
+                },
+                v,
+            );
+            None
+        }
+    }
+}
+
+/// The texts of the cells of a row; `null` leaves a cell alone.
+fn change_cells(v: &Value, cx: &mut Cx) -> Option<Vec<Option<String>>> {
+    let Value::Array(items) = v else {
+        cx.expected("a list of texts, one for each cell of the row", v);
+        return None;
+    };
+    if items.len() > MAX_CHANGE_CELLS {
+        cx.error(format!("a row has at most {MAX_CHANGE_CELLS} cells"), None);
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut sound = true;
+    for (i, item) in items.iter().enumerate() {
+        cx.index(i, |cx| match item {
+            Value::Null => out.push(None),
+            other => match change_text(other, cx) {
+                Some(text) => out.push(Some(text)),
+                None => sound = false,
+            },
+        });
+    }
+    sound.then_some(out)
+}
+
 impl Decode for Changes {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        use crate::places::Step;
         let Value::Array(items) = v else {
             cx.expected("a list of changes", v);
             return None;
@@ -5121,75 +5232,326 @@ impl Decode for Changes {
                     return;
                 };
                 let mut change = FileChange::default();
-                for (key, value) in map {
-                    cx.key(key, |cx| match key.as_str() {
-                        "fill" => match value {
-                            Value::Bool(on) => change.fill = *on,
-                            _ => cx.expected("true or false", value),
-                        },
-                        "replace" => {
-                            let Value::Object(pairs) = value else {
-                                cx.expected(
-                                    "an object of texts, old to new, such as {\"2026\": \"2027\"}",
-                                    value,
-                                );
-                                return;
-                            };
-                            if pairs.len() > MAX_REPLACE {
-                                cx.error(
-                                    format!("one change exchanges at most {MAX_REPLACE} texts"),
-                                    Some("spread them over several changes".into()),
-                                );
-                                return;
-                            }
-                            for (old, new) in pairs {
-                                cx.key(old, |cx| {
-                                    let Value::String(new) = new else {
-                                        cx.expected("the new text", new);
-                                        return;
-                                    };
-                                    let odd = |c: char| c.is_control() || hidden_sign(c);
-                                    if old.is_empty() {
-                                        cx.error("the text to look for is empty", None);
-                                    } else if old.chars().count() > MAX_REPLACE_OLD {
-                                        cx.error(
-                                            format!(
-                                                "a text to look for has at most {MAX_REPLACE_OLD} characters"
-                                            ),
-                                            None,
-                                        );
-                                    } else if new.chars().count() > MAX_REPLACE_NEW {
-                                        cx.error(
-                                            format!(
-                                                "a new text has at most {MAX_REPLACE_NEW} characters"
-                                            ),
-                                            None,
-                                        );
-                                    } else if old.chars().any(odd) || new.chars().any(odd) {
-                                        cx.error_hint(
-                                            "the texts hold a line end, a tab or a sign that cannot be seen",
-                                            "a text is exchanged within one line of one paragraph; leave such signs out",
-                                        );
-                                    } else {
-                                        change.replace.push((old.clone(), new.clone()));
-                                    }
-                                });
-                            }
-                        }
-                        _ => {
-                            let hint = cx.suggest(key, &["fill", "replace"]);
+                for key in map.keys() {
+                    if !CHANGE_KEYS.contains(&key.as_str()) {
+                        cx.key(key, |cx| {
+                            let hint = cx.suggest(key, CHANGE_KEYS);
                             cx.error(
-                                format!("a change does not have the property \"{}\"", shorten(key)),
-                                hint.or_else(|| Some("a change has \"fill\" or \"replace\"".into())),
+                                format!(
+                                    "a change does not have the property \"{}\"",
+                                    shorten(key)
+                                ),
+                                hint.or_else(|| Some(CHANGE_FORMS.into())),
                             );
+                        });
+                    }
+                }
+                if let Some(value) = map.get("fill") {
+                    cx.key("fill", |cx| match value {
+                        Value::Bool(on) => change.fill = *on,
+                        _ => cx.expected("true or false", value),
+                    });
+                }
+                if let Some(value) = map.get("replace") {
+                    cx.key("replace", |cx| {
+                        let Value::Object(pairs) = value else {
+                            cx.expected(
+                                "an object of texts, old to new, such as {\"2026\": \"2027\"}",
+                                value,
+                            );
+                            return;
+                        };
+                        if pairs.len() > MAX_REPLACE {
+                            cx.error(
+                                format!("one change exchanges at most {MAX_REPLACE} texts"),
+                                Some("spread them over several changes".into()),
+                            );
+                            return;
+                        }
+                        for (old, new) in pairs {
+                            cx.key(old, |cx| {
+                                let Value::String(new) = new else {
+                                    cx.expected("the new text", new);
+                                    return;
+                                };
+                                let odd = |c: char| c.is_control() || hidden_sign(c);
+                                if old.is_empty() {
+                                    cx.error("the text to look for is empty", None);
+                                } else if old.chars().count() > MAX_REPLACE_OLD {
+                                    cx.error(
+                                        format!(
+                                            "a text to look for has at most {MAX_REPLACE_OLD} characters"
+                                        ),
+                                        None,
+                                    );
+                                } else if new.chars().count() > MAX_REPLACE_NEW {
+                                    cx.error(
+                                        format!(
+                                            "a new text has at most {MAX_REPLACE_NEW} characters"
+                                        ),
+                                        None,
+                                    );
+                                } else if old.chars().any(odd) || new.chars().any(odd) {
+                                    cx.error_hint(
+                                        "the texts hold a line end, a tab or a sign that cannot be seen",
+                                        "a text is exchanged within one line of one paragraph; leave such signs out",
+                                    );
+                                } else {
+                                    change.replace.push((old.clone(), new.clone()));
+                                }
+                            });
                         }
                     });
                 }
-                if !change.fill && change.replace.is_empty() && cx.is_ok() {
-                    cx.error_hint(
-                        "the change changes nothing",
-                        "say what to do: {\"fill\": true} or {\"replace\": {\"old\": \"new\"}}",
-                    );
+
+                // The changes that name a place.
+                let read = |key: &str, cx: &mut Cx, f: &mut dyn FnMut(&Value, &mut Cx)| {
+                    if let Some(value) = map.get(key) {
+                        cx.key(key, |cx| f(value, cx));
+                    }
+                };
+                let sound = cx.is_ok();
+                let (mut bookmark, mut control) = (None, None);
+                let (mut table, mut row, mut after_row) = (None, None, None);
+                let (mut block, mut after) = (None, None);
+                let (mut text, mut checked, mut cells) = (None, None, None);
+                let mut remove = false;
+                read("bookmark", cx, &mut |v, cx| {
+                    bookmark = change_name(v, "the name of a bookmark of the file", cx);
+                });
+                read("control", cx, &mut |v, cx| {
+                    control = change_name(v, "the tag or the title of a content control of the file", cx);
+                });
+                read("table", cx, &mut |v, cx| table = change_number(v, 1, cx));
+                read("row", cx, &mut |v, cx| row = change_number(v, 1, cx));
+                read("after_row", cx, &mut |v, cx| after_row = change_number(v, 0, cx));
+                read("block", cx, &mut |v, cx| block = change_number(v, 1, cx));
+                read("after", cx, &mut |v, cx| after = change_number(v, 0, cx));
+                read("text", cx, &mut |v, cx| text = change_text(v, cx));
+                read("cells", cx, &mut |v, cx| cells = change_cells(v, cx));
+                read("checked", cx, &mut |v, cx| match v {
+                    Value::Bool(on) => checked = Some(*on),
+                    _ => cx.expected("true or false", v),
+                });
+                read("remove", cx, &mut |v, cx| match v {
+                    Value::Bool(true) => remove = true,
+                    _ => cx.expected("true", v),
+                });
+                // Which of the forms it is, by the place it names, and
+                // the keys that go with it.
+                let has = |key: &str| map.contains_key(key);
+                let form: Option<(&str, &[&str])> = if has("bookmark") {
+                    Some(("bookmark", &["text"]))
+                } else if has("control") {
+                    Some(("control", &["text", "checked"]))
+                } else if has("table") {
+                    Some(("table", &["row", "after_row", "cells", "remove", "add"]))
+                } else if has("block") {
+                    Some(("block", &["text", "remove"]))
+                } else if has("add") || has("after") {
+                    Some(("add", &["after"]))
+                } else {
+                    None
+                };
+                let mut fits = true;
+                for key in CHANGE_KEYS {
+                    let place_key = !matches!(*key, "fill" | "replace");
+                    let stray = match form {
+                        Some((main, with)) => {
+                            *key != main && !with.contains(key) && (place_key || has(main))
+                        }
+                        None => place_key,
+                    };
+                    if has(key) && stray {
+                        fits = false;
+                        cx.key(key, |cx| {
+                            cx.error(
+                                match form {
+                                    Some((main, _)) => {
+                                        format!("\"{key}\" does not go with \"{main}\" in one change")
+                                    }
+                                    None => format!(
+                                        "\"{key}\" needs a place: the change names none"
+                                    ),
+                                },
+                                Some(CHANGE_FORMS.into()),
+                            );
+                        });
+                    }
+                }
+                let wrong = |cx: &mut Cx, message: &str, hint: &str| {
+                    if cx.is_ok() {
+                        cx.error_hint(message, hint);
+                    }
+                };
+                if fits && sound && cx.is_ok() {
+                    match form {
+                        Some(("bookmark", _)) => match (bookmark, text) {
+                            (Some(name), Some(text)) => {
+                                change.place = Some(Step::Bookmark { name, text });
+                            }
+                            _ => wrong(
+                                cx,
+                                "the change names a bookmark and no text for it",
+                                "write {\"bookmark\": \"name\", \"text\": \"…\"}",
+                            ),
+                        },
+                        Some(("control", _)) => match (control, text, checked) {
+                            (Some(name), Some(text), None) => {
+                                change.place = Some(Step::Control {
+                                    name,
+                                    text: Some(text),
+                                    checked: None,
+                                });
+                            }
+                            (Some(name), None, Some(on)) => {
+                                change.place = Some(Step::Control {
+                                    name,
+                                    text: None,
+                                    checked: Some(on),
+                                });
+                            }
+                            _ => wrong(
+                                cx,
+                                "the change names a content control and needs either a text or a tick for it",
+                                "write {\"control\": \"tag\", \"text\": \"…\"} or {\"control\": \"tag\", \"checked\": true}",
+                            ),
+                        },
+                        Some(("table", _)) => {
+                            let rows = map.get("add").map(|v| {
+                                let mut rows = Vec::new();
+                                cx.key("add", |cx| match v {
+                                    Value::Array(items) if items.len() <= MAX_REPLACE => {
+                                        for (i, item) in items.iter().enumerate() {
+                                            cx.index(i, |cx| {
+                                                if let Some(cells) = change_cells(item, cx) {
+                                                    rows.push(cells);
+                                                }
+                                            });
+                                        }
+                                    }
+                                    Value::Array(_) => cx.error(
+                                        format!("one change adds at most {MAX_REPLACE} rows"),
+                                        Some("spread them over several changes".into()),
+                                    ),
+                                    _ => cx.expected(
+                                        "a list of rows, each a list of texts, such as [[\"Desk\", \"320\"]]",
+                                        v,
+                                    ),
+                                });
+                                rows
+                            });
+                            match (table, row, cells, remove, rows) {
+                                (Some(table), Some(row), Some(cells), false, None)
+                                    if after_row.is_none() =>
+                                {
+                                    change.place = Some(Step::Cells { table, row, cells });
+                                }
+                                (Some(table), Some(row), None, true, None) if after_row.is_none() => {
+                                    change.place = Some(Step::RemoveRow { table, row });
+                                }
+                                (Some(table), None, None, false, Some(rows)) => {
+                                    if cx.is_ok() {
+                                        change.place = Some(Step::AddRows {
+                                            table,
+                                            after: after_row,
+                                            rows,
+                                        });
+                                    }
+                                }
+                                _ => wrong(
+                                    cx,
+                                    "the change names a table and does not say one thing to do with it",
+                                    "write {\"table\": 1, \"row\": 2, \"cells\": [\"…\"]}, {\"table\": 1, \"row\": 2, \"remove\": true} or {\"table\": 1, \"after_row\": 2, \"add\": [[\"…\"]]}",
+                                ),
+                            }
+                        }
+                        Some(("block", _)) => match (block, text, remove) {
+                            (Some(block), Some(text), false) => {
+                                change.place = Some(Step::BlockText { block, text });
+                            }
+                            (Some(block), None, true) => {
+                                change.place = Some(Step::RemoveBlock { block });
+                            }
+                            _ => wrong(
+                                cx,
+                                "the change names a block and needs either a text for it or \"remove\"",
+                                "write {\"block\": 3, \"text\": \"…\"} or {\"block\": 3, \"remove\": true}",
+                            ),
+                        },
+                        Some(_) => {
+                            let mut paragraphs = Vec::new();
+                            match map.get("add") {
+                                Some(Value::Array(items)) if items.len() <= MAX_REPLACE => {
+                                    cx.key("add", |cx| {
+                                        for (i, item) in items.iter().enumerate() {
+                                            cx.index(i, |cx| match item {
+                                                Value::Object(p) => {
+                                                    let mut like = None;
+                                                    let mut text = None;
+                                                    for (key, value) in p {
+                                                        cx.key(key, |cx| match key.as_str() {
+                                                            "text" => text = change_text(value, cx),
+                                                            "like" => {
+                                                                like = change_number(value, 1, cx);
+                                                            }
+                                                            _ => cx.error(
+                                                                format!(
+                                                                    "a new paragraph does not have the property \"{}\"",
+                                                                    shorten(key)
+                                                                ),
+                                                                Some("it has \"text\" and \"like\", the number of the block it is to look like".into()),
+                                                            ),
+                                                        });
+                                                    }
+                                                    match text {
+                                                        Some(text) => paragraphs.push((text, like)),
+                                                        None if cx.is_ok() => cx.error(
+                                                            "the new paragraph has no text",
+                                                            Some("write {\"text\": \"…\", \"like\": 3}".into()),
+                                                        ),
+                                                        None => {}
+                                                    }
+                                                }
+                                                other => {
+                                                    if let Some(text) = change_text(other, cx) {
+                                                        paragraphs.push((text, None));
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    });
+                                }
+                                Some(Value::Array(_)) => cx.key("add", |cx| {
+                                    cx.error(
+                                        format!("one change adds at most {MAX_REPLACE} paragraphs"),
+                                        Some("spread them over several changes".into()),
+                                    );
+                                }),
+                                Some(other) => cx.key("add", |cx| {
+                                    cx.expected(
+                                        "a list of new paragraphs: texts, or {\"text\": \"…\", \"like\": 3}",
+                                        other,
+                                    );
+                                }),
+                                None => wrong(
+                                    cx,
+                                    "\"after\" says where to add, and nothing is added",
+                                    "write {\"after\": 3, \"add\": [\"A new paragraph\"]}",
+                                ),
+                            }
+                            if cx.is_ok() && !paragraphs.is_empty() {
+                                change.place = Some(Step::AddBlocks { after, paragraphs });
+                            } else if cx.is_ok() && has("add") {
+                                wrong(cx, "nothing is added", "give at least one text in \"add\"");
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                if !change.fill && change.replace.is_empty() && change.place.is_none() && cx.is_ok()
+                {
+                    cx.error_hint("the change changes nothing", CHANGE_FORMS);
                 }
                 out.push(change);
             });
@@ -5198,11 +5560,20 @@ impl Decode for Changes {
     }
 
     fn schema(_: &mut Defs) -> Value {
+        let text = json!({ "type": "string", "maxLength": MAX_REPLACE_NEW });
+        let number = json!({ "type": "integer", "minimum": 1, "maximum": MAX_PLACE });
+        let behind = json!({ "type": "integer", "minimum": 0, "maximum": MAX_PLACE });
+        let cells = json!({
+            "type": "array",
+            "maxItems": MAX_CHANGE_CELLS,
+            "items": { "type": ["string", "null"] }
+        });
         json!({
             "type": "array",
             "maxItems": MAX_CHANGES,
             "items": {
                 "type": "object",
+                "description": "One thing to do with the file. Numbers of blocks, tables and rows count from 1 in the file as it was handed over; `hieratic inspect` lists them.",
                 "properties": {
                     "fill": {
                         "type": "boolean",
@@ -5213,7 +5584,50 @@ impl Decode for Changes {
                         "description": "Texts to exchange, old to new, wherever they stand in the text of the file. The format stays.",
                         "additionalProperties": { "type": "string" },
                         "maxProperties": MAX_REPLACE
-                    }
+                    },
+                    "bookmark": {
+                        "type": "string",
+                        "description": "The name of a bookmark; with `text`, the new text between its two ends."
+                    },
+                    "control": {
+                        "type": "string",
+                        "description": "The tag, or else the title, of content controls; with `text` their new text (for a list, one of its choices), with `checked` the tick of a checkbox."
+                    },
+                    "table": {
+                        "description": "The number of a table; with `row` and `cells`, `row` and `remove`, or `add`.",
+                        "type": "integer", "minimum": 1, "maximum": MAX_PLACE
+                    },
+                    "row": number,
+                    "after_row": {
+                        "description": "The row new rows go behind; 0 for the start, without it at the end.",
+                        "type": "integer", "minimum": 0, "maximum": MAX_PLACE
+                    },
+                    "cells": cells,
+                    "block": {
+                        "description": "The number of a paragraph or a table of the text; with `text` (a paragraph) or `remove`.",
+                        "type": "integer", "minimum": 1, "maximum": MAX_PLACE
+                    },
+                    "after": behind,
+                    "add": {
+                        "description": "With `table`: new rows, each a list of texts. Otherwise new paragraphs: texts, or {\"text\": …, \"like\": n} for a paragraph that looks like block n.",
+                        "type": "array",
+                        "maxItems": MAX_REPLACE,
+                        "items": {
+                            "anyOf": [
+                                { "type": "string", "maxLength": MAX_REPLACE_NEW },
+                                {
+                                    "type": "object",
+                                    "properties": { "text": text, "like": number },
+                                    "required": ["text"],
+                                    "additionalProperties": false
+                                },
+                                cells
+                            ]
+                        }
+                    },
+                    "text": text,
+                    "checked": { "type": "boolean" },
+                    "remove": { "const": true }
                 },
                 "additionalProperties": false
             }
@@ -5453,7 +5867,13 @@ impl Document {
                 ));
             }
             if !change.replace.is_empty() {
-                job.replace.push((change.replace.clone(), path));
+                job.steps.push((
+                    crate::places::Step::Replace(change.replace.clone()),
+                    path.clone(),
+                ));
+            }
+            if let Some(step) = &change.place {
+                job.steps.push((step.clone(), path));
             }
         }
         let bounds = crate::edit::EditLimits {

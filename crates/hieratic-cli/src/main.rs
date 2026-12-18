@@ -1,4 +1,5 @@
-//! The command line program: `render`, `check` and `schema`.
+//! The command line program: `render`, `check`, `expand`, `inspect` and
+//! `schema`.
 
 use std::io::{Read, Write};
 use std::process::ExitCode;
@@ -12,6 +13,7 @@ Usage:
   hieratic render <input.json> -o <output.docx>   write a DOCX file
   hieratic check  <input.json>                    list what is wrong, write nothing
   hieratic expand <input.json>                    print the document with its data filled in
+  hieratic inspect <file.docx>                    print what a Word file holds that changes can name
   hieratic schema                                 print the JSON Schema of the format
 
 Use \"-\" as the input to read from standard input, and as the output to
@@ -459,9 +461,26 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 }
             }
         }
-        "" => Err("say what to do: render, check, expand or schema".into()),
+        "inspect" => {
+            let input = args.input.ok_or("inspect needs a Word file")?;
+            if !args.files.is_empty() || options.data.is_some() {
+                return Err("inspect takes one Word file and nothing else".into());
+            }
+            let file = read_input(&input, limits.max_input_bytes)?;
+            match hieratic::inspect(&file, limits) {
+                Ok(found) => {
+                    print(&format!("{found:#}\n"))?;
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(e) => {
+                    report(&e.problems(), args.json, false)?;
+                    Ok(ExitCode::from(1))
+                }
+            }
+        }
+        "" => Err("say what to do: render, check, expand, inspect or schema".into()),
         other => Err(format!(
-            "unknown command {other}; there are render, check, expand and schema"
+            "unknown command {other}; there are render, check, expand, inspect and schema"
         )),
     }
 }
