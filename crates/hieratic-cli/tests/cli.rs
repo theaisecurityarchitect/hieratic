@@ -243,5 +243,31 @@ fn pictures_are_handed_over_by_name() {
     assert!(err.contains("cannot read /nonexistent/x.png"), "{err}");
     let (code, _, _) = run(&["render", "-", "-o", "-", "--file"], doc);
     assert_eq!(code, 2);
+    // A name without a path says what is missing.
+    let (code, _, err) = run(&["render", "-", "-o", "-", "--file", "logo="], doc);
+    assert_eq!(code, 2);
+    assert!(err.contains("no path follows"), "{err}");
+    // A file whose own name has a "=" is taken whole.
+    std::fs::write(
+        dir.join("a=b.png"),
+        hieratic::picture::solid_png(8, 4, [0, 0, 0, 255]),
+    )
+    .unwrap();
+    let input = dir.join("in.json");
+    std::fs::write(
+        &input,
+        br#"{"hieratic": 1, "content": [{"type": "image", "src": "a=b.png"}]}"#,
+    )
+    .unwrap();
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_hieratic"))
+        .args(["check", "in.json", "--file", "a=b.png"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }

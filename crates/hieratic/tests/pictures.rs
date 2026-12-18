@@ -238,7 +238,7 @@ fn svg_with_and_without_a_bitmap() {
     );
     refused(
         r#"[{"type": "image", "src": "mark.svg", "fallback": "mark.svg"}]"#,
-        "not another SVG",
+        "a PNG or a JPEG",
     );
 }
 
@@ -332,7 +332,7 @@ fn what_is_wrong_with_a_picture_is_said() {
     files.insert("x.webp", b"RIFF\0\0\0\0WEBPVP8 ".to_vec());
     files.insert(
         "script.svg",
-        br#"<svg viewBox="0 0 1 1"><script>alert(1)</script></svg>"#.to_vec(),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><script>alert(1)</script></svg>"#.to_vec(),
     );
     let options = Options {
         files,

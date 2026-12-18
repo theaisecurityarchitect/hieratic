@@ -1,11 +1,12 @@
 {
   "hieratic": 1,
-  "info": {"title": "Service Agreement", "author": "Nordlicht Systems Ltd", "subject": "Maintenance of the office network", "keywords": ["contract", "maintenance"]},
+  "info": {"title": "Service Agreement", "author": "Nordlicht Systems Ltd", "subject": "Maintenance of the office network", "keywords": ["contract", "maintenance"], "custom": {"Contract number": "NS-2026-0417", "Version": 3, "Signed": false}},
   "lang": "en-GB",
   "justify": true,
   "hyphenate": true,
   "theme": {"body_font": "Georgia", "heading_font": "Georgia", "accent1": "#1a1a1a"},
   "page": {
+    "watermark": "DRAFT",
     "margin": {"x": "28mm", "top": "28mm", "bottom": "30mm"},
     "footer": {"type": "paragraph", "align": "center", "size": 9, "color": "#555555", "text": ["Service Agreement · Page ", {"type": "page_number"}, " of ", {"type": "page_count"}]}
   },

@@ -89,6 +89,9 @@ pub struct Cx {
     pub figure_kinds: std::collections::BTreeSet<String>,
     /// The lists of figures: where each stands and the kind it names.
     pub figure_lists: Vec<(String, String)>,
+    /// The fields that show a property: where each stands and the
+    /// property it names.
+    pub property_fields: Vec<(String, String)>,
 }
 
 /// A picture that was found: its bytes and what was read from them.
@@ -136,6 +139,7 @@ impl Cx {
             in_figure: false,
             figure_kinds: std::collections::BTreeSet::new(),
             figure_lists: Vec::new(),
+            property_fields: Vec::new(),
             pictures: Pictures {
                 max_bytes: 32 << 20,
                 max_side: 20_000,
@@ -614,14 +618,17 @@ pub fn object_schema<T: Object>(defs: &mut Defs, doc: &str) -> Value {
 }
 
 /// Adds a description to a schema. A reference is wrapped so that the
-/// description is not lost.
+/// description is not lost; a type written out in place takes the
+/// description of the property.
 pub fn described(schema: Value, doc: &str) -> Value {
     let doc = doc.trim();
     if doc.is_empty() {
         return schema;
     }
     match schema {
-        Value::Object(mut m) if !m.contains_key("$ref") && !m.contains_key("description") => {
+        // What is said about the property is closer to the point than
+        // what is said about its type in general.
+        Value::Object(mut m) if !m.contains_key("$ref") => {
             m.insert("description".into(), doc.into());
             Value::Object(m)
         }

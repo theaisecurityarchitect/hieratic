@@ -71,13 +71,27 @@ hieratic check minutes.json          # lists what is wrong, writes nothing
 | Property | Meaning |
 | --- | --- |
 | `hieratic` | The version of the format. Must be `1`. |
-| `info` | `title`, `subject`, `author`, `keywords`, `description`, `category`, `company`, `date`. Stored as document properties. No date is stored unless one is given, so that the same input gives the same bytes. |
+| `info` | `title`, `subject`, `author`, `keywords`, `description`, `category`, `company`, `date`. Stored as document properties. No date is stored unless one is given, so that the same input gives the same bytes. `custom` holds properties of your own, see below. |
 | `page` | The page setup, see [Pages](#pages). |
 | `theme` | `body_font`, `heading_font`, the colours `dark1`, `light1`, `dark2`, `light2`, `accent1` to `accent6`, `hyperlink`, `followed_hyperlink`, and a `name`. |
 | `styles` | Styles by name, see [Styles](#styles). |
 | `footnotes`, `endnotes` | How the notes are numbered and where they stand, see [Notes](#notes). |
+| `protect` | What readers may still do: `"read_only"`, `"comments"`, `"tracked_changes"` or `"forms"`. It carries no password: it keeps a reader from changing the document by accident, and anyone can switch it off in Word. It is not a way to keep something secret or unchanged. |
+| `track_changes` | `true` makes Word track every change made from now on. |
 | `content` | The content. |
 | text and paragraph properties | Set at the document, they are the defaults of the whole document, for example `"font"`, `"size"`, `"lang"`, `"line_spacing"`, `"justify"`. |
+
+Properties of your own are given by name in `custom` of `info`: a text, a
+number, `true` or `false`, or a date as `{"date": "2026-01-31"}`.
+
+```json
+"info": {"title": "Offer", "custom": {"Project": "Atlas", "Revision": 7, "Due": {"date": "2027-01-31"}}}
+```
+
+Word lists them with the properties of the file, and the field `property`
+shows one in the text. A document has at most 200 of them; a name and a text
+have up to 255 characters, and names that differ only in capital letters are
+one name to Word.
 
 ## Text properties
 
@@ -242,10 +256,11 @@ of a paragraph it stands in the line like a letter.
 | `width`, `height` | A length; the width also as a share of the space, such as `"50%"`. Without a size a picture has its own, by the resolution the file states (72 dpi if it states none), and is made smaller if it does not fit. With one of the two the other follows. |
 | `fit` | With both: `"cover"` (default) fills the area and cuts off what is too much, `"contain"` shows everything, `"stretch"` distorts. |
 | `crop` | What is cut off first, in percent of the picture: `{"left": 10, "top": 5}`. Word keeps the whole picture, so the cut can be undone there. |
-| `alt` | A description for those who cannot see the picture. `"decorative": true` marks a picture that is passed over when the document is read aloud. |
-| `align`, `above`, `below` | For a picture that is a block: where it stands, and the space around it. |
+| `alt` | A description for those who cannot see the picture. `"decorative": true` marks a picture that is passed over when the document is read aloud; such a picture has no `alt`. |
+| `align`, `above`, `below` | For a picture that is a block and stands in the text: where it stands, and the space around it. |
 | `stroke` | A line around the picture. |
 | `rotate` | A turn clockwise, in degrees. |
+| `opacity` | How much of the picture shows, from 0 to 1. Less lets what lies behind shine through. |
 | `fallback` | For an SVG: a PNG or JPEG for programs that cannot show SVG (Word before 2016), named like `src`. Without it they show nothing in its place. |
 
 A picture floats, with the text around it, when it says how the text meets
@@ -263,9 +278,36 @@ A floating picture hangs on the paragraph it is written in. As a block of its
 own it gets a paragraph that takes next to no room. Pictures in notes cannot
 float.
 
-An SVG is read before it is taken: one with a script, an event handler,
-foreign content, a document type, or an address that points outside the file
-is refused. Bitmaps are not decoded, only measured.
+A share such as `"50%"` is a share of the room the picture stands in: the
+column of its section, less the indents of its paragraph, of a quote and of a
+list. A picture without a size is made to fit the width and the height of
+the page of its section. Word takes pictures up to 22 inches; a larger one is
+made smaller as a whole.
+
+On the command line, `--file logo=path/to/file.png` parts name and path at
+the first `=`. If the whole text is the path of a file, it is taken whole,
+under its file name. A later `--file` with the same name takes the place of
+an earlier one. All files together may have 512 MiB.
+
+An SVG is read before it is taken, and only what draws is let through:
+
+- Only elements of SVG that draw: shapes, text, groups, gradients, patterns,
+  clipping, masks, filters, `use`, `image`, `style`. Scripts, animations
+  (`set`, `animate`), links (`a`), `foreignObject` and anything from another
+  language such as HTML are refused. Notes that drawing programs leave in
+  their own namespaces (Inkscape, Illustrator, Sketch, Figma, RDF) may stay.
+- Every address points into the picture itself (`#name`, `url(#name)`). An
+  `image` inside may carry a PNG, JPEG or GIF as a `data:` address, nothing
+  else.
+- No event handlers, no `xml:base`, no document type (remove the
+  `<!DOCTYPE …>` line), no processing instructions, and no encoding other
+  than UTF-8.
+- A style sheet has no `@` rules and no backslashes, and no attribute has a
+  backslash: both can hide an address from a check.
+- The first element says `xmlns="http://www.w3.org/2000/svg"`.
+
+Bitmaps are not decoded, only measured. One that is cut off (a PNG without
+its end, a JPEG without its last marker) is refused.
 
 ## Inline elements
 
@@ -329,6 +371,7 @@ to date.
 | `author`, `title`, `subject`, `keywords`, `company` | The properties of the document (`info`). |
 | `file_name` | The name of the file. |
 | `section`, `section_pages` | The number of the section, and how many pages it has. |
+| `property` | A property of the document's own: `{"type": "field", "name": "property", "property": "Project"}`. The property must stand in `custom` of `info`. |
 
 Dates and times take a `format` in Word's own notation, such as
 `"d MMMM yyyy"` or `"yyyy-MM-dd HH:mm"`.
@@ -424,6 +467,8 @@ first page of the document alone.
 | `numbering`, `number_start`, `number_align` | How pages are numbered (`"1"`, `"i"`, `"I"`, `"a"`, `"A"`) and from which number. Without a footer, the page gets one with the page number. |
 | `line_numbers` | `true`, or an object with `every`, `start`, `distance` and `restart` (`"page"`, `"section"`, `"never"`). |
 | `stroke` | A border around the page. |
+| `fill` | The colour of the paper. It holds for the whole document, so a section cannot set it. Word shows it on screen; it prints it, and puts it into a PDF, only when "Print background colors and images" is switched on in Word. |
+| `watermark` | What lies behind the text of every page, see below. `false` in a section takes it away there. |
 | `valign` | Where the text stands between top and bottom: `"top"`, `"middle"`, `"bottom"`. |
 | `start` | For sections: `"page"`, `"continuous"`, `"even"`, `"odd"`, `"column"`. |
 
@@ -488,6 +533,32 @@ the program build something huge in memory. The time covers reading and
 writing together. A UTF-8 byte order mark at the start of the input is
 skipped.
 
+### Watermarks
+
+```json
+"page": {"watermark": "DRAFT"}
+"page": {"watermark": {"text": "Confidential", "color": "red", "opacity": 0.25, "rotate": 0}}
+"page": {"watermark": {"src": "logo.png", "width": "60%", "opacity": 0.15}}
+```
+
+A text is set in the middle between the margins, rising to the right, in
+silver, half clear, and as large as fits. An object can say more:
+
+| Property | Meaning |
+| --- | --- |
+| `text` | The text: one line of up to 200 characters. |
+| `font`, `bold`, `italic` | The letters. The font of the document by default. |
+| `size` | The height of the letters. Without it the text is as large as fits between the margins. |
+| `color`, `opacity` | Silver and 0.5 by default. |
+| `rotate` | A turn clockwise, in degrees: -45 by default, 0 sets the text level. |
+| `src` | In place of `text`: a picture, named like any picture. It takes `width`, `height`, `fit`, `opacity`, `rotate`, `crop` and `fallback`. |
+
+Word keeps watermarks in the headers. A page without a header gets an empty
+one, and next to a header's own content the watermark hangs on a paragraph
+one point high. Hieratic does not measure letters: the width of the text is
+estimated, and Word fits the letters into it, so they can come out a little
+wider or narrower than in the font.
+
 ## Where the words differ from Medu
 
 Hieratic uses the words of Medu, the PDF sibling, wherever the meaning is the
@@ -508,7 +579,9 @@ Word document is:
   down, repeated footer rows of a table, a line over the text, gaps between the
   cells of a table.
 - Not there yet: the drawing elements (`rect`, `ellipse`, `line`, `box`,
-  `stack`, `pad`, `grid`), `terms`, `repeat`, and the paper colour.
+  `stack`, `pad`, `grid`), `terms`, `repeat`, and content behind or in front
+  of the page (`background`, `foreground`). The paper colour is `fill` in
+  `page`, as in Medu, but for the whole document only.
 - A `ref` has no `supplement` of its own: Word shows the caption's own
   words ("Table 1"). Its `form` knows `"number"` and `"text"` besides
   `"normal"` and `"page"`.
@@ -519,5 +592,8 @@ Word document is:
   Word and PDF can hold. It has no `scaling`. Only here it can float
   (`wrap`, `x`, `y`), be cut (`crop`), turned and framed.
 - A `quote` is always a block.
-- Only here: `section`, `tab`, `field`, `footnote`, `endnote`, their settings,
-  styles, the theme, headers for first and even pages, line numbers.
+- A `footnote` is in both. Here it also takes `text` for a note of one
+  paragraph, and its numbering is set once for the document in `footnotes`.
+- Only here: `section`, `tab`, `field`, `endnote`, the settings of notes,
+  styles, the theme, headers for first and even pages, line numbers,
+  `watermark`, `protect`, `track_changes`, and `custom` properties.

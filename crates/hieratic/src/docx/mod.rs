@@ -27,6 +27,9 @@ pub const NAMESPACES: &[(&str, &str)] = &[
         "xmlns:wp",
         "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
     ),
+    // The older drawing language, which Word still uses for watermarks.
+    ("xmlns:v", "urn:schemas-microsoft-com:vml"),
+    ("xmlns:o", "urn:schemas-microsoft-com:office:office"),
 ];
 
 /// Relationship types.
@@ -34,6 +37,9 @@ pub mod rel {
     /// The main document.
     pub const DOCUMENT: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+    /// The properties of the document's own.
+    pub const CUSTOM: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties";
     /// Core properties.
     pub const CORE: &str =
         "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
@@ -151,7 +157,15 @@ pub fn write(
     let mut inner = Xml::fragment();
     body.body(&mut inner, &mut doc_rels);
     let mut x = Xml::new();
-    x.open("w:document", NAMESPACES).open("w:body", &[]);
+    x.open("w:document", NAMESPACES);
+    if let Some(fill) = doc.page.fill.filter(|c| *c != crate::values::Color::Auto) {
+        let hex = fill.hex_string(&doc.theme);
+        match fill.theme_name() {
+            Some(name) => x.empty("w:background", &[("w:color", &hex), ("w:themeColor", name)]),
+            None => x.empty("w:background", &[("w:color", &hex)]),
+        };
+    }
+    x.open("w:body", &[]);
     x.raw(&inner.finish());
     x.close("w:body").close("w:document");
     let document = x.finish();
@@ -246,6 +260,13 @@ pub fn write(
             "application/vnd.openxmlformats-officedocument.extended-properties+xml".into(),
         ),
     ];
+    let custom = !doc.info.custom.is_empty();
+    if custom {
+        overrides.push((
+            "/docProps/custom.xml".into(),
+            "application/vnd.openxmlformats-officedocument.custom-properties+xml".into(),
+        ));
+    }
     if has_numbering {
         overrides.push((
             "/word/numbering.xml".into(),
@@ -271,6 +292,9 @@ pub fn write(
     root_rels.add(rel::DOCUMENT, "word/document.xml", false);
     root_rels.add(rel::CORE, "docProps/core.xml", false);
     root_rels.add(rel::APP, "docProps/app.xml", false);
+    if custom {
+        root_rels.add(rel::CUSTOM, "docProps/custom.xml", false);
+    }
 
     let mut zip = ZipWriter::new();
     zip.max_bytes = max_bytes;
@@ -321,6 +345,9 @@ pub fn write(
     }
     zip.add("docProps/core.xml", core_props(doc).as_bytes())?;
     zip.add("docProps/app.xml", app_props(doc).as_bytes())?;
+    if custom {
+        zip.add("docProps/custom.xml", custom_props(doc).as_bytes())?;
+    }
     zip.finish()
 }
 
@@ -407,8 +434,32 @@ fn settings(doc: &Document, even_headers: bool, footnotes: bool, endnotes: bool)
             "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
         )],
     );
+    if doc
+        .page
+        .fill
+        .is_some_and(|c| c != crate::values::Color::Auto)
+    {
+        // Without this Word keeps the colour of the paper to itself.
+        x.empty("w:displayBackgroundShape", &[]);
+    }
     if doc.page.two_sided == Some(true) {
         x.empty("w:mirrorMargins", &[]);
+    }
+    if doc.track_changes {
+        x.empty("w:trackRevisions", &[]);
+    }
+    if let Some(protect) = doc.protect {
+        use crate::model::Protect as P;
+        let edit = match protect {
+            P::ReadOnly => "readOnly",
+            P::Comments => "comments",
+            P::TrackedChanges => "trackedChanges",
+            P::Forms => "forms",
+        };
+        x.empty(
+            "w:documentProtection",
+            &[("w:edit", edit), ("w:enforcement", "1")],
+        );
     }
     x.val("w:defaultTabStop", 720);
     if doc.par.hyphenate == Some(true) {
@@ -614,6 +665,46 @@ fn core_props(doc: &Document) -> String {
         x.leaf("dcterms:modified", &[("xsi:type", "dcterms:W3CDTF")], &date);
     }
     x.close("cp:coreProperties");
+    x.finish()
+}
+
+/// The properties of the document's own.
+fn custom_props(doc: &Document) -> String {
+    use crate::model::CustomValue as V;
+    let mut x = Xml::new();
+    x.open(
+        "Properties",
+        &[
+            (
+                "xmlns",
+                "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties",
+            ),
+            (
+                "xmlns:vt",
+                "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes",
+            ),
+        ],
+    );
+    // The numbers 0 and 1 are taken.
+    for (pid, (name, value)) in (2..).zip(&doc.info.custom) {
+        x.open(
+            "property",
+            &[
+                ("fmtid", "{D5CDD505-2E9C-101B-9397-08002B2CF9AE}"),
+                ("pid", &pid.to_string()),
+                ("name", name),
+            ],
+        );
+        match value {
+            V::Text(s) => x.leaf("vt:lpwstr", &[], s),
+            V::Int(n) => x.leaf("vt:i4", &[], &n.to_string()),
+            V::Number(n) => x.leaf("vt:r8", &[], &n.to_string()),
+            V::Bool(b) => x.leaf("vt:bool", &[], if *b { "true" } else { "false" }),
+            V::Date(d) => x.leaf("vt:filetime", &[], d),
+        };
+        x.close("property");
+    }
+    x.close("Properties");
     x.finish()
 }
 

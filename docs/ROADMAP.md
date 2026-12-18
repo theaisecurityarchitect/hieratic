@@ -14,7 +14,7 @@ exported to PDF by Word, and the pages looked at.
 - [ ] Coverage-guided fuzzing
 - [x] The same input gives the same bytes
 - [x] Files open without a repair message in Word (checked with the six examples)
-- [x] An independent critical review of the stage, every finding fixed and kept as a test (done for the foundation and for notes, fields, references and figures; due again for pictures and each later stage)
+- [x] An independent critical review of the stage, every finding fixed and kept as a test (done for the foundation, for notes, fields, references and figures, and for pictures; due again for each later stage)
 - [ ] The same check in LibreOffice and Pages
 - [ ] Validated against the published schemas (today: an own structural check of parts, references and element order in the tests)
 - [x] The common words for content are the same as in Medu where the meaning is the same; the differences are listed in the format reference (compared for everything built so far; to be repeated with pictures and drawing)
@@ -36,12 +36,14 @@ exported to PDF by Word, and the pages looked at.
 - [x] Headers and footers: first page, odd and even, page numbers
 - [x] More fields: date and time with a format, file name, author, title and the other properties, section and its pages, the heading of the page
 - [x] Page and column breaks, line numbers, page borders, vertical alignment
-- [ ] Watermarks, page backgrounds, cover pages
+- [x] Watermarks: a text or a picture behind every page, by section
+- [x] The colour of the paper (shown on screen; printed only if Word is told to)
+- [ ] Content behind and in front of the page; cover pages
 
 ## 4. Elements
 - [x] Tables: widths, merged cells, repeated headers, borders, shading, alignment, nested tables
 - [x] Pictures (PNG, JPEG, GIF, BMP): in the line and floating, wrapping, sizing, cropping, turning, a frame, alternative text and decorative pictures; handed over by the caller or carried in the JSON
-- [x] SVG with a bitmap for older programs, refused if it holds scripts or points outside itself (the bitmap is supplied by the caller; Hieratic does not draw SVG itself)
+- [x] SVG with a bitmap for older programs; only elements that draw are let through, and nothing that points outside the file (the bitmap is supplied by the caller; Hieratic does not draw SVG itself)
 - [ ] Pictures linked to an address; pictures as the fill of shapes
 - [ ] Shapes, groups, charts that can be edited, with their data embedded
 - [x] Bookmarks and links, inside the document and to the web
@@ -54,10 +56,13 @@ exported to PDF by Word, and the pages looked at.
 - [ ] Citations and bibliography
 
 ## 5. Working together
-- [ ] Comments, tracked changes, document protection
+- [x] Document protection without a password (read only, comments, tracked changes, forms); tracking switched on
+- [ ] Comments, tracked changes written into the document
+- [ ] Protection with a password
 - [ ] Content controls and form fields: text, choice, date, check box
 - [x] Document properties
-- [ ] Custom properties, mail merge fields
+- [x] Custom properties, and a field that shows one
+- [ ] Mail merge fields
 
 ## 6. Templates and existing files
 - [ ] Company templates: start from a given DOCX or DOTX and use its styles, header and logo

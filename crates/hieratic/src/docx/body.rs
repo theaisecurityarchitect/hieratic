@@ -9,7 +9,7 @@ use crate::docx::styles::{HEADING_NUM_ID, Styles};
 use crate::docx::{Rels, rel};
 use crate::model::{
     Block, Case, Cell, Code, Divider, Document, Figure, Heading, Highlight, Inl, Inline, Link,
-    PageSetup, Par, ParProps, Quote, Row, Script, Slot, Space, Table, TextProps, Toc,
+    PageSetup, Par, ParProps, Quote, Row, Script, Slot, Space, Table, TextProps, Toc, Watermark,
 };
 use crate::numbering::Pattern;
 use crate::values::{
@@ -193,6 +193,12 @@ pub struct Body<'a> {
     pub media: Vec<Media>,
     /// Where a picture is in `media`: by the place of its bytes in
     /// memory, which is quick, and by the bytes themselves.
+    /// The width of a column and the height of the text area of the
+    /// section being written, in twips.
+    section: (i32, i32),
+    // The place of bytes in memory names them only while they are kept:
+    // every entry of `media` holds on to its bytes, and the document that
+    // holds the rest outlives this writer.
     media_by_place: BTreeMap<usize, usize>,
     media_by_content: BTreeMap<std::sync::Arc<[u8]>, usize>,
     /// A bitmap of one clear pixel, for an SVG that brings no fallback.
@@ -477,6 +483,7 @@ impl<'a> Body<'a> {
                 }))
                 .any(|p| p.even_header.is_some() || p.even_footer.is_some()),
             media: Vec::new(),
+            section: section_room(&doc.page),
             media_by_place: BTreeMap::new(),
             media_by_content: BTreeMap::new(),
             clear_pixel: None,
@@ -531,6 +538,7 @@ impl<'a> Body<'a> {
         for (i, (setup, blocks)) in parts.into_iter().enumerate() {
             let last = i + 1 == count;
             let sect = self.sect_pr(&setup, rels, i == 0);
+            self.section = section_room(&setup);
             let cx = BlockCx {
                 avail: setup.column_width(),
                 ..BlockCx::default()
@@ -603,10 +611,18 @@ impl<'a> Body<'a> {
         self.page_break = false;
         self.col_break = false;
         let after_table = std::mem::take(&mut self.after_table);
+        let section = std::mem::replace(&mut self.section, section_room(setup));
         self.blocks(&mut inner, &mut rels, &content.0, &cx, None);
         self.after_table = after_table;
         (self.page_break, self.col_break) = breaks;
-        if inner.is_empty() || ends_without_paragraph(&content.0) {
+        let mark = match &setup.watermark {
+            Some(mark) if header && *mark != Watermark::None => Some(mark),
+            _ => None,
+        };
+        // A part ends with a paragraph. The one that carries a watermark
+        // will do when there is nothing else.
+        let alone = inner.is_empty() && mark.is_some();
+        if !alone && (inner.is_empty() || ends_without_paragraph(&content.0)) {
             inner.open("w:p", &[]).open("w:pPr", &[]);
             inner.val("w:pStyle", if header { "Header" } else { "Footer" });
             inner.close("w:pPr").close("w:p");
@@ -614,9 +630,37 @@ impl<'a> Body<'a> {
         let root = if header { "w:hdr" } else { "w:ftr" };
         let mut x = Xml::new();
         x.open(root, crate::docx::NAMESPACES);
+        if let Some(mark) = mark {
+            // The watermark hangs on a paragraph of the header. Next to
+            // other content that paragraph takes next to no room.
+            x.open("w:p", &[]).open("w:pPr", &[]);
+            x.val("w:pStyle", "Header");
+            if !inner.is_empty() {
+                x.empty(
+                    "w:spacing",
+                    &[
+                        ("w:before", "0"),
+                        ("w:after", "0"),
+                        ("w:line", "20"),
+                        ("w:lineRule", "exact"),
+                    ],
+                );
+            }
+            x.close("w:pPr");
+            match mark {
+                Watermark::Picture(p) => {
+                    self.avail = width;
+                    self.picture(&mut x, &mut rels, p);
+                }
+                Watermark::Text(t) => watermark_text(&mut x, t, setup, self.doc),
+                Watermark::None => {}
+            }
+            x.close("w:p");
+        }
+        self.section = section;
         x.raw(&inner.finish());
         x.close(root);
-        let xml = x.finish();
+        let mut xml = x.finish();
         // Two parts with the same text may still point at different
         // addresses or pictures.
         let key = format!("{header}{xml}{}", rels.write());
@@ -630,6 +674,8 @@ impl<'a> Body<'a> {
         };
         *counter += 1;
         let n = *counter;
+        // Every watermark shape has a number of its own in the document.
+        xml = xml.replace(WATERMARK_ID, &(2048 + n).to_string());
         let name = format!("word/{}{n}.xml", if header { "header" } else { "footer" });
         self.stored_bytes = self.stored_bytes.saturating_add(xml.len());
         self.extras.push(Extra {
@@ -666,10 +712,12 @@ impl<'a> Body<'a> {
         // needs them: a side that is not given repeats the usual one,
         // otherwise Word leaves it empty.
         let even = self.even_headers;
-        let even_header = setup
-            .even_header
-            .as_ref()
-            .or(setup.header.as_ref().filter(|_| even));
+        // A watermark hangs on the header: a page without one gets an
+        // empty one.
+        let no_header = crate::model::Content(Vec::new());
+        let marked = matches!(&setup.watermark, Some(w) if *w != Watermark::None);
+        let usual_header = setup.header.as_ref().or(marked.then_some(&no_header));
+        let even_header = setup.even_header.as_ref().or(usual_header.filter(|_| even));
         let even_footer = setup.even_footer.as_ref().or(footer.filter(|_| even));
         // The same holds for the first page: Word gives it a header and a
         // footer of its own as soon as one of the two is set.
@@ -677,10 +725,10 @@ impl<'a> Body<'a> {
         let first_header = setup
             .first_header
             .as_ref()
-            .or(setup.header.as_ref().filter(|_| title));
+            .or(usual_header.filter(|_| title));
         let first_footer = setup.first_footer.as_ref().or(footer.filter(|_| title));
         let kinds = [
-            ("default", setup.header.as_ref(), true),
+            ("default", usual_header, true),
             ("first", first_header, true),
             ("even", even_header, true),
             ("default", footer, false),
@@ -966,7 +1014,23 @@ impl<'a> Body<'a> {
         sect: Option<&str>,
     ) {
         let theme = &self.doc.theme;
-        self.avail = cx.avail;
+        // What the paragraph and its style keep free at the sides is not
+        // there for a picture.
+        let twips = |l: Option<Length>| l.map_or(0, |l| l.twips().max(0));
+        let mut kept = twips(par.indent) + twips(par.indent_end);
+        if style == Some("Quote") {
+            let own = self.doc.styles.get("quote").map(|s| &s.par);
+            let side = |given: Option<Length>, set: Option<Length>| {
+                if given.is_some() {
+                    0
+                } else {
+                    twips(set.or(Some(Length::mm(10.0))))
+                }
+            };
+            kept += side(par.indent, own.and_then(|p| p.indent));
+            kept += side(par.indent_end, own.and_then(|p| p.indent_end));
+        }
+        self.avail = (cx.avail - kept).max(20);
         let mut par = par.clone();
         if par.alignment().is_none() {
             par.align = cx.align;
@@ -1320,11 +1384,25 @@ impl<'a> Body<'a> {
                         None => style.clone(),
                     };
                     let text = inner.text.merged(&p.props);
+                    // A floating picture alone in an entry: the line that
+                    // carries the bullet keeps its height.
+                    let usual;
+                    let par = if is_anchor(p) {
+                        usual = ParProps {
+                            line_spacing: None,
+                            above: None,
+                            below: None,
+                            ..p.par.clone()
+                        };
+                        &usual
+                    } else {
+                        &p.par
+                    };
                     self.open_par(
                         x,
                         Some(&style_id),
                         &text,
-                        &p.par,
+                        par,
                         &inner,
                         Some((num_id, depth as u8)),
                         None,
@@ -1477,7 +1555,8 @@ impl<'a> Body<'a> {
         let style_key = if footnote { "footnote" } else { "endnote" };
         let cx = BlockCx {
             style: Some(text_style.to_owned()),
-            avail: self.doc.page.column_width(),
+            // A note is as wide as the column its mark stands in.
+            avail: self.section.0,
             note_size: Some(
                 self.doc
                     .styles
@@ -1581,9 +1660,7 @@ impl<'a> Body<'a> {
         let own_w = (natural_w * (1.0 - crop[0] - crop[2])).max(0.01);
         let own_h = (natural_h * (1.0 - crop[1] - crop[3])).max(0.01);
         let avail = f64::from(self.avail.max(20)) / 20.0;
-        let page = &self.doc.page;
-        let margins = page.margins();
-        let page_height = f64::from((page.size().1 - margins.top - margins.bottom).max(720)) / 20.0;
+        let page_height = f64::from(self.section.1.max(720)) / 20.0;
         let wanted_w = match image.width {
             Some(Width::Fixed(l)) => Some(l.0),
             Some(Width::Ratio(r)) => Some(avail * r),
@@ -1621,10 +1698,18 @@ impl<'a> Body<'a> {
                 }
             },
         };
-        // Word takes drawings from next to nothing up to 22 inches.
+        // Word takes drawings from next to nothing up to 22 inches. A
+        // picture that is larger is made smaller as a whole, so that it
+        // keeps its shape.
+        let scale = (1584.0 / w.max(h)).min(1.0);
+        let (w, h) = (w * scale, h * scale);
         let emu = |pt: f64| ((pt.clamp(0.75, 1584.0)) * 12700.0).round() as i64;
         let (cx, cy) = (emu(w), emu(h));
-        let turn = image.rotate.unwrap_or(0.0).rem_euclid(360.0);
+        // Sixty-thousandths of a degree, as Word counts: rounded first, so
+        // that next to a full turn is no turn.
+        let turn = ((image.rotate.unwrap_or(0.0) * 60_000.0).round() as i64).rem_euclid(21_600_000)
+            as f64
+            / 60_000.0;
         let line = match &image.stroke {
             Stroke::Line(l) => Some(l),
             _ => None,
@@ -1837,12 +1922,29 @@ impl<'a> Body<'a> {
         x.empty("pic:cNvPicPr", &[]);
         x.close("pic:nvPicPr");
         x.open("pic:blipFill", &[]);
+        // Thousandths of a percent.
+        let shows = image.opacity.filter(|o| *o < 1.0).map(|o| {
+            ((o * 100_000.0).round() as i64)
+                .clamp(0, 100_000)
+                .to_string()
+        });
         match &svg {
-            None => {
+            None if shows.is_none() => {
                 x.empty("a:blip", &[("r:embed", &main)]);
+            }
+            None => {
+                x.open("a:blip", &[("r:embed", &main)]);
+                x.empty(
+                    "a:alphaModFix",
+                    &[("amt", shows.as_deref().unwrap_or("100000"))],
+                );
+                x.close("a:blip");
             }
             Some(svg) => {
                 x.open("a:blip", &[("r:embed", &main)]);
+                if let Some(amt) = &shows {
+                    x.empty("a:alphaModFix", &[("amt", amt)]);
+                }
                 x.open("a:extLst", &[]);
                 x.open(
                     "a:ext",
@@ -1859,6 +1961,14 @@ impl<'a> Body<'a> {
                     ],
                 );
                 x.close("a:ext").close("a:extLst").close("a:blip");
+            }
+        }
+        // Something of the picture is always left.
+        for (a, b) in [(0, 2), (1, 3)] {
+            let sum = src[a] + src[b];
+            if sum > 0.99 {
+                src[a] *= 0.99 / sum;
+                src[b] *= 0.99 / sum;
             }
         }
         if src.iter().any(|v| *v > 0.0) {
@@ -2450,7 +2560,7 @@ impl<'a> Body<'a> {
                             note_size: None,
                             sticky: cx.sticky,
                             indent: 0,
-                            avail: (width - own_pad).max(360),
+                            avail: (width - own_pad).max(20),
                             list: None,
                             tight: false,
                             markers: Vec::new(),
@@ -2745,6 +2855,131 @@ pub fn field(
         .close("w:r");
 }
 
+/// The width of a column and the height of the text area of a page setup,
+/// in twips.
+fn section_room(setup: &PageSetup) -> (i32, i32) {
+    let m = setup.margins();
+    (
+        setup.column_width(),
+        (setup.size().1 - m.top - m.bottom).max(720),
+    )
+}
+
+/// Whether a paragraph is nothing but the anchor of a floating picture.
+fn is_anchor(p: &Par) -> bool {
+    matches!(p.text.0.as_slice(), [Inl::Image(picture)] if picture.image.floats())
+}
+
+/// Stands for the number of a watermark shape until the header it is in
+/// is known to be a new one.
+const WATERMARK_ID: &str = "WATERMARKNUMBER";
+
+/// How wide a text is, in heights of its letters. A rough measure: the
+/// shape of the watermark is cut to it, and Word fits the letters in.
+fn rough_width(text: &str) -> f64 {
+    text.chars()
+        .map(|c| match c {
+            ' ' | 'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '\'' | '!' | '|' => 0.28,
+            'f' | 't' | 'r' | '(' | ')' | '-' | '/' | '"' => 0.36,
+            'm' | 'w' | 'M' | 'W' | '@' | '%' => 0.88,
+            c if c.is_ascii_uppercase() => 0.66,
+            c if c.is_ascii() => 0.53,
+            // Letters of other scripts; those of East Asia are square.
+            c if (c as u32) >= 0x2E80 => 1.0,
+            c if c.is_uppercase() => 0.66,
+            _ => 0.55,
+        })
+        .sum::<f64>()
+        .max(0.3)
+}
+
+/// Writes a text watermark as the run of a header paragraph: a shape of
+/// the older drawing language, as Word writes it itself.
+fn watermark_text(
+    x: &mut Xml,
+    mark: &crate::model::WatermarkText,
+    setup: &PageSetup,
+    doc: &Document,
+) {
+    // The outline that carries text along a straight line.
+    const SHAPE_TYPE: &str = concat!(
+        r##"<v:shapetype id="_x0000_t136" coordsize="21600,21600" o:spt="136" adj="10800" path="m@7,l@8,m@5,21600l@6,21600e">"##,
+        r##"<v:formulas><v:f eqn="sum #0 0 10800"/><v:f eqn="prod #0 2 1"/><v:f eqn="sum 21600 0 @1"/><v:f eqn="sum 0 0 @2"/>"##,
+        r##"<v:f eqn="sum 21600 0 @3"/><v:f eqn="if @0 @3 0"/><v:f eqn="if @0 21600 @1"/><v:f eqn="if @0 0 @2"/><v:f eqn="if @0 @4 21600"/>"##,
+        r##"<v:f eqn="mid @5 @6"/><v:f eqn="mid @8 @5"/><v:f eqn="mid @7 @8"/><v:f eqn="mid @6 @7"/><v:f eqn="sum @6 0 @5"/></v:formulas>"##,
+        r##"<v:path textpathok="t" o:connecttype="custom" o:connectlocs="@9,0;@10,10800;@11,21600;@12,10800" o:connectangles="270,180,90,0"/>"##,
+        r##"<v:textpath on="t" fitshape="t"/><v:handles><v:h position="#0,bottomRight" xrange="6629,14971"/></v:handles>"##,
+        r##"<o:lock v:ext="edit" text="t" shapetype="t"/></v:shapetype>"##,
+    );
+    let (page_w, page_h) = setup.size();
+    let m = setup.margins();
+    let gutter = setup.gutter.map_or(0, |g| g.0.twips());
+    let room_w = f64::from((page_w - m.left - m.right - gutter).max(720)) / 20.0;
+    let room_h = f64::from((page_h - m.top - m.bottom).max(720)) / 20.0;
+    let turn = mark.rotate.unwrap_or(-45.0).rem_euclid(360.0);
+    let (sin, cos) = turn.to_radians().sin_cos();
+    let (sin, cos) = (sin.abs(), cos.abs());
+    // The shape is as high as the ink of the letters: capital letters
+    // fill less of the height than letters that reach below the line.
+    let below = mark.text.chars().any(|c| "gjpqyQ,;".contains(c));
+    let ink = if below { 0.93 } else { 0.72 };
+    let wide = rough_width(&mark.text);
+    let size = match mark.size {
+        Some(size) => size.0.0,
+        // As large as fits between the margins once it is turned.
+        None => (room_w / (wide * cos + ink * sin)).min(room_h / (wide * sin + ink * cos)),
+    };
+    let (w, h) = (
+        (wide * size).clamp(1.0, 1584.0),
+        (ink * size).clamp(1.0, 1584.0),
+    );
+    let color = mark
+        .color
+        .filter(|c| *c != crate::values::Color::Auto)
+        .map_or_else(|| "C0C0C0".to_owned(), |c| c.hex_string(&doc.theme));
+    let shows = mark.opacity.unwrap_or(0.5).clamp(0.0, 1.0);
+    let font = mark
+        .font
+        .as_ref()
+        .or(doc.props.font.as_ref())
+        .or(doc.theme.body_font.as_ref())
+        .map_or("Calibri", |f| f.0.as_str());
+    // A font name stands between quotes inside a style.
+    let font: String = font.chars().filter(|c| !"\"';\\".contains(*c)).collect();
+    let mut style = format!(
+        "position:absolute;margin-left:0;margin-top:0;width:{w:.2}pt;height:{h:.2}pt;rotation:{turn};z-index:-251658752;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin"
+    );
+    if turn == 0.0 {
+        style = style.replace("rotation:0;", "");
+    }
+    let mut letters = format!("font-family:\"{font}\";font-size:1pt");
+    if mark.bold {
+        letters.push_str(";font-weight:bold");
+    }
+    if mark.italic {
+        letters.push_str(";font-style:italic");
+    }
+    x.open("w:r", &[]);
+    x.open("w:rPr", &[]).empty("w:noProof", &[]).close("w:rPr");
+    x.open("w:pict", &[]);
+    x.raw(SHAPE_TYPE);
+    x.open(
+        "v:shape",
+        &[
+            ("id", &format!("PowerPlusWaterMarkObject{WATERMARK_ID}")),
+            ("o:spid", &format!("_x0000_s{WATERMARK_ID}")),
+            ("type", "#_x0000_t136"),
+            ("style", &style),
+            ("o:allowincell", "f"),
+            ("fillcolor", &format!("#{color}")),
+            ("stroked", "f"),
+        ],
+    );
+    x.empty("v:fill", &[("opacity", &format!("{shows:.3}"))]);
+    x.empty("v:textpath", &[("style", &letters), ("string", &mark.text)]);
+    x.close("v:shape").close("w:pict").close("w:r");
+}
+
 /// The code of a field, what it shows at first, and whether Word has to
 /// work it out when it opens the document.
 fn field_code(f: &crate::model::Field, doc: &Document) -> (String, String, bool) {
@@ -2771,8 +3006,15 @@ fn field_code(f: &crate::model::Field, doc: &Document) -> (String, String, bool)
         N::FileName => ("FILENAME".into(), String::new(), true),
         N::SectionPages => ("SECTIONPAGES".into(), "1".into(), false),
         N::Section => ("SECTION".into(), "1".into(), false),
-        // Built-in heading styles can be named by their level, in any
-        // language of Word.
+        N::Property => {
+            // The name was checked: no quotes and no backslashes.
+            let name = f.property.as_deref().unwrap_or_default();
+            let lower = name.to_lowercase();
+            let found = info.custom.iter().find(|(k, _)| k.to_lowercase() == lower);
+            let (name, shown) = found.map_or((name, String::new()), |(k, v)| (k, v.shown()));
+            (format!("DOCPROPERTY \"{name}\""), shown, false)
+        } // Built-in heading styles can be named by their level, in any
+          // language of Word.
     }
 }
 

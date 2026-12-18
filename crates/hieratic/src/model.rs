@@ -804,6 +804,8 @@ keyword! {
         SectionPages = "section_pages",
         /// The number of the section.
         Section = "section",
+        /// A property of the document's own, from "custom" in "info". Named by "property".
+        Property = "property" | "custom",
     }
 }
 
@@ -820,8 +822,10 @@ impl FieldName {
 object! {
     /// A field: text that Word works out, and keeps up to date.
     pub struct Field {
-        /// What the field shows: date, time, created, saved, printed, author, title, subject, keywords, company, file_name, section_pages or section.
+        /// What the field shows: date, time, created, saved, printed, author, title, subject, keywords, company, file_name, section_pages, section or property.
         pub name: Option<FieldName>,
+        /// For "property": the name of the property, as it stands in "custom" of "info".
+        pub property: Option<String>,
         /// For dates and times: the picture, as in Word, for example "d MMMM yyyy" or "HH:mm".
         pub format: Option<String>,
     }
@@ -845,6 +849,23 @@ object! {
 impl Field {
     fn check(&self, cx: &mut Cx) {
         let Some(name) = self.name else { return };
+        match (&self.property, name == FieldName::Property) {
+            (Some(property), true) => {
+                let path = cx.key("property", |cx| cx.pointer());
+                cx.property_fields.push((path, property.clone()));
+            }
+            (None, true) => cx.error_hint(
+                "the field does not say which property it shows",
+                "add \"property\" with a name from \"custom\" in \"info\"",
+            ),
+            (Some(_), false) => cx.key("property", |cx| {
+                cx.error_hint(
+                    "only the field \"property\" names a property",
+                    "remove \"property\", or write \"name\": \"property\"",
+                );
+            }),
+            (None, false) => {}
+        }
         if let Some(format) = &self.format {
             cx.key("format", |cx| {
                 if !name.is_date() {
@@ -1065,6 +1086,8 @@ object! {
         pub stroke: Stroke,
         /// A turn clockwise, in degrees.
         pub rotate: Option<f64>,
+        /// How much of the picture shows, from 0 (nothing) to 1 (all of it, the default). Less lets what lies behind shine through.
+        pub opacity: Option<f64>,
         /// How text meets the picture: "inline" (the default), or floating: "square", "tight", "top_bottom", "behind", "front".
         pub wrap: Option<Wrap>,
         /// For a floating picture: on which sides text flows: "both", "left", "right" or "largest".
@@ -1121,6 +1144,10 @@ fn find_picture(src: &str, cx: &mut Cx) -> Option<(std::sync::Arc<[u8]>, crate::
             cx.error(too_large(src.len() / 4 * 3), None);
             return None;
         }
+        // The same address used again is not read again.
+        if let Some(Ok(found)) = cx.pictures.known.get(src) {
+            return Some(found.clone());
+        }
         let found = picture::data_address(src).and_then(|data| {
             if data.len() > max_bytes {
                 return Err(too_large(data.len()));
@@ -1128,6 +1155,9 @@ fn find_picture(src: &str, cx: &mut Cx) -> Option<(std::sync::Arc<[u8]>, crate::
             let info = picture::probe(&data, max_side)?;
             Ok((std::sync::Arc::<[u8]>::from(data), info))
         });
+        if found.is_ok() && cx.pictures.known.len() < picture::MAX_FILES {
+            cx.pictures.known.insert(src.to_owned(), found.clone());
+        }
         return match found {
             Ok(found) => Some(found),
             Err(e) => {
@@ -1171,18 +1201,23 @@ fn find_picture(src: &str, cx: &mut Cx) -> Option<(std::sync::Arc<[u8]>, crate::
 
 fn picture_problem<T>(src: &str, why: &str, cx: &mut Cx) -> Option<T> {
     if why.is_empty() {
-        let names: Vec<&str> = cx.pictures.files.names().take(2000).collect();
-        let hint = match suggest(src, &names) {
-            Some(near) => format!("did you mean \"{near}\"?"),
-            None if names.is_empty() => "hand the picture over under this name: --file on the command line, Files in the library".into(),
-            None => format!(
-                "the files handed over are: {}",
-                names.iter().take(8).map(|n| shorten(n)).collect::<Vec<_>>().join(", ")
-            ),
+        let hint = if cx.full() {
+            String::new()
+        } else {
+            let names: Vec<&str> = cx.pictures.files.names().take(2000).collect();
+            match crate::decode::closest(src, names.iter().copied()) {
+                Some(near) => format!("did you mean \"{}\"?", shorten(near)),
+                None if names.is_empty() => "hand the picture over under this name: --file on the command line, Files in the library".into(),
+                None => format!(
+                    "the files handed over are: {}{}",
+                    names.iter().take(8).map(|n| shorten(n)).collect::<Vec<_>>().join(", "),
+                    if names.len() > 8 { ", …" } else { "" }
+                ),
+            }
         };
         cx.error(
             format!("no file named \"{}\" was handed over", shorten(src)),
-            Some(hint),
+            (!hint.is_empty()).then_some(hint),
         );
     } else {
         cx.error(format!("\"{}\": {why}", shorten(src)), None);
@@ -1238,6 +1273,14 @@ fn decode_image(map: &Map<String, Value>, cx: &mut Cx, block: bool) -> Option<(P
             None,
         );
     }
+    if image.opacity.is_some_and(|o| !(0.0..=1.0).contains(&o)) {
+        wrong(
+            cx,
+            "opacity",
+            "how much of a picture shows is a number from 0 to 1",
+            Some("write 0.5 for half"),
+        );
+    }
     if let Some(c) = &image.crop {
         let sides = [c.left, c.right, c.top, c.bottom];
         if sides.iter().any(|v| !(0.0..=99.0).contains(v))
@@ -1254,6 +1297,37 @@ fn decode_image(map: &Map<String, Value>, cx: &mut Cx, block: bool) -> Option<(P
     }
     if image.alt.as_ref().is_some_and(|a| a.chars().count() > 2000) {
         wrong(cx, "alt", "a description has at most 2000 characters", None);
+    }
+    if image.decorative && image.alt.as_ref().is_some_and(|a| !a.trim().is_empty()) {
+        wrong(
+            cx,
+            "alt",
+            "a picture that is decoration only has no description: it is passed over when the document is read aloud",
+            Some("remove \"alt\", or remove \"decorative\""),
+        );
+    }
+    // The words of a place belong to one direction each.
+    for (key, others, own) in [
+        ("x", ["top", "bottom"], "\"left\", \"center\" or \"right\""),
+        ("y", ["left", "right"], "\"top\", \"middle\" or \"bottom\""),
+    ] {
+        let word = map
+            .get(key)
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase());
+        if word.is_some_and(|w| others.contains(&w.as_str())) {
+            wrong(
+                cx,
+                key,
+                "this word names a place in the other direction",
+                Some(&format!("write a length, or {own}")),
+            );
+        }
+    }
+    for key in ["src", "fallback"] {
+        if map.get(key).is_some_and(|v| !v.is_string() && !v.is_null()) {
+            wrong(cx, key, "the name of a picture is a text", None);
+        }
     }
     if image.floats() {
         if cx.in_note {
@@ -1283,6 +1357,24 @@ fn decode_image(map: &Map<String, Value>, cx: &mut Cx, block: bool) -> Option<(P
             }
         }
     }
+    if image.floats() && block {
+        for (key, given) in [
+            ("align", image.align.is_some()),
+            ("above", image.above.is_some()),
+            ("below", image.below.is_some()),
+        ] {
+            if given {
+                wrong(
+                    cx,
+                    key,
+                    "this belongs to a picture that stands in the text, but this one floats",
+                    Some(
+                        "place a floating picture with \"x\" and \"y\", and keep text away with \"distance\"",
+                    ),
+                );
+            }
+        }
+    }
     if !block {
         for (key, given) in [
             ("align", image.align.is_some()),
@@ -1299,16 +1391,21 @@ fn decode_image(map: &Map<String, Value>, cx: &mut Cx, block: bool) -> Option<(P
             }
         }
     }
-    let found = cx.key("src", |cx| find_picture(&image.src, cx));
+    // A picture without a name was reported already.
+    let found = if map.get("src").is_some_and(Value::is_string) {
+        cx.key("src", |cx| find_picture(&image.src, cx))
+    } else {
+        None
+    };
     let fallback = match &image.fallback {
         None => None,
         Some(name) => cx.key("fallback", |cx| {
             let found = find_picture(name, cx)?;
-            if found.1.format == crate::picture::Format::Svg {
-                cx.error(
-                    "the fallback of an SVG is a PNG or a JPEG, not another SVG",
-                    None,
-                );
+            if !matches!(
+                found.1.format,
+                crate::picture::Format::Png | crate::picture::Format::Jpeg
+            ) {
+                cx.error("the fallback of an SVG is a PNG or a JPEG", None);
                 return None;
             }
             Some(found)
@@ -3004,6 +3101,161 @@ impl Decode for LineNumbersSpec {
 }
 
 object! {
+    /// A text that lies behind the text of every page.
+    pub struct WatermarkText {
+        /// The text, such as "DRAFT".
+        pub text: String,
+        /// The font. By default the font of the text of the document.
+        pub font: Option<FontName>,
+        /// The height of the letters. By default as large as fits between the margins.
+        pub size: Option<Size>,
+        /// The colour. Silver by default.
+        pub color: Option<Color>,
+        /// How much of the watermark shows, from 0 to 1. 0.5 by default.
+        pub opacity: Option<f64>,
+        /// A turn clockwise, in degrees. -45 by default: the text rises to the right. 0 sets it level.
+        pub rotate: Option<f64>,
+        /// Whether the letters are bold.
+        pub bold: bool,
+        /// Whether the letters are italic.
+        pub italic: bool,
+    }
+    required(text)
+}
+
+/// What lies behind the text of every page: a text or a picture.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Watermark {
+    /// No watermark: `false` in a section takes away that of the document.
+    None,
+    /// A text.
+    Text(WatermarkText),
+    /// A picture, centred between the margins.
+    Picture(Box<Picture>),
+}
+
+/// The most characters a watermark has.
+pub const MAX_WATERMARK_CHARS: usize = 200;
+
+/// What a picture used as a watermark can say.
+const WATERMARK_PICTURE_KEYS: &[&str] = &[
+    "src", "width", "height", "fit", "opacity", "rotate", "crop", "fallback",
+];
+
+impl Decode for Watermark {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let text = match v {
+            Value::Bool(false) | Value::Null => return Some(Self::None),
+            Value::String(s) => WatermarkText {
+                text: s.clone(),
+                ..WatermarkText::default()
+            },
+            Value::Object(map) if map.contains_key("src") => {
+                if map.contains_key("text") {
+                    cx.error_hint(
+                        "a watermark is a text or a picture, not both",
+                        "remove \"text\" or \"src\"",
+                    );
+                    return None;
+                }
+                let mut ok = true;
+                for key in map.keys() {
+                    if !WATERMARK_PICTURE_KEYS.contains(&key.as_str()) {
+                        cx.key(key, |cx| {
+                            cx.error(
+                                "a picture used as a watermark does not know this",
+                                Some(format!("it knows: {}", WATERMARK_PICTURE_KEYS.join(", "))),
+                            );
+                        });
+                        ok = false;
+                    }
+                }
+                if !ok {
+                    return None;
+                }
+                // It lies behind the text in the middle of the page and is
+                // passed over when the document is read aloud.
+                let mut image = map.clone();
+                for (key, word) in [
+                    ("wrap", "behind"),
+                    ("x", "center"),
+                    ("y", "middle"),
+                    ("x_from", "margin"),
+                    ("y_from", "margin"),
+                ] {
+                    image.insert(key.into(), Value::String(word.into()));
+                }
+                image.insert("decorative".into(), Value::Bool(true));
+                let (picture, _) = decode_image(&image, cx, false)?;
+                return Some(Self::Picture(Box::new(picture)));
+            }
+            Value::Object(_) => WatermarkText::decode(v, cx)?,
+            _ => {
+                cx.expected(
+                    "a watermark: a text, an object with \"text\" or \"src\", or false",
+                    v,
+                );
+                return None;
+            }
+        };
+        let mut ok = true;
+        let count = text.text.chars().count();
+        if text.text.trim().is_empty()
+            || count > MAX_WATERMARK_CHARS
+            || text.text.chars().any(char::is_control)
+        {
+            cx.error_hint(
+                format!("a watermark has 1 to {MAX_WATERMARK_CHARS} characters on one line"),
+                "write a short word such as \"DRAFT\"; false takes the watermark away",
+            );
+            ok = false;
+        }
+        if text.opacity.is_some_and(|o| !(0.0..=1.0).contains(&o)) {
+            cx.key("opacity", |cx| {
+                cx.error(
+                    "how much of a watermark shows is a number from 0 to 1",
+                    Some("write 0.5 for half".into()),
+                );
+            });
+            ok = false;
+        }
+        if text.rotate.is_some_and(|r| !(-360.0..=360.0).contains(&r)) {
+            cx.key("rotate", |cx| {
+                cx.error("a turn is a number of degrees from -360 to 360", None);
+            });
+            ok = false;
+        }
+        if text.size.is_some_and(|s| !(1.0..=1584.0).contains(&s.0.0)) {
+            cx.key("size", |cx| {
+                cx.error(
+                    "the letters of a watermark are from 1 pt to 22 in high",
+                    None,
+                );
+            });
+            ok = false;
+        }
+        ok.then_some(Self::Text(text))
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        let text = WatermarkText::schema(defs);
+        json!({
+            "description": "What lies behind the text of every page: a text such as \"DRAFT\", an object with \"text\" and its looks, a picture as an object with \"src\" (and width, height, fit, opacity, rotate, crop, fallback), or false for none.",
+            "anyOf": [
+                { "type": "string" },
+                { "type": "boolean" },
+                text,
+                { "type": "object", "required": ["src"], "properties": {
+                    "src": { "type": "string" },
+                    "width": {}, "height": {}, "fit": {}, "opacity": { "type": "number" },
+                    "rotate": { "type": "number" }, "crop": {}, "fallback": { "type": "string" }
+                }, "additionalProperties": false }
+            ]
+        })
+    }
+}
+
+object! {
     /// The page setup. In a section, what is left out is taken from the
     /// page setup of the document.
     pub struct PageSetup {
@@ -3055,6 +3307,10 @@ object! {
         pub line_numbers: Option<LineNumbersSpec>,
         /// A border around the page.
         pub stroke: Option<Sides<Stroke>>,
+        /// The colour of the paper. It holds for the whole document, so it is not set in a section. Word shows it on screen and prints it only if told to.
+        pub fill: Option<Color>,
+        /// What lies behind the text of every page: a text such as "DRAFT", an object with "text" or "src", or false for none.
+        pub watermark: Option<Watermark>,
         /// Where the section starts. Only for sections.
         pub start: Option<SectionStart>,
     }
@@ -3091,6 +3347,8 @@ impl PageSetup {
             valign,
             line_numbers,
             stroke,
+            fill,
+            watermark,
             start
         );
         // A paper size in a section replaces a width and height from the
@@ -3436,6 +3694,14 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
 impl PageSetup {
     /// Checks a setup that may still take values from the document.
     fn check_partial(&self, cx: &mut Cx) {
+        if self.fill.is_some() {
+            cx.key("fill", |cx| {
+                cx.error_hint(
+                    "the colour of the paper holds for the whole document",
+                    "set \"fill\" in \"page\" of the document, not in a section",
+                );
+            });
+        }
         if let Some(n) = self.columns
             && !(1..=45).contains(&n)
         {
@@ -3715,6 +3981,118 @@ object! {
         pub company: Option<String>,
         /// The date as "2026-01-31" or "2026-01-31T12:00:00Z". No date is stored by default, so that the same input gives the same file.
         pub date: Option<String>,
+        /// Properties of your own, by name: a text, a number, true or false, or a date as {"date": "2026-01-31"}. Word lists them under the properties of the file, and the field "property" shows one in the text.
+        pub custom: BTreeMap<String, CustomValue>,
+    }
+}
+
+/// The value of a property of the document's own.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CustomValue {
+    /// A text.
+    Text(String),
+    /// A whole number.
+    Int(i32),
+    /// Any other number.
+    Number(f64),
+    /// Yes or no.
+    Bool(bool),
+    /// A date and time, as Word stores it.
+    Date(String),
+}
+
+impl CustomValue {
+    /// The value as the text a field shows.
+    pub fn shown(&self) -> String {
+        match self {
+            Self::Text(s) => s.clone(),
+            Self::Int(n) => n.to_string(),
+            Self::Number(n) => n.to_string(),
+            Self::Bool(true) => "Y".into(),
+            Self::Bool(false) => "N".into(),
+            Self::Date(d) => d.get(..10).unwrap_or(d).to_owned(),
+        }
+    }
+}
+
+/// The most properties of its own a document has.
+pub const MAX_CUSTOM_PROPERTIES: usize = 200;
+
+impl Decode for CustomValue {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::String(s) => {
+                if s.chars().count() > 255 || s.chars().any(|c| c.is_control() && c != '\t') {
+                    cx.error(
+                        "the text of a property has at most 255 characters on one line",
+                        None,
+                    );
+                    return None;
+                }
+                Some(Self::Text(s.clone()))
+            }
+            Value::Bool(b) => Some(Self::Bool(*b)),
+            Value::Number(n) => {
+                if let Some(i) = n.as_i64().and_then(|i| i32::try_from(i).ok()) {
+                    return Some(Self::Int(i));
+                }
+                match n.as_f64() {
+                    Some(f) if f.is_finite() => Some(Self::Number(f)),
+                    _ => {
+                        cx.error("this number is too large for a property", None);
+                        None
+                    }
+                }
+            }
+            Value::Object(map) if map.len() == 1 && map.contains_key("date") => {
+                let date = map
+                    .get("date")
+                    .and_then(Value::as_str)
+                    .and_then(normal_date);
+                if date.is_none() {
+                    cx.key("date", |cx| {
+                        cx.error_hint(
+                            "this is not a date",
+                            "write \"2026-01-31\" or \"2026-01-31T12:00:00Z\"",
+                        );
+                    });
+                }
+                date.map(Self::Date)
+            }
+            _ => {
+                cx.expected(
+                    "the value of a property: a text, a number, true or false, or {\"date\": \"2026-01-31\"}",
+                    v,
+                );
+                None
+            }
+        }
+    }
+
+    fn schema(_: &mut Defs) -> Value {
+        json!({
+            "description": "The value of a property: a text, a number, true or false, or a date as {\"date\": \"2026-01-31\"}.",
+            "anyOf": [
+                { "type": "string" },
+                { "type": "number" },
+                { "type": "boolean" },
+                { "type": "object", "required": ["date"], "properties": { "date": { "type": "string" } }, "additionalProperties": false }
+            ]
+        })
+    }
+}
+
+keyword! {
+    /// What readers may still do in a protected document.
+    pub enum Protect {
+        /// Nothing: the document is read only.
+        ReadOnly = "read_only" | "readonly",
+        /// Add comments.
+        Comments = "comments",
+        /// Change the text, with every change tracked.
+        TrackedChanges = "tracked_changes",
+        /// Fill in form fields.
+        Forms = "forms",
     }
 }
 
@@ -3759,6 +4137,39 @@ fn check_info(info: &Info, cx: &mut Cx) {
                 format!("\"{}\" is not a date", shorten(date)),
                 "write \"2026-01-31\" or \"2026-01-31T12:00:00Z\"",
             );
+        });
+    }
+    if info.custom.len() > MAX_CUSTOM_PROPERTIES {
+        cx.key("custom", |cx| {
+            cx.error(
+                format!("a document has at most {MAX_CUSTOM_PROPERTIES} properties of its own"),
+                None,
+            );
+        });
+    }
+    // Word tells the names apart without regard to capital letters.
+    let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+    for name in info.custom.keys().take(MAX_CUSTOM_PROPERTIES) {
+        cx.key("custom", |cx| {
+            cx.key(name, |cx| {
+                if name.trim().is_empty()
+                    || name.trim() != name
+                    || name.chars().count() > 255
+                    || name
+                        .chars()
+                        .any(|c| c.is_control() || c == '"' || c == '\\')
+                {
+                    cx.error(
+                        "the name of a property has 1 to 255 characters, without quotes and backslashes, and no spaces at its start or end",
+                        None,
+                    );
+                } else if let Some(first) = seen.insert(name.to_lowercase(), name) {
+                    cx.error(
+                        format!("Word cannot tell this name from \"{}\"", shorten(first)),
+                        Some("names that differ only in capital letters are one name to Word".into()),
+                    );
+                }
+            });
         });
     }
     let long = |s: &Option<String>| s.as_ref().is_some_and(|s| s.chars().count() > 1024);
@@ -3916,6 +4327,10 @@ object! {
         pub footnotes: NoteSetup,
         /// How endnotes are numbered and where they stand.
         pub endnotes: NoteSetup,
+        /// What readers may still do: "read_only", "comments", "tracked_changes" or "forms". It carries no password: it keeps honest readers from changing the document by accident, and anyone can switch it off in Word.
+        pub protect: Option<Protect>,
+        /// Whether Word tracks every change made from now on.
+        pub track_changes: bool,
         /// The content.
         pub content: Content,
     }
@@ -3962,6 +4377,21 @@ impl Document {
         cx.key("styles", |cx| doc.check_styles(cx));
         cx.key("content", |cx| doc.check_sections(cx));
         cx.check_refs();
+        // A field names a property that the document has.
+        for (path, name) in std::mem::take(&mut cx.property_fields) {
+            let lower = name.to_lowercase();
+            if doc.info.custom.keys().any(|k| k.to_lowercase() == lower) {
+                continue;
+            }
+            let names: Vec<&str> = doc.info.custom.keys().map(String::as_str).collect();
+            let hint = suggest(&name, &names)
+                .unwrap_or_else(|| "add it to \"custom\" in \"info\"".to_owned());
+            cx.error_at(
+                path,
+                format!("the document has no property \"{}\"", shorten(&name)),
+                Some(hint),
+            );
+        }
         // A list of figures names a kind that the document has.
         let lists = std::mem::take(&mut cx.figure_lists);
         let lang = doc.props.lang.as_ref().map(|l| l.0.as_str());
@@ -4200,12 +4630,33 @@ impl Document {
     pub fn json_schema() -> Value {
         let mut defs = Defs::default();
         let root = object_schema::<Self>(&mut defs, "A document for Hieratic.");
+        let mut defs = defs.into_map();
+        // The ranges of numbers that are checked when a document is read.
+        for (name, property, least, most) in [
+            ("Image", "rotate", -360.0, 360.0),
+            ("Image", "opacity", 0.0, 1.0),
+            ("Crop", "left", 0.0, 99.0),
+            ("Crop", "right", 0.0, 99.0),
+            ("Crop", "top", 0.0, 99.0),
+            ("Crop", "bottom", 0.0, 99.0),
+            ("WatermarkText", "rotate", -360.0, 360.0),
+            ("WatermarkText", "opacity", 0.0, 1.0),
+        ] {
+            if let Some(Value::Object(schema)) = defs
+                .get_mut(name)
+                .and_then(|d| d.get_mut("properties"))
+                .and_then(|p| p.get_mut(property))
+            {
+                schema.insert("minimum".into(), json!(least));
+                schema.insert("maximum".into(), json!(most));
+            }
+        }
         json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "title": "Hieratic document",
             "description": "A Word document described as data. Version 1 of the format.",
             "allOf": [root],
-            "$defs": Value::Object(defs.into_map())
+            "$defs": Value::Object(defs)
         })
     }
 }

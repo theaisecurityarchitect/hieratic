@@ -23,8 +23,9 @@ with --file, and never uses the network.
 Options:
   -o, --output <file>   where the document is written
   --file [name=]<file>  hand over a picture the document may name: under its
-                        file name, or under the name in front of \"=\"; may be
-                        given many times
+                        file name, or under the name in front of the first
+                        \"=\"; may be given many times, and a later file takes
+                        the place of an earlier one of the same name
   --json                report problems as JSON, for programs; on standard
                         error if the document itself goes to standard output
   -h, --help            show this text
@@ -110,34 +111,67 @@ fn read_input(path: &str, limit: usize) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
+/// The most bytes all files handed over have together.
+const MAX_FILES_BYTES: usize = 512 * 1024 * 1024;
+
 /// Reads the files a document may name. `logo=path/to/file.png` hands the
-/// file over under the name `logo`; without `=` it goes under its file
-/// name. A file larger than a picture may be is refused unread.
+/// file over under the name `logo`: the first `=` parts name and path.
+/// Without `=`, or if the whole text is the path of a file, it goes under
+/// its file name. A later file under the same name takes the place of the
+/// earlier one. A file larger than a picture may be is refused unread, and
+/// a path named twice is read once.
 fn load_files(specs: &[String], limits: &Limits) -> Result<hieratic::Files, String> {
     let mut files = hieratic::Files::new();
+    let mut read: std::collections::BTreeMap<&str, std::sync::Arc<[u8]>> =
+        std::collections::BTreeMap::new();
+    let mut total = 0usize;
     for spec in specs {
+        let whole = || {
+            std::path::Path::new(spec)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|name| (name.to_owned(), spec.as_str()))
+                .ok_or_else(|| format!("--file {spec}: this is not the name of a file"))
+        };
         let (name, path) = match spec.split_once('=') {
-            Some((name, path)) if !name.is_empty() && !name.contains(['/', '\\']) => {
+            Some((name, path))
+                if !name.is_empty()
+                    && !name.contains(['/', '\\'])
+                    && !std::path::Path::new(spec).is_file() =>
+            {
+                if path.is_empty() {
+                    return Err(format!(
+                        "--file {spec}: no path follows the \"=\"; write name=path"
+                    ));
+                }
                 (name.to_owned(), path)
             }
-            _ => {
-                let name = std::path::Path::new(spec)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| format!("--file {spec}: this is not the name of a file"))?;
-                (name.to_owned(), spec.as_str())
-            }
+            _ => whole()?,
         };
         if path == "-" {
             return Err("--file cannot read standard input".into());
         }
-        let data = read_input(path, limits.max_picture_bytes)?;
-        if data.len() > limits.max_picture_bytes {
-            return Err(format!(
-                "{path} is larger than {} bytes",
-                limits.max_picture_bytes
-            ));
-        }
+        let data = match read.get(path) {
+            Some(data) => data.clone(),
+            None => {
+                let data = read_input(path, limits.max_picture_bytes)?;
+                if data.len() > limits.max_picture_bytes {
+                    return Err(format!(
+                        "{path} is larger than {} bytes",
+                        limits.max_picture_bytes
+                    ));
+                }
+                total = total.saturating_add(data.len());
+                if total > MAX_FILES_BYTES {
+                    return Err(format!(
+                        "the files handed over have more than {MAX_FILES_BYTES} bytes together"
+                    ));
+                }
+                let data: std::sync::Arc<[u8]> = data.into();
+                read.insert(path, data.clone());
+                data
+            }
+        };
         if !files.insert(name.clone(), data) {
             return Err(format!(
                 "--file {spec}: the name \"{name}\" is too long, or there are too many files"
