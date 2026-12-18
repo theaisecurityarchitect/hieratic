@@ -47,6 +47,9 @@ pub struct Abstract {
 #[derive(Debug, Default)]
 pub struct Numbering {
     abstracts: Vec<Abstract>,
+    /// The highest numbers a template uses for its definitions and its
+    /// lists; those of the document follow them.
+    pub base: Option<(u32, u32)>,
 }
 
 /// The bullets of the levels of a list where the document says nothing.
@@ -56,17 +59,26 @@ impl Numbering {
     /// Adds a definition and gives the identifier lists use to refer to it.
     pub fn add(&mut self, def: Abstract) -> u32 {
         self.abstracts.push(def);
-        self.abstracts.len() as u32
+        self.abstracts.len() as u32 + self.base.map_or(0, |b| b.1)
+    }
+
+    fn place(&self, num_id: u32) -> Option<usize> {
+        Some(
+            num_id
+                .checked_sub(self.base.map_or(0, |b| b.1))?
+                .checked_sub(1)? as usize,
+        )
     }
 
     /// The definition with this identifier.
     pub fn get_mut(&mut self, num_id: u32) -> Option<&mut Abstract> {
-        self.abstracts.get_mut(num_id.checked_sub(1)? as usize)
+        let place = self.place(num_id)?;
+        self.abstracts.get_mut(place)
     }
 
     /// The definition with this identifier.
     pub fn get(&self, num_id: u32) -> Option<&Abstract> {
-        self.abstracts.get(num_id.checked_sub(1)? as usize)
+        self.abstracts.get(self.place(num_id)?)
     }
 
     /// Whether there is nothing to write.
@@ -84,15 +96,45 @@ impl Numbering {
     /// Lists of the same shape share one definition, so that a document
     /// with thousands of small lists stays small. Each numbered list still
     /// counts for itself: it says where its levels start.
-    pub fn write(&self) -> String {
+    ///
+    /// The definitions and lists of a template come first, each kind in
+    /// its place: Word wants all definitions before all lists.
+    pub fn write(&self, template: Option<&crate::xml::Element>) -> String {
         let mut x = Xml::new();
-        x.open(
-            "w:numbering",
-            &[(
-                "xmlns:w",
-                "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-            )],
-        );
+        let own = |part: &dyn Fn(&crate::xml::Element) -> bool, x: &mut Xml| {
+            for child in template.iter().flat_map(|t| t.elements()) {
+                if part(child) {
+                    let mut text = String::new();
+                    child.write(&mut text);
+                    x.raw(&text);
+                }
+            }
+        };
+        match template {
+            Some(root) => {
+                let attrs: Vec<(&str, &str)> = root
+                    .attrs
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
+                x.open("w:numbering", &attrs);
+            }
+            None => {
+                x.open(
+                    "w:numbering",
+                    &[(
+                        "xmlns:w",
+                        "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+                    )],
+                );
+            }
+        }
+        let late =
+            |e: &crate::xml::Element| matches!(e.name.as_str(), "w:num" | "w:numIdMacAtCleanup");
+        own(&|e| !late(e), &mut x);
+        let (first_shape, first_list) = self
+            .base
+            .map_or((0, 0), |b| (b.0 as usize + 1, b.1 as usize));
         let filled: Vec<Vec<Level>> = self.abstracts.iter().map(fill).collect();
         let mut unique: Vec<&Vec<Level>> = Vec::new();
         let mut uses: Vec<usize> = Vec::new();
@@ -110,7 +152,7 @@ impl Numbering {
             shape_of.push(i);
         }
         for (i, levels) in unique.iter().enumerate() {
-            let id = i.to_string();
+            let id = (i + first_shape).to_string();
             x.open("w:abstractNum", &[("w:abstractNumId", &id)]);
             x.val("w:multiLevelType", "multilevel");
             for (l, level) in levels.iter().enumerate() {
@@ -142,10 +184,11 @@ impl Numbering {
             }
             x.close("w:abstractNum");
         }
+        own(&|e| e.name == "w:num", &mut x);
         for (i, shape) in shape_of.iter().enumerate() {
-            let num = (i + 1).to_string();
+            let num = (i + 1 + first_list).to_string();
             x.open("w:num", &[("w:numId", &num)]);
-            x.val("w:abstractNumId", shape);
+            x.val("w:abstractNumId", shape + first_shape);
             // Lists that share a definition would count on from each
             // other; each one starts its numbered levels afresh.
             if uses[*shape] > 1 {
@@ -163,6 +206,7 @@ impl Numbering {
             }
             x.close("w:num");
         }
+        own(&|e| e.name == "w:numIdMacAtCleanup", &mut x);
         x.close("w:numbering");
         x.finish()
     }

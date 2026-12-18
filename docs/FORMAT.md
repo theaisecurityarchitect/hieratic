@@ -78,6 +78,7 @@ hieratic check minutes.json          # lists what is wrong, writes nothing
 | `footnotes`, `endnotes` | How the notes are numbered and where they stand, see [Notes](#notes). |
 | `protect` | What readers may still do: `"read_only"`, `"comments"`, `"tracked_changes"` or `"forms"`. It carries no password: it keeps a reader from changing the document by accident, and anyone can switch it off in Word. It is not a way to keep something secret or unchanged. |
 | `track_changes` | `true` makes Word track every change made from now on. |
+| `template` | A Word file to write the document into, see [Templates](#templates). |
 | `content` | The content. |
 | text and paragraph properties | Set at the document, they are the defaults of the whole document, for example `"font"`, `"size"`, `"lang"`, `"line_spacing"`, `"justify"`. |
 
@@ -616,6 +617,66 @@ real Word style, so it shows up in the style gallery and can be changed there.
 - A style is used with `"style": "note"` on a paragraph, a span or a table. A
   style of the wrong kind, or one that does not exist, is an error.
 
+## Templates
+
+```json
+{"hieratic": 1, "template": "letterhead.docx", "content": [
+  {"type": "heading", "level": 1, "text": "Offer"},
+  {"type": "paragraph", "style": "Company note", "text": "In a style of the template."}
+]}
+```
+
+`template` names a Word document (`.docx`) or Word template (`.dotx`,
+`.dotm`) that was handed over like a picture: `--file
+letterhead.docx=path/to/file.dotx` on the command line, `Files` in the
+library. The document is written into it:
+
+- **Styles.** All styles of the template are there. The built-in ones are
+  found by the name Word gives them in every language, so `heading1`,
+  `quote` or `caption` look the way the template says. Its other styles are
+  named as Word shows them: `"style": "Company note"`. A built-in style the
+  template lacks comes from Hieratic.
+- **Theme and fonts.** The colours and fonts of the theme are the
+  template's, so `"color": "accent1"` is the company colour.
+- **Page.** Paper size, margins, columns and the distances of header and
+  footer come from the last section of the template. What `page` says goes
+  on top.
+- **Headers and footers.** Those of the last section of the template are
+  used, with their pictures and web links, wherever the document gives none
+  of its own. A header for the first page belongs to the first section. A
+  watermark of the document is set into them.
+- **Lists.** The list definitions of the template stay, so that its styles
+  can use them; the lists of the document are added behind them.
+- **Settings.** Only what says how text is set: tab stops, hyphenation,
+  the compatibility mode, the language of the theme fonts, decimal sign.
+
+What stays behind: the text of the template, its macros, comments, document
+properties, protection, fonts stored in the file, bullets drawn from
+pictures, and everything else that is not named above.
+
+With a template the looks are the template's. `theme`, text and paragraph
+properties at the document (all but `lang`), and `styles` that would change
+a style the template has are refused, each with a message. `styles` may
+add styles of your own, and these may build on a style of the template
+with `extends`.
+
+A template is read as carefully as any other input, since it may come from
+anywhere:
+
+- Only pictures stored in the file and links to web addresses (`http`,
+  `https`, `mailto`, `tel`) are taken over. A template whose headers,
+  footers or theme load anything from outside, or hold an embedded object, a
+  chart or a diagram, is refused.
+- Fields in headers and footers may show something about the document: page
+  numbers, dates, properties, references, links to web addresses. A field
+  that loads a file, runs a program or asks the reader (`INCLUDETEXT`,
+  `INCLUDEPICTURE`, `DDE`, `LINK`, `MACROBUTTON`, `FILLIN` and the like)
+  makes Hieratic refuse the template, and so does a field whose name is made
+  up by another field.
+- The file must be written the usual way: not as "Strict Open XML", not an
+  old `.doc`, not protected with a password. Word saves it the usual way
+  with "Save as".
+
 ## Limits
 
 | Limit | Default |
@@ -632,6 +693,9 @@ real Word style, so it shows up in the style gallery and can be changed there.
 | Sections | 1000 |
 | Tables of contents | 16 |
 | Styles | 500 |
+| Size of a template, packed | 64 MiB (and the limit for one picture, which holds for every file handed over) |
+| Styles of a template | 5 000 |
+| Pictures in the headers, footers and theme of a template | 200 |
 | Columns of a table | 63 |
 | Levels of a list | 9 |
 | Problems reported at once | 100 |

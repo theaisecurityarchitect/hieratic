@@ -1,0 +1,124 @@
+{
+  "hieratic": 1,
+  "info": {
+    "title": "Letterhead of Nordlicht Systems",
+    "author": "Nordlicht Systems"
+  },
+  "lang": "en-GB",
+  "theme": {
+    "name": "Nordlicht",
+    "body_font": "Georgia",
+    "heading_font": "Arial",
+    "accent1": "#0B6E8E",
+    "accent2": "#3FB8AF"
+  },
+  "page": {
+    "paper": "a4",
+    "margin": {
+      "left": "25mm",
+      "right": "20mm",
+      "top": "40mm",
+      "bottom": "30mm"
+    },
+    "first_header": [
+      {
+        "type": "paragraph",
+        "align": "right",
+        "text": [
+          {
+            "type": "image",
+            "src": "logo.png",
+            "height": "16mm",
+            "alt": "Nordlicht Systems"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "align": "right",
+        "size": "8pt",
+        "color": "accent1",
+        "text": "Nordlicht Systems Ltd · 12 Harbour Row · Leith EH6 6QQ"
+      }
+    ],
+    "header": [
+      {
+        "type": "paragraph",
+        "align": "right",
+        "text": [
+          {
+            "type": "image",
+            "src": "logo.png",
+            "height": "9mm",
+            "alt": "Nordlicht Systems"
+          }
+        ]
+      }
+    ],
+    "footer": [
+      {
+        "type": "paragraph",
+        "align": "center",
+        "size": "8pt",
+        "text": [
+          "Nordlicht Systems Ltd · ",
+          {
+            "type": "link",
+            "to": "https://nordlicht.example/",
+            "text": "nordlicht.example"
+          },
+          " · page ",
+          {
+            "type": "page_number"
+          },
+          " of ",
+          {
+            "type": "page_count"
+          }
+        ]
+      }
+    ]
+  },
+  "styles": {
+    "heading1": {
+      "color": "accent1",
+      "size": "20pt"
+    },
+    "heading2": {
+      "color": "accent1",
+      "size": "13pt"
+    },
+    "Company note": {
+      "color": "accent1",
+      "italic": true,
+      "above": "6pt",
+      "below": "6pt",
+      "indent": "6mm"
+    },
+    "Small print": {
+      "size": "8pt",
+      "color": "#666666"
+    }
+  },
+  "content": [
+    {
+      "type": "heading",
+      "level": 1,
+      "text": "About this letterhead"
+    },
+    {
+      "type": "paragraph",
+      "text": "This file is a template. A document that names it takes its page, fonts, colours, styles, headers and footers. This text stays behind."
+    },
+    {
+      "type": "paragraph",
+      "style": "Company note",
+      "text": "The style “Company note” is for remarks in the company colour."
+    },
+    {
+      "type": "paragraph",
+      "style": "Small print",
+      "text": "The style “Small print” is for terms and conditions."
+    }
+  ]
+}

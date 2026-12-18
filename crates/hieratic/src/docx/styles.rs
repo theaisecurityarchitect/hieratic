@@ -51,6 +51,8 @@ pub struct Styles {
     defs: Vec<Def>,
     ids: BTreeMap<String, String>,
     unlisted: [bool; 9],
+    /// The kinds of the styles of a template, by identifier.
+    template_kinds: BTreeMap<String, StyleKind>,
 }
 
 impl Styles {
@@ -107,20 +109,35 @@ impl Styles {
             defs.push(def);
         }
         // The document's own styles. Identifiers are plain ASCII.
+        let template = doc.template();
         let mut n = 0;
         for (key, style) in &doc.styles {
             if crate::model::is_builtin_style(key) {
                 continue;
             }
-            n += 1;
             let ascii: String = key
                 .chars()
                 .filter(char::is_ascii_alphanumeric)
                 .take(24)
                 .collect();
-            let id = format!("H{n}{ascii}");
+            // A template may use the identifier already.
+            let id = loop {
+                n += 1;
+                let id = format!("H{n}{ascii}");
+                if !template.is_some_and(|t| t.style_ids.contains(&id)) {
+                    break id;
+                }
+            };
             ids.insert(key.clone(), id.clone());
             defs.push(custom(key, id, style));
+        }
+        // The styles of a template are named as Word shows them.
+        let mut template_kinds = BTreeMap::new();
+        if let Some(t) = template {
+            for (name, (id, kind)) in &t.style_names {
+                ids.entry(name.clone()).or_insert_with(|| id.clone());
+                template_kinds.insert(id.clone(), *kind);
+            }
         }
         // Names used in "extends" and "next" become identifiers.
         let resolve = |name: &Option<String>| -> Option<String> {
@@ -136,6 +153,7 @@ impl Styles {
             defs,
             ids,
             unlisted: [false; 9],
+            template_kinds,
         }
     }
 
@@ -147,6 +165,9 @@ impl Styles {
     /// What kind of style the name stands for.
     pub fn kind(&self, name: &str) -> StyleKind {
         let id = self.id(name);
+        if let Some(kind) = self.template_kinds.get(id) {
+            return *kind;
+        }
         self.defs
             .iter()
             .find(|d| d.id == id)
@@ -166,14 +187,124 @@ impl Styles {
     pub fn write(&self, doc: &Document) -> String {
         let theme = &doc.theme;
         let mut x = Xml::new();
-        x.open(
-            "w:styles",
-            &[(
-                "xmlns:w",
-                "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-            )],
-        );
-        // Defaults for everything that no style changes.
+        // With a template its styles come first, as they are; only what
+        // the template lacks is added.
+        let template = doc.template().and_then(|t| Some((t, t.styles.as_ref()?)));
+        let has = |id: &str| template.is_some_and(|(t, _)| t.style_ids.contains(id));
+        if let Some((_, root)) = template {
+            let attrs: Vec<(&str, &str)> = root
+                .attrs
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            x.open("w:styles", &attrs);
+            for child in root.elements() {
+                let mut text = String::new();
+                match (&doc.props.lang, child.name.as_str()) {
+                    (Some(lang), "w:docDefaults") => {
+                        let mut defaults = child.clone();
+                        set_lang(&mut defaults, &lang.0);
+                        defaults.write(&mut text);
+                    }
+                    _ => child.write(&mut text),
+                }
+                x.raw(&text);
+            }
+        } else {
+            x.open(
+                "w:styles",
+                &[(
+                    "xmlns:w",
+                    "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+                )],
+            );
+            self.defaults(&mut x, doc);
+        }
+        for def in &self.defs {
+            if !has(&def.id) {
+                write_def(&mut x, def, doc);
+            }
+        }
+        for (i, used) in self.unlisted.iter().enumerate() {
+            let level = i + 1;
+            let id = format!("Heading{level}Unlisted");
+            if *used && !has(&id) {
+                let name = format!("Heading {level} Unlisted");
+                x.open(
+                    "w:style",
+                    &[
+                        ("w:type", "paragraph"),
+                        ("w:customStyle", "1"),
+                        ("w:styleId", &id),
+                    ],
+                );
+                x.val("w:name", &name);
+                x.val("w:basedOn", format!("Heading{level}"));
+                x.val("w:next", "Normal");
+                x.val("w:uiPriority", 9);
+                x.open("w:pPr", &[]);
+                x.open("w:numPr", &[]).val("w:numId", 0).close("w:numPr");
+                x.val("w:outlineLvl", 9);
+                x.close("w:pPr").close("w:style");
+            }
+        }
+        // Styles Word expects in every document.
+        if !has("DefaultParagraphFont") {
+            x.open(
+                "w:style",
+                &[
+                    ("w:type", "character"),
+                    ("w:default", "1"),
+                    ("w:styleId", "DefaultParagraphFont"),
+                ],
+            );
+            x.val("w:name", "Default Paragraph Font")
+                .val("w:uiPriority", 1);
+            x.empty("w:semiHidden", &[])
+                .empty("w:unhideWhenUsed", &[])
+                .close("w:style");
+        }
+        if !has("TableNormal") {
+            x.open(
+                "w:style",
+                &[
+                    ("w:type", "table"),
+                    ("w:default", "1"),
+                    ("w:styleId", "TableNormal"),
+                ],
+            );
+            x.val("w:name", "Normal Table").val("w:uiPriority", 99);
+            x.empty("w:semiHidden", &[]).empty("w:unhideWhenUsed", &[]);
+            x.open("w:tblPr", &[]);
+            x.empty("w:tblInd", &[("w:w", "0"), ("w:type", "dxa")]);
+            x.open("w:tblCellMar", &[]);
+            x.empty("w:top", &[("w:w", "0"), ("w:type", "dxa")]);
+            x.empty("w:left", &[("w:w", "108"), ("w:type", "dxa")]);
+            x.empty("w:bottom", &[("w:w", "0"), ("w:type", "dxa")]);
+            x.empty("w:right", &[("w:w", "108"), ("w:type", "dxa")]);
+            x.close("w:tblCellMar").close("w:tblPr").close("w:style");
+        }
+        if !has("NoList") {
+            x.open(
+                "w:style",
+                &[
+                    ("w:type", "numbering"),
+                    ("w:default", "1"),
+                    ("w:styleId", "NoList"),
+                ],
+            );
+            x.val("w:name", "No List").val("w:uiPriority", 99);
+            x.empty("w:semiHidden", &[])
+                .empty("w:unhideWhenUsed", &[])
+                .close("w:style");
+        }
+        let _ = theme;
+        x.close("w:styles");
+        x.finish()
+    }
+
+    /// Defaults for everything that no style changes.
+    fn defaults(&self, x: &mut Xml, doc: &Document) {
         x.open("w:docDefaults", &[])
             .open("w:rPrDefault", &[])
             .open("w:rPr", &[]);
@@ -205,80 +336,39 @@ impl Styles {
         x.close("w:pPr")
             .close("w:pPrDefault")
             .close("w:docDefaults");
+    }
+}
 
-        for def in &self.defs {
-            write_def(&mut x, def, doc);
+/// Sets the language in the defaults of a template.
+fn set_lang(defaults: &mut crate::xml::Element, lang: &str) {
+    use crate::xml::{Element, Node};
+    fn child<'e>(e: &'e mut Element, name: &str) -> Option<&'e mut Element> {
+        e.children.iter_mut().find_map(|n| match n {
+            Node::Element(c) if c.name == name => Some(c),
+            _ => None,
+        })
+    }
+    let Some(props) = child(defaults, "w:rPrDefault").and_then(|d| child(d, "w:rPr")) else {
+        return;
+    };
+    match child(props, "w:lang") {
+        Some(found) => {
+            found
+                .attrs
+                .retain(|(k, _)| k != "w:val" && k != "w:eastAsia");
+            found
+                .attrs
+                .insert(0, ("w:eastAsia".into(), lang.to_owned()));
+            found.attrs.insert(0, ("w:val".into(), lang.to_owned()));
         }
-        for (i, used) in self.unlisted.iter().enumerate() {
-            if *used {
-                let level = i + 1;
-                let id = format!("Heading{level}Unlisted");
-                let name = format!("Heading {level} Unlisted");
-                x.open(
-                    "w:style",
-                    &[
-                        ("w:type", "paragraph"),
-                        ("w:customStyle", "1"),
-                        ("w:styleId", &id),
-                    ],
-                );
-                x.val("w:name", &name);
-                x.val("w:basedOn", format!("Heading{level}"));
-                x.val("w:next", "Normal");
-                x.val("w:uiPriority", 9);
-                x.open("w:pPr", &[]);
-                x.open("w:numPr", &[]).val("w:numId", 0).close("w:numPr");
-                x.val("w:outlineLvl", 9);
-                x.close("w:pPr").close("w:style");
-            }
-        }
-        // Styles Word expects in every document.
-        x.open(
-            "w:style",
-            &[
-                ("w:type", "character"),
-                ("w:default", "1"),
-                ("w:styleId", "DefaultParagraphFont"),
+        None => props.children.push(Node::Element(Element {
+            name: "w:lang".into(),
+            attrs: vec![
+                ("w:val".into(), lang.to_owned()),
+                ("w:eastAsia".into(), lang.to_owned()),
             ],
-        );
-        x.val("w:name", "Default Paragraph Font")
-            .val("w:uiPriority", 1);
-        x.empty("w:semiHidden", &[])
-            .empty("w:unhideWhenUsed", &[])
-            .close("w:style");
-        x.open(
-            "w:style",
-            &[
-                ("w:type", "table"),
-                ("w:default", "1"),
-                ("w:styleId", "TableNormal"),
-            ],
-        );
-        x.val("w:name", "Normal Table").val("w:uiPriority", 99);
-        x.empty("w:semiHidden", &[]).empty("w:unhideWhenUsed", &[]);
-        x.open("w:tblPr", &[]);
-        x.empty("w:tblInd", &[("w:w", "0"), ("w:type", "dxa")]);
-        x.open("w:tblCellMar", &[]);
-        x.empty("w:top", &[("w:w", "0"), ("w:type", "dxa")]);
-        x.empty("w:left", &[("w:w", "108"), ("w:type", "dxa")]);
-        x.empty("w:bottom", &[("w:w", "0"), ("w:type", "dxa")]);
-        x.empty("w:right", &[("w:w", "108"), ("w:type", "dxa")]);
-        x.close("w:tblCellMar").close("w:tblPr").close("w:style");
-        x.open(
-            "w:style",
-            &[
-                ("w:type", "numbering"),
-                ("w:default", "1"),
-                ("w:styleId", "NoList"),
-            ],
-        );
-        x.val("w:name", "No List").val("w:uiPriority", 99);
-        x.empty("w:semiHidden", &[])
-            .empty("w:unhideWhenUsed", &[])
-            .close("w:style");
-        let _ = theme;
-        x.close("w:styles");
-        x.finish()
+            children: Vec::new(),
+        })),
     }
 }
 

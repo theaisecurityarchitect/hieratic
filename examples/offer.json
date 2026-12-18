@@ -1,0 +1,117 @@
+{
+  "hieratic": 1,
+  "template": "letterhead.docx",
+  "info": {
+    "title": "Offer 2027-014",
+    "author": "Nordlicht Systems",
+    "custom": {
+      "Offer": "2027-014"
+    }
+  },
+  "page": {
+    "watermark": {
+      "text": "DRAFT",
+      "opacity": 0.3
+    }
+  },
+  "content": [
+    {
+      "type": "paragraph",
+      "text": [
+        "Harbour Bakery Ltd",
+        {
+          "type": "linebreak"
+        },
+        "Ms A. Whitcombe",
+        {
+          "type": "linebreak"
+        },
+        "3 Mill Lane",
+        {
+          "type": "linebreak"
+        },
+        "Leith EH6 5AA"
+      ]
+    },
+    {
+      "type": "paragraph",
+      "align": "right",
+      "text": "14 January 2027"
+    },
+    {
+      "type": "heading",
+      "level": 1,
+      "text": "Offer 2027-014: a new till system"
+    },
+    {
+      "type": "paragraph",
+      "text": "Dear Ms Whitcombe, thank you for your enquiry. We are glad to offer the following."
+    },
+    {
+      "type": "table",
+      "header": [
+        [
+          "Item",
+          "Work",
+          "Price"
+        ]
+      ],
+      "rows": [
+        [
+          "1",
+          "Three tills with card readers",
+          "£2,400.00"
+        ],
+        [
+          "2",
+          "Set-up and training on site",
+          "£900.00"
+        ],
+        [
+          "3",
+          "Support for twelve months",
+          "£480.00"
+        ]
+      ]
+    },
+    {
+      "type": "paragraph",
+      "style": "Company note",
+      "text": "All prices are net. This offer holds for thirty days."
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "What happens next"
+    },
+    {
+      "type": "enum",
+      "items": [
+        "You sign and return this offer.",
+        "We agree a date for the set-up.",
+        "We train your staff on the day."
+      ]
+    },
+    {
+      "type": "paragraph",
+      "text": "Kind regards"
+    },
+    {
+      "type": "paragraph",
+      "text": "J. Aldous, Nordlicht Systems"
+    },
+    {
+      "type": "pagebreak"
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Terms"
+    },
+    {
+      "type": "paragraph",
+      "style": "Small print",
+      "text": "Payment is due within fourteen days of the invoice. The goods stay our property until they are paid for. The law of Scotland applies."
+    }
+  ]
+}

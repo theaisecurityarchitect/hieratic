@@ -96,6 +96,11 @@ pub struct Cx {
     /// The fields that show a property: where each stands and the
     /// property it names.
     pub property_fields: Vec<(String, String)>,
+    /// The template the document is written into.
+    pub template: Option<std::sync::Arc<crate::template::Template>>,
+    /// Whether a template was named that could not be read. Its styles
+    /// are not known then, and names of styles are not checked.
+    pub template_failed: bool,
 }
 
 /// A picture that was found: its bytes and what was read from them.
@@ -146,6 +151,8 @@ impl Cx {
             comments: 0,
             figure_lists: Vec::new(),
             property_fields: Vec::new(),
+            template: None,
+            template_failed: false,
             pictures: Pictures {
                 max_bytes: 32 << 20,
                 max_side: 20_000,

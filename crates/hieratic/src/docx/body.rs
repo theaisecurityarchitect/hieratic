@@ -208,6 +208,9 @@ pub struct Body<'a> {
     footer_count: usize,
     /// Whether any section has headers for even pages.
     pub even_headers: bool,
+    /// The pictures of the template that parts of the file point at, by
+    /// their place in the list of the template.
+    pub template_media: std::collections::BTreeSet<usize>,
     /// Whether any section has a watermark. A section without a header
     /// takes over that of the section before it, so once a watermark
     /// hangs on a header every section says which header it has.
@@ -330,6 +333,10 @@ impl<'a> Body<'a> {
             .and_then(|s| s.numbering.as_deref())
             .and_then(|p| Pattern::parse(p).ok());
         let mut numbering = Numbering::default();
+        // The lists of a template keep their numbers.
+        numbering.base = doc
+            .template()
+            .and_then(|t| t.numbering.as_ref().map(|_| t.numbering_top));
         if let Some(pattern) = &heading_pattern {
             let mut def = Abstract::default();
             for (l, level) in def.levels.iter_mut().enumerate() {
@@ -342,7 +349,7 @@ impl<'a> Body<'a> {
                 });
             }
             let id = numbering.add(def);
-            debug_assert_eq!(id, HEADING_NUM_ID);
+            debug_assert!(id == HEADING_NUM_ID || doc.template().is_some());
         }
         let mut bookmarks = BTreeMap::new();
         let mut names = BookmarkNames::default();
@@ -505,7 +512,14 @@ impl<'a> Body<'a> {
                     Block::Section(s) => Some(&s.page),
                     _ => None,
                 }))
-                .any(|p| p.even_header.is_some() || p.even_footer.is_some()),
+                .any(|p| p.even_header.is_some() || p.even_footer.is_some())
+                || doc.template().is_some_and(|t| {
+                    t.even_pages
+                        && t.margins
+                            .iter()
+                            .any(|m| m.pages == crate::template::Pages::Even)
+                }),
+            template_media: std::collections::BTreeSet::new(),
             marked: std::iter::once(&doc.page)
                 .chain(doc.content.0.iter().filter_map(|b| match b {
                     Block::Section(s) => Some(&s.page),
@@ -662,36 +676,78 @@ impl<'a> Body<'a> {
         let mut x = Xml::new();
         x.open(root, crate::docx::NAMESPACES);
         if let Some(mark) = mark {
-            // The watermark hangs on a paragraph of the header. Next to
-            // other content that paragraph takes next to no room.
-            x.open("w:p", &[]).open("w:pPr", &[]);
-            x.val("w:pStyle", "Header");
-            if !inner.is_empty() {
-                x.empty(
-                    "w:spacing",
-                    &[
-                        ("w:before", "0"),
-                        ("w:after", "0"),
-                        ("w:line", "20"),
-                        ("w:lineRule", "exact"),
-                    ],
-                );
-            }
-            x.close("w:pPr");
-            match mark {
-                Watermark::Picture(p) => {
-                    self.avail = width;
-                    self.picture(&mut x, &mut rels, p);
-                }
-                Watermark::Text(t) => watermark_text(&mut x, t, setup, self.doc),
-                Watermark::None => {}
-            }
-            x.close("w:p");
+            self.watermark_par(&mut x, &mut rels, mark, setup, !inner.is_empty());
         }
         self.section = section;
         x.raw(&inner.finish());
         x.close(root);
-        let mut xml = x.finish();
+        self.store_extra(header, x.finish(), rels)
+    }
+
+    /// The paragraph of a header that a watermark hangs on. Next to other
+    /// content (`tiny`) it takes next to no room.
+    fn watermark_par(
+        &mut self,
+        x: &mut Xml,
+        rels: &mut Rels,
+        mark: &Watermark,
+        setup: &PageSetup,
+        tiny: bool,
+    ) {
+        x.open("w:p", &[]).open("w:pPr", &[]);
+        x.val("w:pStyle", "Header");
+        if tiny {
+            x.empty(
+                "w:spacing",
+                &[
+                    ("w:before", "0"),
+                    ("w:after", "0"),
+                    ("w:line", "20"),
+                    ("w:lineRule", "exact"),
+                ],
+            );
+        }
+        x.close("w:pPr");
+        match mark {
+            Watermark::Picture(p) => {
+                let section = std::mem::replace(&mut self.section, section_room(setup));
+                let avail = std::mem::replace(&mut self.avail, setup.text_width());
+                self.picture(x, rels, p);
+                self.avail = avail;
+                self.section = section;
+            }
+            Watermark::Text(t) => watermark_text(x, t, setup, self.doc),
+            Watermark::None => {}
+        }
+        x.close("w:p");
+    }
+
+    /// A header or footer of the template, with the watermark of the
+    /// section set into it.
+    fn template_part(&mut self, index: usize, setup: &PageSetup) -> Option<usize> {
+        let doc = self.doc;
+        let template = doc.template()?;
+        let margin = template.margins.get(index)?;
+        let mut rels = Rels::of_template(template_links(
+            &margin.links,
+            &template.media,
+            "media/",
+            &mut self.template_media,
+        ));
+        let mut xml = margin.xml.clone();
+        if margin.header
+            && let Some(mark) = setup.watermark.as_ref().filter(|m| **m != Watermark::None)
+        {
+            let mut x = Xml::fragment();
+            self.watermark_par(&mut x, &mut rels, mark, setup, true);
+            xml.insert_str(margin.body_at, &x.finish());
+        }
+        Some(self.store_extra(margin.header, xml, rels))
+    }
+
+    /// Keeps a header or footer for the file and gives its place. The same
+    /// part is stored once.
+    fn store_extra(&mut self, header: bool, mut xml: String, rels: Rels) -> usize {
         // Two parts with the same text may still point at different
         // addresses or pictures.
         let key = format!("{header}{xml}{}", rels.write());
@@ -743,20 +799,68 @@ impl<'a> Body<'a> {
         // needs them: a side that is not given repeats the usual one,
         // otherwise Word leaves it empty.
         let even = self.even_headers;
+        // What the document says comes first, then what the template
+        // brings, then what follows from the rest.
+        #[derive(Clone, Copy)]
+        enum Slot<'c> {
+            Own(&'c crate::model::Content),
+            Template(usize),
+        }
+        use crate::template::Pages;
+        let template = self.doc.template();
+        let brought = |header: bool, pages: Pages| {
+            template
+                .and_then(|t| t.margin(header, pages))
+                .map(Slot::Template)
+        };
+        // The first page of a template is the first page of the document.
+        let title_brought = first && template.is_some_and(|t| t.title_page);
+        let even_brought = template.is_some_and(|t| t.even_pages);
         // A watermark hangs on the header: a page without one gets an
         // empty one.
         let no_header = crate::model::Content(Vec::new());
-        let usual_header = setup.header.as_ref().or(self.marked.then_some(&no_header));
-        let even_header = setup.even_header.as_ref().or(usual_header.filter(|_| even));
-        let even_footer = setup.even_footer.as_ref().or(footer.filter(|_| even));
+        let blank = self.marked.then_some(Slot::Own(&no_header));
+        let usual_header = setup
+            .header
+            .as_ref()
+            .map(Slot::Own)
+            .or_else(|| brought(true, Pages::Usual))
+            .or(blank);
+        let footer = setup
+            .footer
+            .as_ref()
+            .map(Slot::Own)
+            .or_else(|| brought(false, Pages::Usual))
+            .or(footer.map(Slot::Own));
+        let even_header = setup
+            .even_header
+            .as_ref()
+            .map(Slot::Own)
+            .or_else(|| brought(true, Pages::Even).filter(|_| even_brought))
+            .or(usual_header.filter(|_| even));
+        let even_footer = setup
+            .even_footer
+            .as_ref()
+            .map(Slot::Own)
+            .or_else(|| brought(false, Pages::Even).filter(|_| even_brought))
+            .or(footer.filter(|_| even));
         // The same holds for the first page: Word gives it a header and a
         // footer of its own as soon as one of the two is set.
         let title = setup.first_header.is_some() || setup.first_footer.is_some();
-        let first_header = setup
-            .first_header
-            .as_ref()
-            .or(usual_header.filter(|_| title));
-        let first_footer = setup.first_footer.as_ref().or(footer.filter(|_| title));
+        let first_header = setup.first_header.as_ref().map(Slot::Own).or_else(|| {
+            if title_brought {
+                brought(true, Pages::First).or(blank)
+            } else {
+                usual_header.filter(|_| title)
+            }
+        });
+        let first_footer = setup.first_footer.as_ref().map(Slot::Own).or_else(|| {
+            if title_brought {
+                brought(false, Pages::First)
+            } else {
+                footer.filter(|_| title)
+            }
+        });
         let kinds = [
             ("default", usual_header, true),
             ("first", first_header, true),
@@ -766,8 +870,14 @@ impl<'a> Body<'a> {
             ("even", even_footer, false),
         ];
         for (kind, content, header) in kinds {
-            let Some(content) = content else { continue };
-            let index = self.extra_part(content, header, setup);
+            let index = match content {
+                Some(Slot::Own(content)) => self.extra_part(content, header, setup),
+                Some(Slot::Template(place)) => match self.template_part(place, setup) {
+                    Some(index) => index,
+                    None => continue,
+                },
+                None => continue,
+            };
             let target = self.extras[index]
                 .name
                 .trim_start_matches("word/")
@@ -890,7 +1000,7 @@ impl<'a> Body<'a> {
         if let Some(v) = setup.valign {
             x.val("w:vAlign", v.valign());
         }
-        if setup.first_header.is_some() || setup.first_footer.is_some() {
+        if title || title_brought {
             x.empty("w:titlePg", &[]);
         }
         x.close("w:sectPr");
@@ -3092,6 +3202,37 @@ pub fn field(
 
 /// The width of a column and the height of the text area of a page setup,
 /// in twips.
+/// The relationships of a part of a template, for the file: its pictures
+/// under names of their own below `folder`, and its web addresses.
+pub fn template_links(
+    links: &[crate::template::Link],
+    media: &[crate::template::Media],
+    folder: &str,
+    used: &mut std::collections::BTreeSet<usize>,
+) -> Vec<(String, String, String, bool)> {
+    links
+        .iter()
+        .filter_map(|link| match &link.target {
+            crate::template::Target::Media(place) => {
+                let extension = media.get(*place)?.extension;
+                used.insert(*place);
+                Some((
+                    link.id.clone(),
+                    rel::IMAGE.to_owned(),
+                    format!("{folder}template{}.{extension}", place + 1),
+                    false,
+                ))
+            }
+            crate::template::Target::Address(address) => Some((
+                link.id.clone(),
+                rel::HYPERLINK.to_owned(),
+                address.clone(),
+                true,
+            )),
+        })
+        .collect()
+}
+
 fn section_room(setup: &PageSetup) -> (i32, i32) {
     let m = setup.margins();
     (

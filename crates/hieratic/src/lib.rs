@@ -24,6 +24,7 @@ pub mod model;
 pub mod numbering;
 pub mod picture;
 mod strict;
+pub mod template;
 pub mod values;
 pub mod xml;
 pub mod zip;

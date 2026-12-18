@@ -109,6 +109,11 @@ pub struct Rels {
     /// Where each relationship is, so that looking one up does not take
     /// longer the more there are.
     index: std::collections::BTreeMap<(String, String, bool), usize>,
+    /// Relationships taken over from a template, under the identifiers
+    /// its part uses: identifier, type, target, and whether it is outside.
+    fixed: Vec<(String, String, String, bool)>,
+    /// What the identifiers of new relationships start with.
+    prefix: String,
 }
 
 impl Rels {
@@ -117,16 +122,39 @@ impl Rels {
     pub fn add(&mut self, kind: &str, target: &str, external: bool) -> String {
         let key = (kind.to_owned(), target.to_owned(), external);
         if let Some(i) = self.index.get(&key) {
-            return format!("rId{}", i + 1);
+            return self.id(*i);
         }
         self.items.push(key.clone());
         self.index.insert(key, self.items.len() - 1);
-        format!("rId{}", self.items.len())
+        self.id(self.items.len() - 1)
+    }
+
+    fn id(&self, place: usize) -> String {
+        let prefix = if self.prefix.is_empty() {
+            "rId"
+        } else {
+            &self.prefix
+        };
+        format!("{prefix}{}", place + 1)
+    }
+
+    /// The relationships of a part of a template, which keep their
+    /// identifiers. New ones get identifiers that none of them has.
+    pub fn of_template(fixed: Vec<(String, String, String, bool)>) -> Self {
+        let mut prefix = String::from("rIdH");
+        while fixed.iter().any(|(id, ..)| id.starts_with(&prefix)) {
+            prefix.push('h');
+        }
+        Self {
+            fixed,
+            prefix,
+            ..Self::default()
+        }
     }
 
     /// Whether there are no relationships.
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.items.is_empty() && self.fixed.is_empty()
     }
 
     /// Writes the relationships part.
@@ -139,8 +167,19 @@ impl Rels {
                 "http://schemas.openxmlformats.org/package/2006/relationships",
             )],
         );
+        for (id, kind, target, external) in &self.fixed {
+            let mut attrs = vec![
+                ("Id", id.as_str()),
+                ("Type", kind.as_str()),
+                ("Target", target.as_str()),
+            ];
+            if *external {
+                attrs.push(("TargetMode", "External"));
+            }
+            x.empty("Relationship", &attrs);
+        }
         for (i, (kind, target, external)) in self.items.iter().enumerate() {
-            let id = format!("rId{}", i + 1);
+            let id = self.id(i);
             let mut attrs = vec![
                 ("Id", id.as_str()),
                 ("Type", kind.as_str()),
@@ -226,7 +265,21 @@ pub fn write(
         );
     }
 
-    let has_numbering = !body.numbering.is_empty();
+    let template = doc.template();
+    let has_numbering =
+        !body.numbering.is_empty() || template.is_some_and(|t| t.numbering.is_some());
+    // The pictures of the template that the file uses: those of its theme
+    // and of the headers and footers that were taken.
+    let mut template_media = std::mem::take(&mut body.template_media);
+    let theme_part = template.and_then(|t| t.theme.as_ref());
+    let theme_rels = theme_part.map(|(_, links)| {
+        Rels::of_template(body::template_links(
+            links,
+            template.map_or(&[], |t| &t.media),
+            "../media/",
+            &mut template_media,
+        ))
+    });
     if has_numbering {
         doc_rels.add(rel::NUMBERING, "numbering.xml", false);
     }
@@ -254,15 +307,23 @@ pub fn write(
         "Default",
         &[("Extension", "xml"), ("ContentType", "application/xml")],
     );
-    let formats: std::collections::BTreeSet<crate::picture::Format> =
-        body.media.iter().map(|m| m.format).collect();
-    for format in formats {
+    let mut formats: std::collections::BTreeSet<(&str, &str)> = body
+        .media
+        .iter()
+        .map(|m| (m.format.extension(), m.format.content_type()))
+        .collect();
+    if let Some(t) = template {
+        formats.extend(
+            template_media
+                .iter()
+                .filter_map(|i| t.media.get(*i))
+                .map(|m| (m.extension, m.content_type)),
+        );
+    }
+    for (extension, content_type) in formats {
         ct.empty(
             "Default",
-            &[
-                ("Extension", format.extension()),
-                ("ContentType", format.content_type()),
-            ],
+            &[("Extension", extension), ("ContentType", content_type)],
         );
     }
     let mut overrides: Vec<(String, String)> = vec![
@@ -351,16 +412,31 @@ pub fn write(
         "word/settings.xml",
         settings(
             doc,
+            template,
             body.even_headers,
             !body.footnotes.items.is_empty(),
             !body.endnotes.items.is_empty(),
         )
         .as_bytes(),
     )?;
-    zip.add("word/fontTable.xml", font_table(doc).as_bytes())?;
-    zip.add("word/theme/theme1.xml", theme(doc).as_bytes())?;
+    match template.and_then(|t| t.fonts.as_ref()) {
+        Some(fonts) => zip.add("word/fontTable.xml", fonts.as_bytes())?,
+        None => zip.add("word/fontTable.xml", font_table(doc).as_bytes())?,
+    }
+    match theme_part {
+        Some((xml, _)) => zip.add("word/theme/theme1.xml", xml.as_bytes())?,
+        None => zip.add("word/theme/theme1.xml", theme(doc).as_bytes())?,
+    }
+    if let Some(rels) = theme_rels.filter(|r| !r.is_empty()) {
+        zip.add("word/theme/_rels/theme1.xml.rels", rels.write().as_bytes())?;
+    }
     if has_numbering {
-        zip.add("word/numbering.xml", body.numbering.write().as_bytes())?;
+        zip.add(
+            "word/numbering.xml",
+            body.numbering
+                .write(template.and_then(|t| t.numbering.as_ref()))
+                .as_bytes(),
+        )?;
     }
     for extra in &body.extras {
         zip.add(&extra.name, extra.xml.as_bytes())?;
@@ -398,6 +474,17 @@ pub fn write(
     }
     for media in &body.media {
         zip.add(&format!("word/{}", media.name), &media.data)?;
+    }
+    if let Some(t) = template {
+        for (i, media) in template_media
+            .iter()
+            .filter_map(|i| Some((i, t.media.get(*i)?)))
+        {
+            zip.add(
+                &format!("word/media/template{}.{}", i + 1, media.extension),
+                &media.data,
+            )?;
+        }
     }
     zip.add("docProps/core.xml", core_props(doc).as_bytes())?;
     zip.add("docProps/app.xml", app_props(doc).as_bytes())?;
@@ -481,7 +568,23 @@ pub fn note_props(x: &mut Xml, setup: &crate::model::NoteSetup) {
     }
 }
 
-fn settings(doc: &Document, even_headers: bool, footnotes: bool, endnotes: bool) -> String {
+fn settings(
+    doc: &Document,
+    template: Option<&crate::template::Template>,
+    even_headers: bool,
+    footnotes: bool,
+    endnotes: bool,
+) -> String {
+    // What the template says about a setting is written in its place.
+    let carry = |x: &mut Xml, name: &str| -> bool {
+        match template.and_then(|t| t.setting(name)) {
+            Some(xml) => {
+                x.raw(&xml);
+                true
+            }
+            None => false,
+        }
+    };
     let mut x = Xml::new();
     x.open(
         "w:settings",
@@ -500,7 +603,12 @@ fn settings(doc: &Document, even_headers: bool, footnotes: bool, endnotes: bool)
     }
     if doc.page.two_sided == Some(true) {
         x.empty("w:mirrorMargins", &[]);
+    } else if doc.page.two_sided.is_none() {
+        carry(&mut x, "w:mirrorMargins");
     }
+    carry(&mut x, "w:bordersDoNotSurroundHeader");
+    carry(&mut x, "w:bordersDoNotSurroundFooter");
+    carry(&mut x, "w:gutterAtTop");
     if doc.track_changes {
         x.empty("w:trackRevisions", &[]);
     }
@@ -517,51 +625,75 @@ fn settings(doc: &Document, even_headers: bool, footnotes: bool, endnotes: bool)
             &[("w:edit", edit), ("w:enforcement", "1")],
         );
     }
-    x.val("w:defaultTabStop", 720);
+    if !carry(&mut x, "w:defaultTabStop") {
+        x.val("w:defaultTabStop", 720);
+    }
     if doc.par.hyphenate == Some(true) {
         x.empty("w:autoHyphenation", &[]);
+    } else {
+        carry(&mut x, "w:autoHyphenation");
     }
+    carry(&mut x, "w:consecutiveHyphenLimit");
+    carry(&mut x, "w:hyphenationZone");
+    carry(&mut x, "w:doNotHyphenateCaps");
     if even_headers {
         x.empty("w:evenAndOddHeaders", &[]);
     }
-    x.val("w:characterSpacingControl", "doNotCompress");
+    carry(&mut x, "w:noPunctuationKerning");
+    if !carry(&mut x, "w:characterSpacingControl") {
+        x.val("w:characterSpacingControl", "doNotCompress");
+    }
     if footnotes {
         note_settings(&mut x, "footnote", &doc.footnotes);
     }
     if endnotes {
         note_settings(&mut x, "endnote", &doc.endnotes);
     }
-    x.open("w:compat", &[]);
+    let own_compat = !carry(&mut x, "w:compat");
+    if own_compat {
+        x.open("w:compat", &[]);
+    }
     // Without this Word opens the file in the mode of an older version.
-    x.empty(
-        "w:compatSetting",
-        &[
-            ("w:name", "compatibilityMode"),
-            ("w:uri", "http://schemas.microsoft.com/office/word"),
-            ("w:val", "15"),
-        ],
-    );
-    x.close("w:compat");
+    if own_compat {
+        x.empty(
+            "w:compatSetting",
+            &[
+                ("w:name", "compatibilityMode"),
+                ("w:uri", "http://schemas.microsoft.com/office/word"),
+                ("w:val", "15"),
+            ],
+        );
+        x.close("w:compat");
+    }
     let lang = doc.props.lang.as_ref().map_or("en-US", |l| l.0.as_str());
-    x.empty("w:themeFontLang", &[("w:val", lang)]);
-    x.empty(
-        "w:clrSchemeMapping",
-        &[
-            ("w:bg1", "light1"),
-            ("w:t1", "dark1"),
-            ("w:bg2", "light2"),
-            ("w:t2", "dark2"),
-            ("w:accent1", "accent1"),
-            ("w:accent2", "accent2"),
-            ("w:accent3", "accent3"),
-            ("w:accent4", "accent4"),
-            ("w:accent5", "accent5"),
-            ("w:accent6", "accent6"),
-            ("w:hyperlink", "hyperlink"),
-            ("w:followedHyperlink", "followedHyperlink"),
-        ],
-    );
-    x.val("w:decimalSymbol", ".").val("w:listSeparator", ",");
+    if doc.props.lang.is_some() || !carry(&mut x, "w:themeFontLang") {
+        x.empty("w:themeFontLang", &[("w:val", lang)]);
+    }
+    if !carry(&mut x, "w:clrSchemeMapping") {
+        x.empty(
+            "w:clrSchemeMapping",
+            &[
+                ("w:bg1", "light1"),
+                ("w:t1", "dark1"),
+                ("w:bg2", "light2"),
+                ("w:t2", "dark2"),
+                ("w:accent1", "accent1"),
+                ("w:accent2", "accent2"),
+                ("w:accent3", "accent3"),
+                ("w:accent4", "accent4"),
+                ("w:accent5", "accent5"),
+                ("w:accent6", "accent6"),
+                ("w:hyperlink", "hyperlink"),
+                ("w:followedHyperlink", "followedHyperlink"),
+            ],
+        );
+    }
+    if !carry(&mut x, "w:decimalSymbol") {
+        x.val("w:decimalSymbol", ".");
+    }
+    if !carry(&mut x, "w:listSeparator") {
+        x.val("w:listSeparator", ",");
+    }
     x.close("w:settings");
     x.finish()
 }

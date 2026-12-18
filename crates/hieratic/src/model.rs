@@ -214,6 +214,11 @@ fn decode_style(v: &Value, want: StyleKind, cx: &mut Cx) -> Option<String> {
         );
         suggest(name, &names)
     };
+    if cx.template_failed && style_kind_of(name, cx).is_none() && !GROUP_STYLES.contains(&name) {
+        // The template that may have this style could not be read, and
+        // that has been said.
+        return Some(name.to_owned());
+    }
     if GROUP_STYLES.contains(&name) {
         // "heading" and "toc" set several styles at once; they are not
         // styles a paragraph can have.
@@ -4989,12 +4994,57 @@ object! {
         pub protect: Option<Protect>,
         /// Whether Word tracks every change made from now on.
         pub track_changes: bool,
+        /// A Word file to write the document into, by the name it was handed over under: its styles, theme, fonts, lists, page setup, headers and footers are taken over.
+        pub template: Option<TemplateRef>,
         /// The content.
         pub content: Content,
     }
     flatten(props: TextProps, par: ParProps)
     required(hieratic, content)
 }
+
+/// A template, by the name of its file.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TemplateRef {
+    /// The name the file was handed over under.
+    pub name: String,
+    /// What was read from the file.
+    pub parts: Option<std::sync::Arc<crate::template::Template>>,
+}
+
+impl Decode for TemplateRef {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let Value::String(name) = v else {
+            cx.expected("the name of a template that was handed over", v);
+            return None;
+        };
+        // The file was opened before anything else was read.
+        Some(Self {
+            name: name.clone(),
+            parts: cx.template.clone(),
+        })
+    }
+
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "type": "string", "minLength": 1 })
+    }
+}
+
+/// The keys of a document that are not properties of text or paragraphs.
+const DOCUMENT_KEYS: &[&str] = &[
+    "hieratic",
+    "info",
+    "page",
+    "theme",
+    "styles",
+    "footnotes",
+    "endnotes",
+    "protect",
+    "track_changes",
+    "template",
+    "content",
+    "lang",
+];
 
 /// The most styles a document may define.
 pub const MAX_STYLES: usize = 500;
@@ -5006,6 +5056,33 @@ impl Document {
             cx.expected("a document: an object with \"hieratic\" and \"content\"", v);
             return None;
         };
+        // A template comes first: its styles can be named in the content.
+        if let Some(Value::String(name)) = map.get("template") {
+            cx.key("template", |cx| {
+                let opened = match cx.pictures.files.get(name) {
+                    None => Err((
+                        format!("no file named \"{}\" was handed over", shorten(name)),
+                        Some(
+                            "hand the template over under this name: --file on the command line, Files in the library"
+                                .to_owned(),
+                        ),
+                    )),
+                    Some(data) => crate::template::Template::open(data).map_err(|e| (e, None)),
+                };
+                match opened {
+                    Ok(template) => {
+                        for (name, (_, kind)) in &template.style_names {
+                            cx.style_names.insert(name.clone(), kind.word());
+                        }
+                        cx.template = Some(std::sync::Arc::new(template));
+                    }
+                    Err((message, hint)) => {
+                        cx.template_failed = true;
+                        cx.error(message, hint);
+                    }
+                }
+            });
+        }
         // Style names are needed while the content is read.
         if let Some(Value::Object(styles)) = map.get("styles") {
             for (name, style) in styles.iter().take(MAX_STYLES) {
@@ -5017,7 +5094,10 @@ impl Document {
                 cx.style_names.insert(name.clone(), kind.word());
             }
         }
-        let doc: Self = decode_map(map, cx, &[]);
+        let mut doc: Self = decode_map(map, cx, &[]);
+        if let Some(template) = cx.template.clone() {
+            doc.with_template(&template, map, cx);
+        }
         if map.contains_key("hieratic") && doc.hieratic != FORMAT_VERSION {
             cx.key("hieratic", |cx| {
                 cx.error(
@@ -5080,6 +5160,66 @@ impl Document {
         Some(doc)
     }
 
+    /// The template the document is written into.
+    pub fn template(&self) -> Option<&crate::template::Template> {
+        self.template.as_ref()?.parts.as_deref()
+    }
+
+    /// Takes the page and the theme from the template, and refuses what
+    /// would change the looks the template was made to give.
+    fn with_template(
+        &mut self,
+        template: &crate::template::Template,
+        map: &serde_json::Map<String, Value>,
+        cx: &mut Cx,
+    ) {
+        if map.contains_key("theme") {
+            cx.key("theme", |cx| {
+                cx.error_hint(
+                    "the colours and fonts come from the template",
+                    "remove \"theme\", or change the template",
+                );
+            });
+        }
+        let mut looks: Vec<&'static str> = Vec::new();
+        <TextProps as crate::decode::Object>::field_names(&mut looks);
+        <ParProps as crate::decode::Object>::field_names(&mut looks);
+        for key in map.keys() {
+            if !DOCUMENT_KEYS.contains(&key.as_str()) && looks.contains(&key.as_str()) {
+                cx.key(key, |cx| {
+                    cx.error_hint(
+                        "how the text of the whole document looks comes from the template",
+                        "remove it; set it on a paragraph or in a style of your own where it is needed",
+                    );
+                });
+            }
+        }
+        for name in self.styles.keys() {
+            let builtin = BUILTIN_STYLES.iter().find(|(k, ..)| k == name);
+            let taken = match builtin {
+                Some((_, id, ..)) => template.style_ids.contains(*id),
+                None => template.lower_names.contains(&name.trim().to_lowercase()),
+            };
+            let message = if GROUP_STYLES.contains(&name.as_str()) {
+                format!("\"{name}\" changes several styles of the template at once")
+            } else if taken {
+                format!("the template has the style \"{}\" already", shorten(name))
+            } else {
+                continue;
+            };
+            cx.key("styles", |cx| {
+                cx.key(name, |cx| {
+                    cx.error_hint(
+                        message,
+                        "with a template, \"styles\" only adds styles of your own; change the template, or give the style a new name and build on the old one with \"extends\"",
+                    );
+                });
+            });
+        }
+        self.page = template.page.merged(&self.page);
+        self.theme = template.theme_model.clone();
+    }
+
     fn check_styles(&self, cx: &mut Cx) {
         if self.styles.len() > MAX_STYLES {
             cx.error(
@@ -5088,11 +5228,17 @@ impl Document {
             );
             return;
         }
+        let template = cx.template.clone();
         let names: Vec<&str> = self
             .styles
             .keys()
             .map(String::as_str)
             .chain(BUILTIN_STYLES.iter().map(|(k, ..)| *k))
+            .chain(
+                template
+                    .iter()
+                    .flat_map(|t| t.style_names.keys().map(String::as_str)),
+            )
             .collect();
         // The first style of each name, capital letters aside.
         let mut lowered: BTreeMap<String, &str> = BTreeMap::new();

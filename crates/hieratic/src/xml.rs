@@ -37,6 +37,9 @@ pub fn escape(s: &str) -> String {
     out
 }
 
+/// The line every XML part starts with.
+pub const DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+
 /// Builds an XML document as a string.
 #[derive(Debug, Default)]
 pub struct Xml {
@@ -47,7 +50,7 @@ impl Xml {
     /// An empty document with the XML declaration.
     pub fn new() -> Self {
         Self {
-            buf: String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"),
+            buf: String::from(DECLARATION),
         }
     }
 

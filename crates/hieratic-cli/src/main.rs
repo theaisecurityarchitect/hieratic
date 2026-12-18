@@ -22,7 +22,7 @@ with --file, and never uses the network.
 
 Options:
   -o, --output <file>   where the document is written
-  --file [name=]<file>  hand over a picture the document may name: under its
+  --file [name=]<file>  hand over a picture or a template the document may name: under its
                         file name, or under the name in front of the first
                         \"=\"; may be given many times, and a later file takes
                         the place of an earlier one of the same name

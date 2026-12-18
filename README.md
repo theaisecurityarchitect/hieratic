@@ -57,6 +57,8 @@ let docx: Vec<u8> = hieratic::render(json, &hieratic::Options::default())?;
 Text, styles, lists, tables, sections, headers and footers, links, tables of
 contents, footnotes and endnotes, fields, figures with captions,
 cross-references, lists of figures and pictures work and are checked in Word.
-Charts, shapes, comments, templates from existing files and the rest are
-still to come. What
+So do watermarks, comments, tracked changes, places to fill in, and writing
+into a company template (a DOCX or DOTX whose styles, headers and footers are
+taken over). Charts, shapes, changing existing files and the rest are still
+to come. What
 works is ticked in the [roadmap](docs/ROADMAP.md).

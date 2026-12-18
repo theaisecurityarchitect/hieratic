@@ -19,7 +19,7 @@ fn assets() -> hieratic::Files {
     files
 }
 
-const EXAMPLES: [&str; 8] = [
+const EXAMPLES: [&str; 10] = [
     "letter",
     "contract",
     "report",
@@ -28,16 +28,47 @@ const EXAMPLES: [&str; 8] = [
     "datasheet",
     "order-form",
     "review",
+    "letterhead",
+    "offer",
 ];
 
 fn example(name: &str) -> Vec<u8> {
     let path = format!("{}/../../examples/{name}.json", env!("CARGO_MANIFEST_DIR"));
     let json = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mut files = assets();
+    // The offer is written into the letterhead.
+    if name == "offer" {
+        assert!(files.insert("letterhead.docx", example("letterhead")));
+    }
     let options = hieratic::Options {
-        files: assets(),
+        files,
         ..hieratic::Options::default()
     };
     hieratic::render(&json, &options).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+#[test]
+fn offer_on_the_letterhead() {
+    let p = Package::open(&example("offer"));
+    p.assert_sound();
+    let text = p.text();
+    assert!(text.contains("Offer 2027-014: a new till system"));
+    assert!(!text.contains("This text stays behind"));
+    // Both headers of the letterhead, with its logo and the watermark.
+    let headers: Vec<&String> = p
+        .parts
+        .keys()
+        .filter(|k| k.starts_with("word/header") && k.ends_with(".xml"))
+        .collect();
+    assert_eq!(headers.len(), 2);
+    for name in headers {
+        let header = p.xml(name);
+        assert_eq!(header.descendants("v:shape").len(), 1);
+        assert_eq!(header.descendants("pic:pic").len(), 1);
+    }
+    assert!(p.parts.contains_key("word/media/template1.png"));
+    let theme = String::from_utf8(p.parts["word/theme/theme1.xml"].clone()).unwrap();
+    assert!(theme.contains("Georgia") && theme.contains("0B6E8E"));
 }
 
 #[test]
@@ -144,8 +175,12 @@ fn examples_pass_the_check() {
     for name in EXAMPLES {
         let path = format!("{}/../../examples/{name}.json", env!("CARGO_MANIFEST_DIR"));
         let json = std::fs::read(path).unwrap();
+        let mut files = assets();
+        if name == "offer" {
+            assert!(files.insert("letterhead.docx", example("letterhead")));
+        }
         assert_eq!(
-            hieratic::check_with_files(&json, &hieratic::Limits::default(), &assets()),
+            hieratic::check_with_files(&json, &hieratic::Limits::default(), &files),
             vec![],
             "{name}"
         );
