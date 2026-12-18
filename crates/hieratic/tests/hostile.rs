@@ -39,6 +39,7 @@ fn options() -> Options {
             max_millis: 10_000,
             ..Limits::default()
         },
+        ..Options::default()
     }
 }
 

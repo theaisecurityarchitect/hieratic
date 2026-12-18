@@ -81,6 +81,35 @@ pub struct Cx {
     /// References to labels, checked when the whole document is read: the
     /// path of the reference and the label it names.
     pub refs: Vec<(String, String)>,
+    /// The pictures the document may name, and their limits.
+    pub pictures: Pictures,
+    /// Whether a figure is being read.
+    pub in_figure: bool,
+    /// The sequences the figures of the document are counted in.
+    pub figure_kinds: std::collections::BTreeSet<String>,
+    /// The lists of figures: where each stands and the kind it names.
+    pub figure_lists: Vec<(String, String)>,
+}
+
+/// A picture that was found: its bytes and what was read from them.
+pub type Found = (std::sync::Arc<[u8]>, crate::picture::Info);
+
+/// What the reading of a document knows about pictures.
+#[derive(Debug, Default)]
+pub struct Pictures {
+    /// The files handed over by the caller.
+    pub files: crate::picture::Files,
+    /// The most bytes of one picture.
+    pub max_bytes: usize,
+    /// The most pixels along one side of a picture.
+    pub max_side: u32,
+    /// How often a document may place a picture.
+    pub max_count: usize,
+    /// How many pictures were placed so far.
+    pub count: usize,
+    /// Files that were looked at already: what is in them, or why they
+    /// cannot be used. A file named a thousand times is read once.
+    pub known: BTreeMap<String, Result<Found, String>>,
 }
 
 impl Cx {
@@ -104,6 +133,15 @@ impl Cx {
             style_names: BTreeMap::new(),
             labels: BTreeMap::new(),
             refs: Vec::new(),
+            in_figure: false,
+            figure_kinds: std::collections::BTreeSet::new(),
+            figure_lists: Vec::new(),
+            pictures: Pictures {
+                max_bytes: 32 << 20,
+                max_side: 20_000,
+                max_count: 5_000,
+                ..Pictures::default()
+            },
         }
     }
 

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 60" width="240" height="60">
+  <title>Nordlicht Systems</title>
+  <g fill="none" stroke-linecap="round" stroke-width="5">
+    <path d="M8 44 C 20 10, 34 10, 46 44" stroke="#0b5c7a"/>
+    <path d="M18 44 C 26 22, 32 22, 40 44" stroke="#3aa6a0"/>
+    <path d="M26 44 C 28 34, 30 34, 32 44" stroke="#9bd3c2"/>
+  </g>
+  <text x="60" y="30" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#0b5c7a" letter-spacing="1.5">NORDLICHT</text>
+  <text x="60" y="48" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12" fill="#555555" letter-spacing="3">SYSTEMS</text>
+</svg>

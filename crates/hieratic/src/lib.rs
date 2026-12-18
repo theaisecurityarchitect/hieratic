@@ -13,7 +13,8 @@
 //! ```
 //!
 //! The input is treated as hostile. Nothing in it is executed, no file is
-//! opened and no network connection is made; sizes, nesting and counts are
+//! opened and no network connection is made (pictures are handed over by
+//! the caller in [`Files`]); sizes, nesting and counts are
 //! limited by [`Limits`]. See `docs/ROADMAP.md` for what is done and what is
 //! planned.
 
@@ -21,6 +22,7 @@ pub mod decode;
 pub mod docx;
 pub mod model;
 pub mod numbering;
+pub mod picture;
 mod strict;
 pub mod values;
 pub mod xml;
@@ -30,6 +32,7 @@ use std::fmt;
 
 pub use decode::Problem;
 pub use model::Document;
+pub use picture::Files;
 
 /// Bounds on what one document may cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +49,13 @@ pub struct Limits {
     /// milliseconds. Checked between elements, so a document is given up
     /// shortly after the time is over, not exactly then.
     pub max_millis: u64,
+    /// The most bytes of one picture.
+    pub max_picture_bytes: usize,
+    /// The most pixels along one side of a picture.
+    pub max_picture_side: u32,
+    /// How often a document may place a picture. The same picture placed
+    /// twice is stored once.
+    pub max_pictures: usize,
 }
 
 impl Default for Limits {
@@ -56,6 +66,9 @@ impl Default for Limits {
             max_elements: 500_000,
             max_output_bytes: 128 << 20,
             max_millis: 30_000,
+            max_picture_bytes: 32 << 20,
+            max_picture_side: 20_000,
+            max_pictures: 5_000,
         }
     }
 }
@@ -65,6 +78,9 @@ impl Default for Limits {
 pub struct Options {
     /// The limits.
     pub limits: Limits,
+    /// The files the document may name, such as pictures. Hieratic opens
+    /// no files by itself.
+    pub files: Files,
 }
 
 /// Why a document could not be rendered.
@@ -114,7 +130,7 @@ impl fmt::Display for Error {
                 message,
             } => write!(
                 f,
-                "the input is not JSON: line {line}, column {column}: {message}"
+                "the JSON cannot be read: line {line}, column {column}: {message}"
             ),
             Self::Invalid(problems) => {
                 write!(f, "the document has {} problem(s)", problems.len())?;
@@ -130,14 +146,20 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Reads and checks a document.
+/// Reads and checks a document that names no files.
 pub fn parse(json: &[u8], limits: &Limits) -> Result<Document, Error> {
-    parse_until(json, limits, deadline(limits))
+    parse_until(json, limits, &Files::new(), deadline(limits))
+}
+
+/// Reads and checks a document; `files` are the pictures it may name.
+pub fn parse_with_files(json: &[u8], limits: &Limits, files: &Files) -> Result<Document, Error> {
+    parse_until(json, limits, files, deadline(limits))
 }
 
 fn parse_until(
     json: &[u8],
     limits: &Limits,
+    files: &Files,
     deadline: Option<std::time::Instant>,
 ) -> Result<Document, Error> {
     if json.len() > limits.max_input_bytes {
@@ -158,6 +180,10 @@ fn parse_until(
     })?;
     let mut cx = decode::Cx::new(limits.max_depth, limits.max_elements);
     cx.set_deadline(deadline);
+    cx.pictures.files = files.clone();
+    cx.pictures.max_bytes = limits.max_picture_bytes;
+    cx.pictures.max_side = limits.max_picture_side;
+    cx.pictures.max_count = limits.max_pictures;
     let doc = Document::from_value(&value, &mut cx);
     if cx.timed_out() {
         return Err(Error::Limit(format!(
@@ -179,7 +205,12 @@ fn deadline(limits: &Limits) -> Option<std::time::Instant> {
 /// Checks a document and lists everything that is wrong with it. An empty
 /// list means that [`render`] will accept the document.
 pub fn check(json: &[u8], limits: &Limits) -> Vec<Problem> {
-    match parse(json, limits) {
+    check_with_files(json, limits, &Files::new())
+}
+
+/// Checks a document that may name the pictures in `files`.
+pub fn check_with_files(json: &[u8], limits: &Limits, files: &Files) -> Vec<Problem> {
+    match parse_with_files(json, limits, files) {
         Ok(_) => Vec::new(),
         Err(e) => e.problems(),
     }
@@ -190,7 +221,7 @@ pub fn check(json: &[u8], limits: &Limits) -> Vec<Problem> {
 pub fn render(json: &[u8], options: &Options) -> Result<Vec<u8>, Error> {
     // Reading and writing share one time limit.
     let deadline = deadline(&options.limits);
-    let doc = parse_until(json, &options.limits, deadline)?;
+    let doc = parse_until(json, &options.limits, &options.files, deadline)?;
     write_until(&doc, options, deadline)
 }
 

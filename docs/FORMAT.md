@@ -134,6 +134,7 @@ code blocks.
 | `code` | `raw` | `text`; spaces and line breaks are kept |
 | `toc` | `outline`, `contents`, `table_of_contents` | `title`, `depth`, `target` |
 | `figure` | | see [Figures and captions](#figures-and-captions) |
+| `image` | `img`, `picture` | see [Pictures](#pictures); also an inline element |
 | `divider` | `hr`, `rule` | `stroke`, `above`, `below` |
 | `space` | `vspace`, `v` | `amount` |
 | `pagebreak` | `page_break` | |
@@ -208,13 +209,63 @@ are added or moved in Word, and the lists of figures find it.
 | --- | --- |
 | `content` | What the figure shows: a table, a piece of code, any blocks. |
 | `caption` | The text of the caption. |
-| `kind` | What is counted together: `"figure"`, `"table"`, or a word of your own such as `"listing"` (small letters, digits and `_`). A figure that holds nothing but a table is a `"table"`. |
+| `kind` | What is counted together: `"figure"`, `"table"`, or a word of your own such as `"listing"` (small letters, digits and `_`). A figure that holds nothing but a table is a `"table"`. All figures of a kind share one row of numbers, whatever word stands before them. |
 | `supplement` | The word before the number. By default the word for the kind in the language of the document (`lang`); known for English, German, French, Spanish, Italian, Portuguese, Dutch, Polish, Swedish and Danish. A kind of your own is written with a capital: "Listing". |
 | `numbering` | `"1"` (default), `"i"`, `"I"`, `"a"`, `"A"`, or `"none"` for a caption without a number. |
 | `caption_position` | `"bottom"`, or `"top"`, which is the default for tables. |
 | `label` | A name for references. |
 
-The caption is kept on the page of its content.
+The caption is kept on the page of its content. A figure without a number
+is in no list of figures, because Word builds these lists from the numbers.
+A figure stands in the text of the document: not in a header or a footer,
+and not inside another figure, which Word would count in the wrong order.
+
+### Pictures
+
+```json
+{"type": "image", "src": "logo.png", "width": "4cm", "alt": "The logo of Nordlicht Systems"}
+```
+
+`src` is the name of a file that the caller handed over (`--file logo.png` or
+`--file logo=path/to/file.png` on the command line, `Files` in the library),
+or a `data:` address with base64 content. Hieratic opens no files and no web
+addresses by itself; a name that was not handed over is an error. PNG, JPEG,
+GIF, BMP and SVG are taken; the kind is told from the content, not from the
+name. The bytes go into the document as they are, and a picture used many
+times is stored once.
+
+As an entry of the content a picture is a block of its own. Inside the text
+of a paragraph it stands in the line like a letter.
+
+| Property | Meaning |
+| --- | --- |
+| `width`, `height` | A length; the width also as a share of the space, such as `"50%"`. Without a size a picture has its own, by the resolution the file states (72 dpi if it states none), and is made smaller if it does not fit. With one of the two the other follows. |
+| `fit` | With both: `"cover"` (default) fills the area and cuts off what is too much, `"contain"` shows everything, `"stretch"` distorts. |
+| `crop` | What is cut off first, in percent of the picture: `{"left": 10, "top": 5}`. Word keeps the whole picture, so the cut can be undone there. |
+| `alt` | A description for those who cannot see the picture. `"decorative": true` marks a picture that is passed over when the document is read aloud. |
+| `align`, `above`, `below` | For a picture that is a block: where it stands, and the space around it. |
+| `stroke` | A line around the picture. |
+| `rotate` | A turn clockwise, in degrees. |
+| `fallback` | For an SVG: a PNG or JPEG for programs that cannot show SVG (Word before 2016), named like `src`. Without it they show nothing in its place. |
+
+A picture floats, with the text around it, when it says how the text meets
+it:
+
+| Property | Meaning |
+| --- | --- |
+| `wrap` | `"square"`, `"tight"`, `"top_bottom"`, `"behind"` (the text runs over it) or `"front"`. `"inline"` is the default. |
+| `x`, `y` | The place: a length, or `"left"`, `"center"`, `"right"` and `"top"`, `"middle"`, `"bottom"`. |
+| `x_from`, `y_from` | What the place is measured from: `"column"` (default), `"margin"`, `"page"`; and `"paragraph"` (default for a length), `"line"`, `"margin"` (default for a word), `"page"`. |
+| `wrap_side` | Where the text flows: `"both"`, `"left"`, `"right"`, `"largest"`. |
+| `distance` | The room the text keeps. |
+
+A floating picture hangs on the paragraph it is written in. As a block of its
+own it gets a paragraph that takes next to no room. Pictures in notes cannot
+float.
+
+An SVG is read before it is taken: one with a script, an event handler,
+foreign content, a document type, or an address that points outside the file
+is refused. Bitmaps are not decoded, only measured.
 
 ## Inline elements
 
@@ -238,7 +289,9 @@ The caption is kept on the page of its content.
 The address of a link is checked, because it ends up as something a reader
 clicks on: no control characters, no characters that hide or reverse text,
 no spaces, quotes or angle brackets, and `%` only in front of two hexadecimal
-digits. Letters outside ASCII are percent-encoded.
+digits. A web address names a host, written in ASCII (an international name
+in its `xn--` form). Letters outside ASCII after the host are
+percent-encoded.
 
 ### Notes
 
@@ -249,7 +302,8 @@ digits. Letters outside ASCII are percent-encoded.
 Footnotes and endnotes are real notes: Word numbers them, moves them with
 the text and keeps them on the right page. A note with `content` holds
 several blocks, for example paragraphs, a list or a table. A note cannot
-stand in a header, a footer or another note.
+stand in a header, a footer or another note, and it holds no headings, tables
+of contents or page breaks: Word keeps those to the text of the document.
 
 `footnotes` and `endnotes` at the document set how they look:
 
@@ -303,14 +357,16 @@ file. Documents of four pages and more came out right every time.
 
 A reference points at an element with a `label`. It is a field as well: Word
 keeps it right when numbers and pages change, and a click leads to the
-element. Hieratic fills in what it can work out (numbers and texts); page
-numbers are filled in by Word when the document is opened.
+element. Hieratic fills in what it can work out (numbers and texts, long
+texts by their first 500 characters); page numbers are filled in by Word when
+the document is opened. A text cannot refer to the element it stands in,
+except by its page.
 
 | `form` | Shows |
 | --- | --- |
-| `"normal"` (default) | The number of a numbered heading ("2.1"), the text of a heading without a number, the name and number of a figure ("Table 1"), and the page for anything else. |
+| `"normal"` (default) | The number of a numbered heading ("2.1"), the text of a heading without a number, the name and number of a figure ("Table 1"), the caption of a figure without a number, and the page for anything else. |
 | `"number"` | The number of a heading; otherwise as `"normal"`. |
-| `"text"` | The text of the heading or the paragraph, or the name and number of a figure. |
+| `"text"` | The text of the heading or the paragraph, or what `"normal"` shows for a figure. For an element without text of its own, such as a table, the page. |
 | `"page"` | The page the element is on. |
 
 ## Tables
@@ -413,8 +469,12 @@ real Word style, so it shows up in the style gallery and can be changed there.
 | Size of the input | 32 MiB |
 | Depth of nesting | 32 |
 | Elements, including the cells of tables | 500 000 |
-| Size of the document written | 128 MiB |
+| Size of the document written, pictures included | 128 MiB |
 | Time | 30 seconds |
+| Size of one picture | 32 MiB |
+| Pixels along one side of a picture | 20 000 |
+| Pictures placed | 5 000 |
+| Files handed over | 1 000 |
 | Sections | 1000 |
 | Tables of contents | 16 |
 | Styles | 500 |
@@ -422,7 +482,7 @@ real Word style, so it shows up in the style gallery and can be changed there.
 | Levels of a list | 9 |
 | Problems reported at once | 100 |
 
-The first five can be set through `Limits` in the library. The size of the
+The first eight can be set through `Limits` in the library. The size of the
 document written is counted before compression, so a small input cannot make
 the program build something huge in memory. The time covers reading and
 writing together. A UTF-8 byte order mark at the start of the input is
@@ -448,13 +508,16 @@ Word document is:
   down, repeated footer rows of a table, a line over the text, gaps between the
   cells of a table.
 - Not there yet: the drawing elements (`rect`, `ellipse`, `line`, `box`,
-  `stack`, `pad`, `grid`), `terms`, and the paper colour.
+  `stack`, `pad`, `grid`), `terms`, `repeat`, and the paper colour.
 - A `ref` has no `supplement` of its own: Word shows the caption's own
   words ("Table 1"). Its `form` knows `"number"` and `"text"` besides
   `"normal"` and `"page"`.
 - A `figure` has no `gap`, `above`, `below` and `outlined`: the caption is a
   paragraph in the style `caption`, and Word's lists of figures take every
-  caption of a kind.
+  numbered caption of a kind.
+- An `image` may be BMP or SVG here and WebP there, because that is what
+  Word and PDF can hold. It has no `scaling`. Only here it can float
+  (`wrap`, `x`, `y`), be cut (`crop`), turned and framed.
 - A `quote` is always a block.
 - Only here: `section`, `tab`, `field`, `footnote`, `endnote`, their settings,
   styles, the theme, headers for first and even pages, line numbers.

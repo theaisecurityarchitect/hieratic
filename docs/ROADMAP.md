@@ -10,11 +10,11 @@ exported to PDF by Word, and the pages looked at.
 - [x] JSON format with a version, a JSON Schema generated from the Rust types, and errors with the path, the reason and a suggestion
 - [x] Library API and command line program: `render`, `check`, `schema`
 - [x] Limits for input size, depth, counts, output size and time; tests with hostile and randomly damaged input
-- [ ] Limits for pictures (with pictures)
+- [x] Limits for pictures: bytes, pixels along a side, how many, and their share of the size of the document
 - [ ] Coverage-guided fuzzing
 - [x] The same input gives the same bytes
-- [x] Files open without a repair message in Word (checked with the five examples)
-- [x] An independent critical review of the stage, every finding fixed and kept as a test (done for the foundation; due again for each later stage)
+- [x] Files open without a repair message in Word (checked with the six examples)
+- [x] An independent critical review of the stage, every finding fixed and kept as a test (done for the foundation and for notes, fields, references and figures; due again for pictures and each later stage)
 - [ ] The same check in LibreOffice and Pages
 - [ ] Validated against the published schemas (today: an own structural check of parts, references and element order in the tests)
 - [x] The common words for content are the same as in Medu where the meaning is the same; the differences are listed in the format reference (compared for everything built so far; to be repeated with pictures and drawing)
@@ -40,7 +40,9 @@ exported to PDF by Word, and the pages looked at.
 
 ## 4. Elements
 - [x] Tables: widths, merged cells, repeated headers, borders, shading, alignment, nested tables
-- [ ] Pictures: inline and floating, wrapping, cropping, alternative text; SVG with a fallback
+- [x] Pictures (PNG, JPEG, GIF, BMP): in the line and floating, wrapping, sizing, cropping, turning, a frame, alternative text and decorative pictures; handed over by the caller or carried in the JSON
+- [x] SVG with a bitmap for older programs, refused if it holds scripts or points outside itself (the bitmap is supplied by the caller; Hieratic does not draw SVG itself)
+- [ ] Pictures linked to an address; pictures as the fill of shapes
 - [ ] Shapes, groups, charts that can be edited, with their data embedded
 - [x] Bookmarks and links, inside the document and to the web
 - [x] Footnotes and endnotes with their numbering, restart and place; notes of several blocks

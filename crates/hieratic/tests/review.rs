@@ -15,7 +15,13 @@ fn doc(content: &str) -> String {
 }
 
 fn render_with(json: &str, limits: Limits) -> Result<Vec<u8>, Error> {
-    hieratic::render(json.as_bytes(), &Options { limits })
+    hieratic::render(
+        json.as_bytes(),
+        &Options {
+            limits,
+            ..Options::default()
+        },
+    )
 }
 
 /// Generous: the tests run unoptimised on a busy machine. What they guard

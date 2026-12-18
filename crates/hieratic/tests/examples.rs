@@ -5,10 +5,37 @@ mod common;
 
 use common::Package;
 
+/// The pictures of the examples, under their file names.
+fn assets() -> hieratic::Files {
+    let mut files = hieratic::Files::new();
+    for name in ["logo.svg", "logo.png", "server-room.jpg"] {
+        let path = format!(
+            "{}/../../examples/assets/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert!(files.insert(name, data));
+    }
+    files
+}
+
+const EXAMPLES: [&str; 6] = [
+    "letter",
+    "contract",
+    "report",
+    "features",
+    "references",
+    "datasheet",
+];
+
 fn example(name: &str) -> Vec<u8> {
     let path = format!("{}/../../examples/{name}.json", env!("CARGO_MANIFEST_DIR"));
     let json = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    hieratic::render(&json, &hieratic::Options::default()).unwrap_or_else(|e| panic!("{name}: {e}"))
+    let options = hieratic::Options {
+        files: assets(),
+        ..hieratic::Options::default()
+    };
+    hieratic::render(&json, &options).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 #[test]
@@ -105,18 +132,18 @@ fn report() {
 
 #[test]
 fn the_same_input_gives_the_same_bytes() {
-    for name in ["letter", "contract", "report", "features", "references"] {
+    for name in EXAMPLES {
         assert_eq!(example(name), example(name), "{name}");
     }
 }
 
 #[test]
 fn examples_pass_the_check() {
-    for name in ["letter", "contract", "report", "features", "references"] {
+    for name in EXAMPLES {
         let path = format!("{}/../../examples/{name}.json", env!("CARGO_MANIFEST_DIR"));
         let json = std::fs::read(path).unwrap();
         assert_eq!(
-            hieratic::check(&json, &hieratic::Limits::default()),
+            hieratic::check_with_files(&json, &hieratic::Limits::default(), &assets()),
             vec![],
             "{name}"
         );
@@ -170,6 +197,32 @@ fn references() {
         common::text_of(&p.xml("word/header1.xml")),
         "1 SummaryCooling the server room"
     );
+}
+
+#[test]
+fn datasheet() {
+    let p = Package::open(&example("datasheet"));
+    p.assert_sound();
+    // The logo as SVG with its bitmap, and the photograph, each once.
+    let media: Vec<&String> = p
+        .parts
+        .keys()
+        .filter(|n| n.starts_with("word/media/"))
+        .collect();
+    assert_eq!(media.len(), 3, "{media:?}");
+    assert_eq!(
+        p.xml("word/header1.xml").descendants("asvg:svgBlip").len(),
+        1
+    );
+    let doc = p.document();
+    assert_eq!(doc.descendants("wp:anchor").len(), 1);
+    assert_eq!(doc.descendants("wp:inline").len(), 1);
+    // Every picture is described.
+    for part in ["word/document.xml", "word/header1.xml"] {
+        for d in p.xml(part).descendants("wp:docPr") {
+            assert!(d.attr("descr").is_some_and(|a| !a.is_empty()), "{part}");
+        }
+    }
 }
 
 #[test]

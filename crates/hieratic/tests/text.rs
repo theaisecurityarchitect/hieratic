@@ -649,7 +649,7 @@ fn figures_references_and_their_lists() {
     assert_eq!(
         refs,
         [
-            "REF h1 \\r \\h",
+            "REF h1 \\n \\h",
             "REF h1 \\h",
             "REF f1 \\h",
             "REF t1 \\h",

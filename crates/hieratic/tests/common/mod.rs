@@ -262,6 +262,37 @@ const ORDERS: &[(&str, &[&str])] = &[
     ),
     ("w:numPr", &["w:ilvl", "w:numId", "w:ins"]),
     ("w:tbl", &["w:tblPr", "w:tblGrid", "w:tr"]),
+    (
+        "wp:inline",
+        &[
+            "wp:extent",
+            "wp:effectExtent",
+            "wp:docPr",
+            "wp:cNvGraphicFramePr",
+            "a:graphic",
+        ],
+    ),
+    (
+        "wp:anchor",
+        &[
+            "wp:simplePos",
+            "wp:positionH",
+            "wp:positionV",
+            "wp:extent",
+            "wp:effectExtent",
+            "wp:wrapNone",
+            "wp:wrapSquare",
+            "wp:wrapTight",
+            "wp:wrapThrough",
+            "wp:wrapTopAndBottom",
+            "wp:docPr",
+            "wp:cNvGraphicFramePr",
+            "a:graphic",
+        ],
+    ),
+    ("pic:pic", &["pic:nvPicPr", "pic:blipFill", "pic:spPr"]),
+    ("pic:blipFill", &["a:blip", "a:srcRect", "a:stretch"]),
+    ("pic:spPr", &["a:xfrm", "a:prstGeom", "a:ln"]),
     ("w:tr", &["w:tblPrEx", "w:trPr", "w:tc"]),
     (
         "w:settings",
@@ -657,6 +688,16 @@ impl Package {
                             ));
                         }
                     }
+                    "w:body" | "w:footnote" | "w:endnote" | "w:hdr" | "w:ftr" => {
+                        let blocks: Vec<&str> = e
+                            .elements()
+                            .map(|c| c.name.as_str())
+                            .filter(|n| *n != "w:sectPr")
+                            .collect();
+                        if blocks.last().is_some_and(|n| *n != "w:p") {
+                            out.push(format!("{name}: {} does not end with a paragraph", e.name));
+                        }
+                    }
                     "w:tbl" => {
                         let cols = e.child("w:tblGrid").map_or(0, |g| g.elements().count());
                         for tr in e.elements().filter(|c| c.name == "w:tr") {
@@ -677,6 +718,14 @@ impl Package {
                         }
                     }
                     _ => {}
+                }
+                // Two tables with nothing between them grow together.
+                let mut before = "";
+                for child in e.elements() {
+                    if child.name == "w:tbl" && before == "w:tbl" {
+                        out.push(format!("{name}: two tables stand in a row in {}", e.name));
+                    }
+                    before = child.name.as_str();
                 }
                 if let Some((_, order)) = ORDERS.iter().find(|(n, _)| *n == e.name) {
                     let mut last = 0;

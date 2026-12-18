@@ -71,8 +71,22 @@ enum Target {
     Heading(Option<String>, String),
     /// A figure: its name and number, such as "Figure 3".
     Figure(String),
-    /// A paragraph or a table.
+    /// A figure without a number: the text of its caption.
+    Caption(String),
+    /// A paragraph, with its text.
+    Text(String),
+    /// Anything else, such as a table: a place without text of its own.
     Other,
+}
+
+/// The start of a text, for the value a field shows until Word works it
+/// out: long enough to read, short enough that many fields cost little.
+fn brief(text: &str) -> String {
+    const MOST: usize = 500;
+    match text.char_indices().nth(MOST) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_owned(),
+    }
 }
 
 /// What is known about a figure before it is written.
@@ -85,32 +99,17 @@ struct FigureInfo {
     /// The number as it is shown and the name of its format in a field,
     /// if the figure is numbered.
     number: Option<(String, &'static str)>,
-    /// The bookmark at the caption, for lists of figures.
-    bookmark: String,
+    /// The bookmark at the caption, for lists of figures. A caption
+    /// without a number is in no list, as in Word.
+    bookmark: Option<String>,
 }
 
 /// One caption, for lists of figures.
 #[derive(Debug, Clone)]
 struct FigureEntry {
-    kind: String,
     seq: String,
     text: String,
     bookmark: String,
-}
-
-/// The name of the sequence for a kind of figure: the word before the
-/// number, so that Word's own dialogs recognise the captions.
-fn seq_name(supplement: &str, kind: &str) -> String {
-    let name: String = supplement
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '_' })
-        .take(30)
-        .collect();
-    if name.chars().next().is_some_and(char::is_alphabetic) {
-        name
-    } else {
-        kind.to_owned()
-    }
 }
 
 /// A header or footer, ready to be stored.
@@ -123,6 +122,16 @@ pub struct Extra {
     pub rels: Rels,
     /// Whether it is a header.
     pub header: bool,
+}
+
+/// A picture file stored in the document.
+pub struct Media {
+    /// The name of the part below `word/`, such as `media/image1.png`.
+    pub name: String,
+    /// The bytes.
+    pub data: std::sync::Arc<[u8]>,
+    /// The format.
+    pub format: crate::picture::Format,
 }
 
 /// The footnotes or the endnotes of a document.
@@ -173,10 +182,23 @@ pub struct Body<'a> {
     stored_bytes: usize,
     written: usize,
     next_check: usize,
+    /// The length of the part being written at which its size is looked
+    /// at again.
+    next_len: usize,
     header_count: usize,
     footer_count: usize,
     /// Whether any section has headers for even pages.
     pub even_headers: bool,
+    /// The picture files, each stored once.
+    pub media: Vec<Media>,
+    /// Where a picture is in `media`: by the place of its bytes in
+    /// memory, which is quick, and by the bytes themselves.
+    media_by_place: BTreeMap<usize, usize>,
+    media_by_content: BTreeMap<std::sync::Arc<[u8]>, usize>,
+    /// A bitmap of one clear pixel, for an SVG that brings no fallback.
+    clear_pixel: Option<std::sync::Arc<[u8]>>,
+    /// The width of the paragraph being written, in twips.
+    avail: i32,
 }
 
 fn walk<'d>(blocks: &'d [Block], f: &mut impl FnMut(&'d Block)) {
@@ -239,7 +261,13 @@ impl BookmarkNames {
     fn name(&mut self, label: &str) -> String {
         let mut base: String = label
             .chars()
-            .map(|c| if c.is_alphanumeric() { c } else { '_' })
+            .map(|c| {
+                if crate::model::is_name_char(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .take(30)
             .collect();
         if !base.chars().next().is_some_and(char::is_alphabetic) {
@@ -319,11 +347,15 @@ impl<'a> Body<'a> {
             if let Some(label) = label {
                 let name = names.name(&label.0);
                 bookmarks.insert(label.0.clone(), name);
-                targets.insert(label.0.clone(), Target::Other);
+                let target = match block {
+                    Block::Par(p) => Target::Text(brief(&p.text.plain())),
+                    _ => Target::Other,
+                };
+                targets.insert(label.0.clone(), target);
             }
             if let Block::Figure(g) = block {
                 let supplement = g.supplement(lang);
-                let seq = seq_name(&supplement, g.kind());
+                let seq = crate::model::sequence_name(g.kind(), lang);
                 let number = g.number_format().map(|format| {
                     use crate::model::PageNumbering as P;
                     use crate::numbering::Counter as C;
@@ -342,20 +374,28 @@ impl<'a> Body<'a> {
                     Some((n, _)) => format!("{supplement} {n}"),
                     None => supplement.clone(),
                 };
-                let bookmark = format!("_Toc{:09}", toc.len() + figures.len() + 1);
-                let caption = g.caption.as_ref().map(Inline::plain);
-                figures.push(FigureEntry {
-                    kind: g.kind().to_owned(),
-                    seq: seq.clone(),
-                    text: match (&caption, &number) {
-                        (Some(c), Some(_)) => format!("{name}: {c}"),
-                        (Some(c), None) => c.clone(),
-                        (None, _) => name.clone(),
-                    },
-                    bookmark: bookmark.clone(),
+                let caption = g.caption.as_ref().map(|c| brief(&c.plain()));
+                // Word builds its lists from the numbers of the captions:
+                // a caption without one is in no list.
+                let bookmark = number.is_some().then(|| {
+                    let bookmark = format!("_Toc{:09}", toc.len() + figures.len() + 1);
+                    figures.push(FigureEntry {
+                        seq: seq.clone(),
+                        text: match &caption {
+                            Some(c) => format!("{name}: {c}"),
+                            None => name.clone(),
+                        },
+                        bookmark: bookmark.clone(),
+                    });
+                    bookmark
                 });
                 if let Some(label) = &g.label {
-                    targets.insert(label.0.clone(), Target::Figure(name));
+                    let target = match (&number, caption) {
+                        (Some(_), _) => Target::Figure(name),
+                        (None, Some(caption)) => Target::Caption(caption),
+                        (None, None) => Target::Other,
+                    };
+                    targets.insert(label.0.clone(), target);
                 }
                 figure_info.insert(
                     std::ptr::from_ref::<Figure>(g),
@@ -384,7 +424,7 @@ impl<'a> Body<'a> {
                 if let Some(label) = &h.label {
                     targets.insert(
                         label.0.clone(),
-                        Target::Heading(number.clone(), h.text.plain()),
+                        Target::Heading(number.clone(), brief(&h.text.plain())),
                     );
                 }
                 if h.outlined {
@@ -393,7 +433,7 @@ impl<'a> Body<'a> {
                     toc.push(TocEntry {
                         level: h.level,
                         number,
-                        title: h.text.plain(),
+                        title: brief(&h.text.plain()),
                         bookmark,
                     });
                 }
@@ -426,6 +466,7 @@ impl<'a> Body<'a> {
             stored_bytes: 0,
             written: 0,
             next_check: 0,
+            next_len: 0,
             header_count: 0,
             footer_count: 0,
             // Word switches odd and even pages on for the whole document.
@@ -435,6 +476,11 @@ impl<'a> Body<'a> {
                     _ => None,
                 }))
                 .any(|p| p.even_header.is_some() || p.even_footer.is_some()),
+            media: Vec::new(),
+            media_by_place: BTreeMap::new(),
+            media_by_content: BTreeMap::new(),
+            clear_pixel: None,
+            avail: doc.page.column_width(),
         }
     }
 
@@ -560,7 +606,7 @@ impl<'a> Body<'a> {
         self.blocks(&mut inner, &mut rels, &content.0, &cx, None);
         self.after_table = after_table;
         (self.page_break, self.col_break) = breaks;
-        if inner.is_empty() {
+        if inner.is_empty() || ends_without_paragraph(&content.0) {
             inner.open("w:p", &[]).open("w:pPr", &[]);
             inner.val("w:pStyle", if header { "Header" } else { "Footer" });
             inner.close("w:pPr").close("w:p");
@@ -571,7 +617,9 @@ impl<'a> Body<'a> {
         x.raw(&inner.finish());
         x.close(root);
         let xml = x.finish();
-        let key = format!("{header}{xml}");
+        // Two parts with the same text may still point at different
+        // addresses or pictures.
+        let key = format!("{header}{xml}{}", rels.write());
         if let Some(i) = self.extra_cache.get(&key) {
             return *i;
         }
@@ -821,8 +869,7 @@ impl<'a> Body<'a> {
             }
             // Two tables in a row would grow together in Word: a paragraph
             // one point high keeps them apart.
-            if i > 0 && matches!(block, Block::Table(_)) && matches!(blocks[i - 1], Block::Table(_))
-            {
+            if i > 0 && starts_with_table(block) && ends_with_table(&blocks[i - 1]) {
                 tiny_par(x);
             }
             match block {
@@ -891,8 +938,12 @@ impl<'a> Body<'a> {
     /// written.
     fn tick(&mut self, x: &Xml) -> bool {
         self.written += 1;
-        if self.written >= self.next_check {
+        // Looked at every 64 steps, and sooner if one step wrote a lot.
+        let len = x.len();
+        let other_part = len.saturating_add(1 << 20) < self.next_len;
+        if self.written >= self.next_check || len >= self.next_len || other_part {
             self.next_check = self.written + 64;
+            self.next_len = x.len().saturating_add(1 << 20);
             if let Some(deadline) = self.deadline {
                 self.timed_out |= std::time::Instant::now() >= deadline;
             }
@@ -915,6 +966,7 @@ impl<'a> Body<'a> {
         sect: Option<&str>,
     ) {
         let theme = &self.doc.theme;
+        self.avail = cx.avail;
         let mut par = par.clone();
         if par.alignment().is_none() {
             par.align = cx.align;
@@ -1065,13 +1117,14 @@ impl<'a> Body<'a> {
             };
             let text = cx.text.clone();
             self.open_par(x, Some("Quote"), &text, &par, cx, None, None);
-            let mut items = vec![Inl::Text("\u{2014} ".into())];
-            items.extend(who.0.iter().cloned());
             let plain = TextProps {
                 italic: Some(false),
                 ..text
             };
-            self.inline(x, rels, &items, &plain, None);
+            // The attribution is written from where it stands: headings
+            // and figures in its notes are known by their place.
+            run_text(x, "\u{2014} ", &plain, RunExtra::default(), &self.doc.theme);
+            self.inline(x, rels, &who.0, &plain, None);
             x.close("w:p");
         }
     }
@@ -1394,6 +1447,7 @@ impl<'a> Body<'a> {
                     field(x, &code, &title, false, &props, extra, theme);
                 }
                 Inl::Ref(r) => self.reference(x, r, base, extra),
+                Inl::Image(p) => self.picture(x, rels, p),
                 Inl::Footnote(n) => self.note(x, n, "footnote"),
                 Inl::Endnote(n) => self.note(x, n, "endnote"),
             }
@@ -1473,6 +1527,400 @@ impl<'a> Body<'a> {
             .saturating_add(notes.items.last().map_or(0, String::len));
     }
 
+    /// Stores a picture file, once, and gives its relationship in the
+    /// part being written.
+    fn media(
+        &mut self,
+        rels: &mut Rels,
+        data: &std::sync::Arc<[u8]>,
+        format: crate::picture::Format,
+    ) -> String {
+        let place = data.as_ptr() as usize;
+        let index = match self.media_by_place.get(&place) {
+            Some(i) if self.media[*i].data.len() == data.len() => *i,
+            _ => {
+                let index = match self.media_by_content.get(data) {
+                    Some(i) => *i,
+                    None => {
+                        let index = self.media.len();
+                        self.media.push(Media {
+                            name: format!("media/image{}.{}", index + 1, format.extension()),
+                            data: data.clone(),
+                            format,
+                        });
+                        self.media_by_content.insert(data.clone(), index);
+                        self.stored_bytes = self.stored_bytes.saturating_add(data.len());
+                        self.too_large |= self.stored_bytes > self.max_bytes;
+                        index
+                    }
+                };
+                self.media_by_place.insert(place, index);
+                index
+            }
+        };
+        rels.add(rel::IMAGE, &self.media[index].name, false)
+    }
+
+    /// Writes a picture: in the line, or floating with text around it.
+    fn picture(&mut self, x: &mut Xml, rels: &mut Rels, p: &crate::model::Picture) {
+        use crate::model::{ImageFit, Place, Wrap, WrapSide, XFrom, YFrom};
+        use crate::picture::Format;
+        const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+        let image = &p.image;
+        // What is cut off, as shares of the picture.
+        let crop = image.crop.as_ref().map_or([0.0; 4], |c| {
+            [
+                c.left / 100.0,
+                c.top / 100.0,
+                c.right / 100.0,
+                c.bottom / 100.0,
+            ]
+        });
+        let (natural_w, natural_h) = p.info.size_pt();
+        let own_w = (natural_w * (1.0 - crop[0] - crop[2])).max(0.01);
+        let own_h = (natural_h * (1.0 - crop[1] - crop[3])).max(0.01);
+        let avail = f64::from(self.avail.max(20)) / 20.0;
+        let page = &self.doc.page;
+        let margins = page.margins();
+        let page_height = f64::from((page.size().1 - margins.top - margins.bottom).max(720)) / 20.0;
+        let wanted_w = match image.width {
+            Some(Width::Fixed(l)) => Some(l.0),
+            Some(Width::Ratio(r)) => Some(avail * r),
+            _ => None,
+        };
+        let wanted_h = image.height.map(|h| h.0.0);
+        let mut src = crop;
+        let (w, h) = match (wanted_w, wanted_h) {
+            (None, None) => {
+                // Its own size, made smaller if it does not fit.
+                let scale = (avail / own_w).min(page_height / own_h).min(1.0);
+                (own_w * scale, own_h * scale)
+            }
+            (Some(w), None) => (w, w * own_h / own_w),
+            (None, Some(h)) => (h * own_w / own_h, h),
+            (Some(w), Some(h)) => match image.fit.unwrap_or(ImageFit::Cover) {
+                ImageFit::Stretch => (w, h),
+                ImageFit::Contain => {
+                    let scale = (w / own_w).min(h / own_h);
+                    (own_w * scale, own_h * scale)
+                }
+                ImageFit::Cover => {
+                    // Cut off evenly what does not fit the shape.
+                    let (shape, own) = (w / h, own_w / own_h);
+                    if own > shape {
+                        let cut = (1.0 - crop[0] - crop[2]) * (1.0 - shape / own) / 2.0;
+                        src[0] += cut;
+                        src[2] += cut;
+                    } else {
+                        let cut = (1.0 - crop[1] - crop[3]) * (1.0 - own / shape) / 2.0;
+                        src[1] += cut;
+                        src[3] += cut;
+                    }
+                    (w, h)
+                }
+            },
+        };
+        // Word takes drawings from next to nothing up to 22 inches.
+        let emu = |pt: f64| ((pt.clamp(0.75, 1584.0)) * 12700.0).round() as i64;
+        let (cx, cy) = (emu(w), emu(h));
+        let turn = image.rotate.unwrap_or(0.0).rem_euclid(360.0);
+        let line = match &image.stroke {
+            Stroke::Line(l) => Some(l),
+            _ => None,
+        };
+        // The line lies half outside the picture.
+        let grow = line.map_or(0, |l| {
+            (f64::from(l.eighths()) / 8.0 * 12700.0 / 2.0).round() as i64
+        });
+        // The size Word is told is that of the picture before it is
+        // turned. Word itself lays a picture that is turned onto its side
+        // out as high as it was wide; whatever of the turned picture
+        // reaches beyond that is named as room around it.
+        let (sin, cos) = turn.to_radians().sin_cos();
+        let on_its_side = (45.0..135.0).contains(&(turn % 180.0));
+        let (laid_w, laid_h) = if on_its_side { (h, w) } else { (w, h) };
+        let over_w = (((w * cos).abs() + (h * sin).abs() - laid_w) / 2.0).max(0.0);
+        let over_h = (((w * sin).abs() + (h * cos).abs() - laid_h) / 2.0).max(0.0);
+        let room = |over: f64| (grow + (over * 12700.0).round() as i64).to_string();
+        let (room_w, room_h) = (room(over_w), room(over_h));
+        let (box_w, box_h) = (cx, cy);
+
+        // The files: an SVG goes in next to a bitmap for older programs.
+        let (main, svg) = if p.info.format == Format::Svg {
+            let bitmap = match &p.fallback {
+                Some((data, info)) => self.media(rels, data, info.format),
+                None => {
+                    let pixel = self
+                        .clear_pixel
+                        .get_or_insert_with(|| crate::picture::solid_png(1, 1, [0, 0, 0, 0]).into())
+                        .clone();
+                    self.media(rels, &pixel, Format::Png)
+                }
+            };
+            (bitmap, Some(self.media(rels, &p.data, Format::Svg)))
+        } else {
+            (self.media(rels, &p.data, p.info.format), None)
+        };
+
+        let id = self.id().to_string();
+        let name = format!("Picture {id}");
+        let floats = image.floats();
+        let outer = if floats { "wp:anchor" } else { "wp:inline" };
+        x.open("w:r", &[]).open("w:drawing", &[]);
+        if floats {
+            let wrap = image.wrap.unwrap_or(Wrap::Square);
+            let gap = image.distance.map(|d| d.0.emu().clamp(0, 20_116_800));
+            let side = gap.unwrap_or(114_300).to_string();
+            let above = gap.unwrap_or(0).to_string();
+            x.open(
+                outer,
+                &[
+                    ("distT", &above),
+                    ("distB", &above),
+                    ("distL", &side),
+                    ("distR", &side),
+                    ("simplePos", "0"),
+                    (
+                        "relativeHeight",
+                        &(251_658_240u64 + id.parse::<u64>().unwrap_or(0)).to_string(),
+                    ),
+                    ("behindDoc", if wrap == Wrap::Behind { "1" } else { "0" }),
+                    ("locked", "0"),
+                    ("layoutInCell", "1"),
+                    ("allowOverlap", "1"),
+                ],
+            );
+            x.empty("wp:simplePos", &[("x", "0"), ("y", "0")]);
+            let x_from = match image.x_from.unwrap_or(XFrom::Column) {
+                XFrom::Column => "column",
+                XFrom::Margin => "margin",
+                XFrom::Page => "page",
+            };
+            // A place by a word needs something of a fixed height to be
+            // measured from: the margins, not the paragraph.
+            let y_by_word = matches!(image.y, Some(Place::Start | Place::Middle | Place::End));
+            let y_from = match image.y_from {
+                Some(YFrom::Margin) => "margin",
+                Some(YFrom::Page) => "page",
+                Some(YFrom::Paragraph | YFrom::Line) | None if y_by_word => "margin",
+                Some(YFrom::Line) => "line",
+                Some(YFrom::Paragraph) | None => "paragraph",
+            };
+            for (tag, from, place, words) in [
+                ("wp:positionH", x_from, image.x, ["left", "center", "right"]),
+                ("wp:positionV", y_from, image.y, ["top", "center", "bottom"]),
+            ] {
+                x.open(tag, &[("relativeFrom", from)]);
+                match place.unwrap_or(Place::Offset(Length::ZERO)) {
+                    Place::Offset(l) => {
+                        let at = l.emu().clamp(-20_116_800, 20_116_800).to_string();
+                        x.leaf("wp:posOffset", &[], &at);
+                    }
+                    Place::Start => {
+                        x.leaf("wp:align", &[], words[0]);
+                    }
+                    Place::Middle => {
+                        x.leaf("wp:align", &[], words[1]);
+                    }
+                    Place::End => {
+                        x.leaf("wp:align", &[], words[2]);
+                    }
+                }
+                x.close(tag);
+            }
+            let text = match image.wrap_side.unwrap_or(WrapSide::Both) {
+                WrapSide::Both => "bothSides",
+                WrapSide::Left => "left",
+                WrapSide::Right => "right",
+                WrapSide::Largest => "largest",
+            };
+            x.empty(
+                "wp:extent",
+                &[("cx", &box_w.to_string()), ("cy", &box_h.to_string())],
+            );
+            x.empty(
+                "wp:effectExtent",
+                &[
+                    ("l", &room_w),
+                    ("t", &room_h),
+                    ("r", &room_w),
+                    ("b", &room_h),
+                ],
+            );
+            match wrap {
+                Wrap::Square | Wrap::Inline => {
+                    x.empty("wp:wrapSquare", &[("wrapText", text)]);
+                }
+                Wrap::Tight => {
+                    // The outline of the picture: its box.
+                    x.open("wp:wrapTight", &[("wrapText", text)]);
+                    x.open("wp:wrapPolygon", &[("edited", "0")]);
+                    x.empty("wp:start", &[("x", "0"), ("y", "0")]);
+                    for (px, py) in [
+                        ("0", "21600"),
+                        ("21600", "21600"),
+                        ("21600", "0"),
+                        ("0", "0"),
+                    ] {
+                        x.empty("wp:lineTo", &[("x", px), ("y", py)]);
+                    }
+                    x.close("wp:wrapPolygon").close("wp:wrapTight");
+                }
+                Wrap::TopBottom => {
+                    x.empty("wp:wrapTopAndBottom", &[]);
+                }
+                Wrap::Behind | Wrap::Front => {
+                    x.empty("wp:wrapNone", &[]);
+                }
+            }
+        } else {
+            x.open(
+                outer,
+                &[
+                    ("distT", "0"),
+                    ("distB", "0"),
+                    ("distL", "0"),
+                    ("distR", "0"),
+                ],
+            );
+            x.empty(
+                "wp:extent",
+                &[("cx", &box_w.to_string()), ("cy", &box_h.to_string())],
+            );
+            x.empty(
+                "wp:effectExtent",
+                &[
+                    ("l", &room_w),
+                    ("t", &room_h),
+                    ("r", &room_w),
+                    ("b", &room_h),
+                ],
+            );
+        }
+        let alt = image.alt.as_deref().unwrap_or("");
+        if image.decorative {
+            // Passed over by screen readers.
+            x.open("wp:docPr", &[("id", &id), ("name", &name)]);
+            x.open("a:extLst", &[("xmlns:a", A)]);
+            x.open(
+                "a:ext",
+                &[("uri", "{C183D7F6-B498-43B3-948B-1728B52AA6E4}")],
+            );
+            x.empty(
+                "adec:decorative",
+                &[
+                    (
+                        "xmlns:adec",
+                        "http://schemas.microsoft.com/office/drawing/2017/decorative",
+                    ),
+                    ("val", "1"),
+                ],
+            );
+            x.close("a:ext").close("a:extLst").close("wp:docPr");
+        } else if alt.is_empty() {
+            x.empty("wp:docPr", &[("id", &id), ("name", &name)]);
+        } else {
+            x.empty("wp:docPr", &[("id", &id), ("name", &name), ("descr", alt)]);
+        }
+        x.open("wp:cNvGraphicFramePr", &[]);
+        x.empty(
+            "a:graphicFrameLocks",
+            &[("xmlns:a", A), ("noChangeAspect", "1")],
+        );
+        x.close("wp:cNvGraphicFramePr");
+        x.open("a:graphic", &[("xmlns:a", A)]);
+        x.open("a:graphicData", &[("uri", PIC)]);
+        x.open("pic:pic", &[("xmlns:pic", PIC)]);
+        x.open("pic:nvPicPr", &[]);
+        x.empty("pic:cNvPr", &[("id", &id), ("name", &name)]);
+        x.empty("pic:cNvPicPr", &[]);
+        x.close("pic:nvPicPr");
+        x.open("pic:blipFill", &[]);
+        match &svg {
+            None => {
+                x.empty("a:blip", &[("r:embed", &main)]);
+            }
+            Some(svg) => {
+                x.open("a:blip", &[("r:embed", &main)]);
+                x.open("a:extLst", &[]);
+                x.open(
+                    "a:ext",
+                    &[("uri", "{96DAC541-7B7A-43D3-8B79-37D633B846F1}")],
+                );
+                x.empty(
+                    "asvg:svgBlip",
+                    &[
+                        (
+                            "xmlns:asvg",
+                            "http://schemas.microsoft.com/office/drawing/2016/SVG/main",
+                        ),
+                        ("r:embed", svg),
+                    ],
+                );
+                x.close("a:ext").close("a:extLst").close("a:blip");
+            }
+        }
+        if src.iter().any(|v| *v > 0.0) {
+            // Thousandths of a percent.
+            let part = |v: f64| {
+                ((v * 100_000.0).round() as i64)
+                    .clamp(0, 99_000)
+                    .to_string()
+            };
+            x.empty(
+                "a:srcRect",
+                &[
+                    ("l", &part(src[0])),
+                    ("t", &part(src[1])),
+                    ("r", &part(src[2])),
+                    ("b", &part(src[3])),
+                ],
+            );
+        }
+        x.open("a:stretch", &[])
+            .empty("a:fillRect", &[])
+            .close("a:stretch");
+        x.close("pic:blipFill");
+        x.open("pic:spPr", &[]);
+        let turned = ((turn * 60_000.0).round() as i64).to_string();
+        if turn == 0.0 {
+            x.open("a:xfrm", &[]);
+        } else {
+            x.open("a:xfrm", &[("rot", &turned)]);
+        }
+        x.empty("a:off", &[("x", "0"), ("y", "0")]);
+        x.empty("a:ext", &[("cx", &cx.to_string()), ("cy", &cy.to_string())]);
+        x.close("a:xfrm");
+        x.open("a:prstGeom", &[("prst", "rect")])
+            .empty("a:avLst", &[])
+            .close("a:prstGeom");
+        if let Some(l) = line {
+            let width = (i64::from(l.eighths()) * 12700 / 8).to_string();
+            let color = l
+                .paint
+                .map_or_else(|| "000000".to_owned(), |c| c.hex_string(&self.doc.theme));
+            x.open("a:ln", &[("w", &width)]);
+            x.open("a:solidFill", &[]);
+            x.empty("a:srgbClr", &[("val", &color)]);
+            x.close("a:solidFill");
+            let dash = match l.dash {
+                crate::values::Dash::Dotted => Some("sysDot"),
+                crate::values::Dash::Dashed => Some("dash"),
+                crate::values::Dash::DashDotted => Some("dashDot"),
+                _ => None,
+            };
+            if let Some(dash) = dash {
+                x.empty("a:prstDash", &[("val", dash)]);
+            }
+            x.close("a:ln");
+        }
+        x.close("pic:spPr");
+        x.close("pic:pic").close("a:graphicData").close("a:graphic");
+        x.close(outer);
+        x.close("w:drawing").close("w:r");
+    }
+
     /// Writes a reference to a labelled element as a field.
     fn reference(&mut self, x: &mut Xml, r: &crate::model::Ref, base: &TextProps, extra: RunExtra) {
         use crate::model::RefForm as S;
@@ -1481,16 +1929,20 @@ impl<'a> Body<'a> {
             return;
         };
         let (code, shown) = match (r.form, self.targets.get(&r.to)) {
-            (S::Normal | S::Number, Some(Target::Heading(Some(number), _))) => {
-                (format!("REF {mark} \\r \\h"), number.clone())
-            }
-            (S::Normal | S::Number | S::Text, Some(Target::Heading(_, title))) => {
-                (format!("REF {mark} \\h"), title.clone())
-            }
-            (S::Normal | S::Number | S::Text, Some(Target::Figure(name))) => {
-                (format!("REF {mark} \\h"), name.clone())
-            }
-            (S::Text, _) => (format!("REF {mark} \\h"), String::new()),
+            // The number as it stands at the heading, whole wherever the
+            // reference is; Word leaves out a full stop at its end.
+            (S::Normal | S::Number, Some(Target::Heading(Some(number), _))) => (
+                format!("REF {mark} \\n \\h"),
+                number.trim_end_matches('.').to_owned(),
+            ),
+            (S::Normal | S::Number | S::Text, Some(Target::Heading(_, text)))
+            | (
+                S::Normal | S::Number | S::Text,
+                Some(Target::Figure(text) | Target::Caption(text)),
+            )
+            | (S::Text, Some(Target::Text(text))) => (format!("REF {mark} \\h"), text.clone()),
+            // What has no text of its own, such as a table, is named by
+            // its page.
             _ => (format!("PAGEREF {mark} \\h"), String::new()),
         };
         field(x, &code, &shown, true, &props, extra, &self.doc.theme);
@@ -1547,7 +1999,10 @@ impl<'a> Body<'a> {
         };
         self.open_par(x, Some("Caption"), &text, &par, &outer, None, None);
         let theme = &self.doc.theme;
-        let toc_id = self.bookmark_start(x, &info.bookmark);
+        let toc_id = info
+            .bookmark
+            .as_ref()
+            .map(|name| self.bookmark_start(x, name));
         let label = g
             .label
             .as_ref()
@@ -1586,7 +2041,9 @@ impl<'a> Body<'a> {
         if let Some(id) = label_open {
             Self::bookmark_end(x, id);
         }
-        Self::bookmark_end(x, toc_id);
+        if let Some(id) = toc_id {
+            Self::bookmark_end(x, id);
+        }
         x.close("w:p");
     }
 
@@ -1624,11 +2081,13 @@ impl<'a> Body<'a> {
             .target
             .as_deref()
             .filter(|k| !matches!(*k, "heading" | "headings"));
-        let entries: Vec<TocEntry> = match kind {
-            Some(kind) => self
+        let lang = self.doc.props.lang.as_ref().map(|l| l.0.as_str());
+        let seq = kind.map(|kind| crate::model::sequence_name(kind, lang));
+        let entries: Vec<TocEntry> = match &seq {
+            Some(seq) => self
                 .figures
                 .iter()
-                .filter(|f| f.kind == kind)
+                .filter(|f| f.seq == *seq)
                 .map(|f| TocEntry {
                     level: 1,
                     number: None,
@@ -1643,24 +2102,9 @@ impl<'a> Body<'a> {
                 .cloned()
                 .collect(),
         };
-        let instr = match kind {
-            Some(kind) => {
-                // The sequence the captions of this kind are counted in.
-                let seq = self
-                    .figures
-                    .iter()
-                    .find(|f| f.kind == kind)
-                    .map(|f| f.seq.clone())
-                    .unwrap_or_else(|| {
-                        let probe = Figure {
-                            kind: Some(kind.to_owned()),
-                            ..Figure::default()
-                        };
-                        let lang = self.doc.props.lang.as_ref().map(|l| l.0.as_str());
-                        seq_name(&probe.supplement(lang), kind)
-                    });
-                format!(" TOC \\h \\z \\c \"{seq}\" ")
-            }
+        let instr = match &seq {
+            // The sequence the captions of this kind are counted in.
+            Some(seq) => format!(" TOC \\h \\z \\c \"{seq}\" "),
             None => format!(" TOC \\o \"1-{}\" \\h \\z \\u ", toc.depth),
         };
         x.open("w:sdt", &[])
@@ -2052,7 +2496,39 @@ fn ends_without_paragraph(blocks: &[Block]) -> bool {
             .is_none_or(|i| !i.0.is_empty() && ends_without_paragraph(&i.0)),
         Some(Block::Quote(q)) => q.attribution.is_none() && ends_without_paragraph(&q.content.0),
         Some(Block::Section(s)) => ends_without_paragraph(&s.content.0),
+        Some(Block::Figure(g)) => !caption_below(g) && ends_without_paragraph(&g.content.0),
         Some(_) => false,
+    }
+}
+
+/// Whether a figure has a caption, and it stands under the content.
+fn caption_below(g: &Figure) -> bool {
+    (g.caption.is_some() || g.number_format().is_some()) && !g.caption_above()
+}
+
+/// Whether what a block writes first is a table.
+fn starts_with_table(block: &Block) -> bool {
+    match block {
+        Block::Table(_) => true,
+        Block::Figure(g) => {
+            let above = (g.caption.is_some() || g.number_format().is_some()) && g.caption_above();
+            !above && g.content.0.first().is_some_and(starts_with_table)
+        }
+        Block::Section(s) => s.content.0.first().is_some_and(starts_with_table),
+        _ => false,
+    }
+}
+
+/// Whether what a block writes last is a table.
+fn ends_with_table(block: &Block) -> bool {
+    match block {
+        Block::Table(_) => true,
+        Block::Figure(g) => !caption_below(g) && g.content.0.last().is_some_and(ends_with_table),
+        Block::Section(s) => s.content.0.last().is_some_and(ends_with_table),
+        Block::Quote(q) => {
+            q.attribution.is_none() && q.content.0.last().is_some_and(ends_with_table)
+        }
+        _ => false,
     }
 }
 

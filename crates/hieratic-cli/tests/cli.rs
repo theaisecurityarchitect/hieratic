@@ -210,3 +210,38 @@ fn names_that_start_with_a_dash() {
     assert_eq!(out.status.code(), Some(0));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn pictures_are_handed_over_by_name() {
+    let dir = std::env::temp_dir().join(format!("hieratic-cli-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("bar.png");
+    std::fs::write(&png, hieratic::picture::solid_png(8, 4, [0, 0, 0, 255])).unwrap();
+    let png = png.to_str().unwrap();
+    let doc = br#"{"hieratic": 1, "content": [{"type": "image", "src": "bar.png"}, {"type": "image", "src": "logo"}]}"#;
+    // Under its file name, and under a name of its own.
+    let logo = format!("logo={png}");
+    let (code, out, err) = run(
+        &["render", "-", "-o", "-", "--file", png, "--file", &logo],
+        doc,
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with(b"PK"));
+    let (code, _, err) = run(&["check", "-", "--file", png, "--file", &logo], doc);
+    assert_eq!((code, err.trim()), (0, "ok"));
+    // A picture that was not handed over is a problem of the document.
+    let (code, out, err) = run(&["render", "-", "-o", "-", "--file", png], doc);
+    assert_eq!(code, 1);
+    assert!(out.is_empty());
+    assert!(err.contains("no file named \"logo\""), "{err}");
+    // A file that is not there is wrong usage.
+    let (code, _, err) = run(
+        &["render", "-", "-o", "-", "--file", "/nonexistent/x.png"],
+        doc,
+    );
+    assert_eq!(code, 2);
+    assert!(err.contains("cannot read /nonexistent/x.png"), "{err}");
+    let (code, _, _) = run(&["render", "-", "-o", "-", "--file"], doc);
+    assert_eq!(code, 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

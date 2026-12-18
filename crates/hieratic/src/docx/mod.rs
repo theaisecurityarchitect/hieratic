@@ -23,6 +23,10 @@ pub const NAMESPACES: &[(&str, &str)] = &[
         "xmlns:r",
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
     ),
+    (
+        "xmlns:wp",
+        "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+    ),
 ];
 
 /// Relationship types.
@@ -63,6 +67,9 @@ pub mod rel {
     /// The endnotes.
     pub const ENDNOTES: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes";
+    /// A picture.
+    pub const IMAGE: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
     /// A link to an address outside the document.
     pub const HYPERLINK: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
@@ -201,6 +208,17 @@ pub fn write(
         "Default",
         &[("Extension", "xml"), ("ContentType", "application/xml")],
     );
+    let formats: std::collections::BTreeSet<crate::picture::Format> =
+        body.media.iter().map(|m| m.format).collect();
+    for format in formats {
+        ct.empty(
+            "Default",
+            &[
+                ("Extension", format.extension()),
+                ("ContentType", format.content_type()),
+            ],
+        );
+    }
     let mut overrides: Vec<(String, String)> = vec![
         (
             "/word/document.xml".into(),
@@ -297,6 +315,9 @@ pub fn write(
                 notes.rels.write().as_bytes(),
             )?;
         }
+    }
+    for media in &body.media {
+        zip.add(&format!("word/{}", media.name), &media.data)?;
     }
     zip.add("docProps/core.xml", core_props(doc).as_bytes())?;
     zip.add("docProps/app.xml", app_props(doc).as_bytes())?;

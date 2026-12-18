@@ -291,17 +291,28 @@ style_ref!(
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Label(pub String);
 
+/// Whether what is being read stands in a header or a footer.
+fn in_margin(cx: &Cx) -> bool {
+    let here = format!("{}/", cx.pointer());
+    MARGIN_KEYS
+        .iter()
+        .any(|k| here.contains(k) || here.contains(&k.replace('_', "-")))
+}
+
+/// Whether a character can stand in the name of a bookmark or of a
+/// sequence of captions: a letter, a digit of ASCII, or "_". Signs that
+/// only count as numbers, such as "²" or "Ⅷ", cannot.
+pub fn is_name_char(c: char) -> bool {
+    c == '_' || c.is_ascii_alphanumeric() || (c.is_alphabetic() && !c.is_numeric())
+}
+
 impl Decode for Label {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         let Value::String(s) = v else {
             cx.expected("a label", v);
             return None;
         };
-        let here = format!("{}/", cx.pointer());
-        if MARGIN_KEYS
-            .iter()
-            .any(|k| here.contains(k) || here.contains(&k.replace('_', "-")))
-        {
+        if in_margin(cx) {
             cx.error(
                 "a label cannot stand in a header or a footer",
                 Some("label an element in the text of the document".into()),
@@ -696,6 +707,8 @@ pub enum Inl {
     RunningHeading(Box<RunningHeading>),
     /// A reference to a labelled element.
     Ref(Box<Ref>),
+    /// A picture.
+    Image(Box<Picture>),
 }
 
 /// A run of text within a paragraph.
@@ -721,6 +734,7 @@ impl Inline {
                     | Inl::Endnote(_)
                     | Inl::Field(_)
                     | Inl::RunningHeading(_)
+                    | Inl::Image(_)
                     | Inl::Ref(_) => {}
                 }
             }
@@ -905,6 +919,445 @@ object! {
     required(to)
 }
 
+keyword! {
+    /// What happens when the width and the height given do not match the shape of a picture.
+    pub enum ImageFit {
+        /// The picture fills the area; what is too much is cut off.
+        Cover = "cover",
+        /// All of the picture is shown, as large as fits.
+        Contain = "contain",
+        /// The picture is distorted to fill the area.
+        Stretch = "stretch",
+    }
+}
+
+keyword! {
+    /// How text meets a picture.
+    pub enum Wrap {
+        /// The picture stands in the line like a letter.
+        Inline = "inline",
+        /// Text flows around the box of the picture.
+        Square = "square",
+        /// Text flows close around the picture.
+        Tight = "tight",
+        /// Text stops above the picture and goes on below it.
+        TopBottom = "top_bottom" | "topbottom" | "top_and_bottom",
+        /// The picture lies behind the text.
+        Behind = "behind",
+        /// The picture lies in front of the text.
+        Front = "front" | "in_front",
+    }
+}
+
+keyword! {
+    /// On which sides of a picture text flows.
+    pub enum WrapSide {
+        /// On both sides.
+        Both = "both",
+        /// On the left only.
+        Left = "left",
+        /// On the right only.
+        Right = "right",
+        /// On the side with more room.
+        Largest = "largest",
+    }
+}
+
+keyword! {
+    /// What the horizontal place of a floating picture is measured from.
+    pub enum XFrom {
+        /// The column of text.
+        Column = "column" | "text",
+        /// The margins of the page.
+        Margin = "margin",
+        /// The edges of the paper.
+        Page = "page",
+    }
+}
+
+keyword! {
+    /// What the vertical place of a floating picture is measured from.
+    pub enum YFrom {
+        /// The paragraph the picture belongs to.
+        Paragraph = "paragraph",
+        /// The line the picture belongs to.
+        Line = "line",
+        /// The margins of the page.
+        Margin = "margin",
+        /// The edges of the paper.
+        Page = "page",
+    }
+}
+
+/// Where a floating picture stands along one direction: at a distance, or
+/// at the start, the middle or the end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Place {
+    /// At this distance from where the measure starts.
+    Offset(Length),
+    /// At the left or the top.
+    Start,
+    /// In the middle.
+    Middle,
+    /// At the right or the bottom.
+    End,
+}
+
+impl Decode for Place {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        if let Value::String(s) = v {
+            match s.trim().to_ascii_lowercase().as_str() {
+                "left" | "top" | "start" => return Some(Self::Start),
+                "center" | "centre" | "middle" => return Some(Self::Middle),
+                "right" | "bottom" | "end" => return Some(Self::End),
+                _ => {}
+            }
+        }
+        Length::decode(v, cx).map(Self::Offset)
+    }
+
+    fn schema(_: &mut Defs) -> Value {
+        json!({
+            "description": "A place: a length such as \"2cm\", or \"left\", \"center\", \"right\" across and \"top\", \"middle\", \"bottom\" down.",
+            "anyOf": [{ "type": "number" }, { "type": "string" }]
+        })
+    }
+}
+
+object! {
+    /// How much of a picture is cut off at each side, in percent of its width or height.
+    pub struct Crop {
+        /// Cut off at the left.
+        pub left: f64,
+        /// Cut off at the right.
+        pub right: f64,
+        /// Cut off at the top.
+        pub top: f64,
+        /// Cut off at the bottom.
+        pub bottom: f64,
+    }
+}
+
+object! {
+    /// A picture: PNG, JPEG, GIF, BMP or SVG.
+    pub struct Image {
+        /// The name of a file handed over by the caller, or a `data:` address with base64 content. Hieratic opens no files and no web addresses on its own.
+        pub src: String,
+        /// The width: a length, or a share of the width available such as "50%". By default the picture's own, at most the width available.
+        pub width: Option<Width>,
+        /// The height. By default it follows from the width.
+        pub height: Option<Size>,
+        /// What happens when width and height do not match the picture's shape: "cover" (the default) fills the area and cuts off the rest, "contain" shows all of it, "stretch" distorts.
+        pub fit: Option<ImageFit>,
+        /// A description for those who cannot see the picture.
+        pub alt: Option<String>,
+        /// Whether the picture is decoration only, and is passed over when the document is read aloud.
+        pub decorative: bool,
+        /// For a picture that stands as a block: where it stands if it is narrower than the space.
+        pub align: Option<HAlign>,
+        /// For a picture that stands as a block: the space above.
+        pub above: Option<Size>,
+        /// For a picture that stands as a block: the space below.
+        pub below: Option<Size>,
+        /// What is cut off at the sides, in percent.
+        pub crop: Option<Crop>,
+        /// A line around the picture.
+        pub stroke: Stroke,
+        /// A turn clockwise, in degrees.
+        pub rotate: Option<f64>,
+        /// How text meets the picture: "inline" (the default), or floating: "square", "tight", "top_bottom", "behind", "front".
+        pub wrap: Option<Wrap>,
+        /// For a floating picture: on which sides text flows: "both", "left", "right" or "largest".
+        pub wrap_side: Option<WrapSide>,
+        /// For a floating picture: the distance kept by the text around it.
+        pub distance: Option<Size>,
+        /// For a floating picture: its place across: a length, or "left", "center", "right".
+        pub x: Option<Place>,
+        /// For a floating picture: its place down: a length, or "top", "middle", "bottom".
+        pub y: Option<Place>,
+        /// What `x` is measured from: "column" (the default), "margin" or "page".
+        pub x_from: Option<XFrom>,
+        /// What `y` is measured from: "paragraph" (the default for a length), "line", "margin" (the default for a word) or "page".
+        pub y_from: Option<YFrom>,
+        /// For an SVG: a PNG or JPEG shown by programs that cannot show SVG. Named like `src`.
+        pub fallback: Option<String>,
+    }
+    required(src)
+}
+
+impl Image {
+    /// Whether the picture floats: it is placed on the page and text
+    /// flows around it.
+    pub fn floats(&self) -> bool {
+        self.wrap.is_some_and(|w| w != Wrap::Inline)
+    }
+}
+
+/// A picture that was found and looked at: what the document says about
+/// it, its bytes and its size.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    /// What the document says.
+    pub image: Image,
+    /// The bytes of the file.
+    pub data: std::sync::Arc<[u8]>,
+    /// The format and the size.
+    pub info: crate::picture::Info,
+    /// For an SVG: the bitmap for programs that cannot show it.
+    pub fallback: Option<(std::sync::Arc<[u8]>, crate::picture::Info)>,
+}
+
+/// Finds the bytes a `src` names and looks at them.
+fn find_picture(src: &str, cx: &mut Cx) -> Option<(std::sync::Arc<[u8]>, crate::picture::Info)> {
+    use crate::picture;
+    let (max_bytes, max_side) = (cx.pictures.max_bytes, cx.pictures.max_side);
+    let too_large = |n: usize| format!("the picture has {n} bytes; the limit is {max_bytes}");
+    if src
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+    {
+        // Four characters of base64 make three bytes.
+        if src.len() / 4 * 3 > max_bytes.saturating_add(1024) {
+            cx.error(too_large(src.len() / 4 * 3), None);
+            return None;
+        }
+        let found = picture::data_address(src).and_then(|data| {
+            if data.len() > max_bytes {
+                return Err(too_large(data.len()));
+            }
+            let info = picture::probe(&data, max_side)?;
+            Ok((std::sync::Arc::<[u8]>::from(data), info))
+        });
+        return match found {
+            Ok(found) => Some(found),
+            Err(e) => {
+                cx.error(e, None);
+                None
+            }
+        };
+    }
+    let lower = src.trim().to_ascii_lowercase();
+    if ["http:", "https:", "ftp:", "file:", "//"]
+        .iter()
+        .any(|p| lower.starts_with(p))
+    {
+        cx.error_hint(
+            "Hieratic opens no web addresses and no files by itself",
+            "hand the picture over under a name (--file on the command line, Files in the library) and write that name here, or use a \"data:\" address",
+        );
+        return None;
+    }
+    if !cx.pictures.known.contains_key(src) {
+        let found = match cx.pictures.files.get(src) {
+            None => Err(String::new()),
+            Some(data) if data.len() > max_bytes => Err(too_large(data.len())),
+            Some(data) => picture::probe(data, max_side).map(|info| (data.clone(), info)),
+        };
+        // Names come from the document: remember only as many as there
+        // can be files, so that a flood of wrong names stores nothing.
+        if found.is_ok() || cx.pictures.known.len() < picture::MAX_FILES {
+            cx.pictures.known.insert(src.to_owned(), found.clone());
+        }
+        if let Err(e) = &found {
+            return picture_problem(src, e, cx);
+        }
+    }
+    match cx.pictures.known.get(src).cloned() {
+        Some(Ok(found)) => Some(found),
+        Some(Err(e)) => picture_problem(src, &e, cx),
+        None => None,
+    }
+}
+
+fn picture_problem<T>(src: &str, why: &str, cx: &mut Cx) -> Option<T> {
+    if why.is_empty() {
+        let names: Vec<&str> = cx.pictures.files.names().take(2000).collect();
+        let hint = match suggest(src, &names) {
+            Some(near) => format!("did you mean \"{near}\"?"),
+            None if names.is_empty() => "hand the picture over under this name: --file on the command line, Files in the library".into(),
+            None => format!(
+                "the files handed over are: {}",
+                names.iter().take(8).map(|n| shorten(n)).collect::<Vec<_>>().join(", ")
+            ),
+        };
+        cx.error(
+            format!("no file named \"{}\" was handed over", shorten(src)),
+            Some(hint),
+        );
+    } else {
+        cx.error(format!("\"{}\": {why}", shorten(src)), None);
+    }
+    None
+}
+
+/// Reads an `image` element. As a block it also gives the properties of
+/// the paragraph that holds it.
+fn decode_image(map: &Map<String, Value>, cx: &mut Cx, block: bool) -> Option<(Picture, ParProps)> {
+    let image: Image = decode_map(map, cx, &["type"]);
+    let mut ok = true;
+    let mut wrong = |cx: &mut Cx, key: &str, message: &str, hint: Option<&str>| {
+        cx.key(key, |cx| cx.error(message, hint.map(str::to_owned)));
+        ok = false;
+    };
+    cx.pictures.count += 1;
+    if cx.pictures.count > cx.pictures.max_count {
+        if cx.pictures.count == cx.pictures.max_count + 1 {
+            cx.error(
+                format!(
+                    "a document places at most {} pictures",
+                    cx.pictures.max_count
+                ),
+                None,
+            );
+        }
+        return None;
+    }
+    match image.width {
+        Some(Width::Auto | Width::Fraction(_)) => wrong(
+            cx,
+            "width",
+            "the width of a picture is a length or a share such as \"50%\"",
+            None,
+        ),
+        Some(Width::Fixed(l)) if l.0 <= 0.0 => {
+            wrong(cx, "width", "a picture needs a width above zero", None)
+        }
+        Some(Width::Ratio(r)) if r <= 0.0 => {
+            wrong(cx, "width", "a picture needs a width above zero", None)
+        }
+        _ => {}
+    }
+    if image.height.is_some_and(|h| h.0.0 <= 0.0) {
+        wrong(cx, "height", "a picture needs a height above zero", None);
+    }
+    if image.rotate.is_some_and(|r| !(-360.0..=360.0).contains(&r)) {
+        wrong(
+            cx,
+            "rotate",
+            "a turn is a number of degrees from -360 to 360",
+            None,
+        );
+    }
+    if let Some(c) = &image.crop {
+        let sides = [c.left, c.right, c.top, c.bottom];
+        if sides.iter().any(|v| !(0.0..=99.0).contains(v))
+            || c.left + c.right > 99.0
+            || c.top + c.bottom > 99.0
+        {
+            wrong(
+                cx,
+                "crop",
+                "what is cut off is given in percent from 0 to 99, and something must be left of the picture",
+                Some("write for example {\"left\": 10, \"right\": 10}"),
+            );
+        }
+    }
+    if image.alt.as_ref().is_some_and(|a| a.chars().count() > 2000) {
+        wrong(cx, "alt", "a description has at most 2000 characters", None);
+    }
+    if image.floats() {
+        if cx.in_note {
+            wrong(
+                cx,
+                "wrap",
+                "a picture in a note cannot float",
+                Some("Word places pictures in notes in the line only; remove \"wrap\""),
+            );
+        }
+    } else {
+        for (key, given) in [
+            ("x", image.x.is_some()),
+            ("y", image.y.is_some()),
+            ("x_from", image.x_from.is_some()),
+            ("y_from", image.y_from.is_some()),
+            ("wrap_side", image.wrap_side.is_some()),
+            ("distance", image.distance.is_some()),
+        ] {
+            if given {
+                wrong(
+                    cx,
+                    key,
+                    "this places a floating picture, but the picture stands in the line",
+                    Some("say how text meets the picture, for example \"wrap\": \"square\""),
+                );
+            }
+        }
+    }
+    if !block {
+        for (key, given) in [
+            ("align", image.align.is_some()),
+            ("above", image.above.is_some()),
+            ("below", image.below.is_some()),
+        ] {
+            if given {
+                wrong(
+                    cx,
+                    key,
+                    "this belongs to a picture that stands as a block of its own, but this one stands in a line of text",
+                    Some("set it on the paragraph, or make the picture an entry of the content"),
+                );
+            }
+        }
+    }
+    let found = cx.key("src", |cx| find_picture(&image.src, cx));
+    let fallback = match &image.fallback {
+        None => None,
+        Some(name) => cx.key("fallback", |cx| {
+            let found = find_picture(name, cx)?;
+            if found.1.format == crate::picture::Format::Svg {
+                cx.error(
+                    "the fallback of an SVG is a PNG or a JPEG, not another SVG",
+                    None,
+                );
+                return None;
+            }
+            Some(found)
+        }),
+    };
+    if image.fallback.is_some() && fallback.is_none() {
+        ok = false;
+    }
+    let (data, info) = found?;
+    if fallback.is_some() && info.format != crate::picture::Format::Svg {
+        cx.key("fallback", |cx| {
+            cx.error_hint(
+                "only an SVG has a fallback",
+                "remove \"fallback\"; this picture is shown by every program as it is",
+            );
+        });
+        ok = false;
+    }
+    if !ok {
+        return None;
+    }
+    let par = if image.floats() {
+        // A floating picture hangs on a paragraph. As a block of its own
+        // it gets one that takes next to no room.
+        ParProps {
+            above: Some(Size(Length::ZERO)),
+            below: Some(Size(Length::ZERO)),
+            line_spacing: Some(LineSpacing::Exact(Length::pt(1.0))),
+            ..ParProps::default()
+        }
+    } else {
+        ParProps {
+            align: image.align,
+            above: image.above,
+            below: image.below,
+            ..ParProps::default()
+        }
+    };
+    Some((
+        Picture {
+            image,
+            data,
+            info,
+            fallback,
+        },
+        par,
+    ))
+}
+
 /// The address schemes a link may use.
 pub const LINK_SCHEMES: &[&str] = &["https:", "http:", "mailto:", "tel:"];
 
@@ -932,9 +1385,55 @@ fn link_address(to: &str) -> Result<String, &'static str> {
     }
     // Signs that turn text around or cannot be seen make an address look
     // like another one.
-    let hidden = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{00AD}');
+    let hidden = |c: char| {
+        matches!(
+            c,
+            '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{00AD}'
+                | '\u{061C}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{034F}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
+    };
     if to.chars().any(hidden) {
         return Err("the address holds signs that cannot be seen; remove them");
+    }
+    // A web address names a host, written in ASCII.
+    if scheme.starts_with("http") {
+        // What stands between "//" and the path, without a user name
+        // in front and a port behind.
+        let host = rest
+            .strip_prefix("//")
+            .map(|r| r.split(['/', '?', '#']).next().unwrap_or(""))
+            .map(|h| h.rsplit('@').next().unwrap_or(h))
+            .map(|h| match h.rsplit_once(':') {
+                Some((name, port))
+                    if !h.starts_with('[') && port.bytes().all(|b| b.is_ascii_digit()) =>
+                {
+                    name
+                }
+                _ => h,
+            });
+        match host {
+            None | Some("") => {
+                return Err("a web address names a host after \"//\": https://example.org/…");
+            }
+            Some(h) if !h.is_ascii() => {
+                return Err(
+                    "the host of the address has letters outside ASCII; write it in its \"xn--\" form, as a browser shows it when the address is copied",
+                );
+            }
+            _ => {}
+        }
     }
     if to.chars().any(|c| "\\\"<>^`{|}".contains(c)) {
         return Err("an address has no \\ \" < > ^ ` { | }; write them as % and two hex digits");
@@ -1040,6 +1539,8 @@ const INLINE_ALIASES: &[(&str, &str)] = &[
     ("pagecount", "page_count"),
     ("raw", "code"),
     ("reference", "ref"),
+    ("img", "image"),
+    ("picture", "image"),
 ];
 
 const INLINE_ONLY: &[(&str, &str)] = &[
@@ -1059,6 +1560,7 @@ const INLINE_ONLY: &[(&str, &str)] = &[
         "The heading current on a page, for headers and footers.",
     ),
     ("ref", "A reference to a labelled element."),
+    ("image", "A picture."),
 ];
 
 const BLOCK_ELEMENTS: &[(&str, &str)] = &[
@@ -1076,6 +1578,7 @@ const BLOCK_ELEMENTS: &[(&str, &str)] = &[
     ("divider", "A horizontal line."),
     ("space", "Vertical space."),
     ("figure", "Content with a numbered caption."),
+    ("image", "A picture."),
 ];
 
 const BLOCK_ALIASES: &[(&str, &str)] = &[
@@ -1083,6 +1586,8 @@ const BLOCK_ALIASES: &[(&str, &str)] = &[
     ("p", "paragraph"),
     ("h", "heading"),
     ("h1", "heading"),
+    ("img", "image"),
+    ("picture", "image"),
     ("bullet_list", "list"),
     ("bullets", "list"),
     ("numbered_list", "enum"),
@@ -1201,9 +1706,13 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
         "ref" => {
             let r: Ref = decode_map(map, cx, &["type"]);
             let label = r.to.trim_start_matches('#').to_owned();
-            cx.key("to", |cx| cx.refer(&label));
+            // A missing "to" was reported already.
+            if map.contains_key("to") {
+                cx.key("to", |cx| cx.refer(&label));
+            }
             Some(Inl::Ref(Box::new(Ref { to: label, ..r })))
         }
+        "image" => decode_image(map, cx, false).map(|(p, _)| Inl::Image(Box::new(p))),
         "footnote" | "endnote" => {
             let note = decode_note(map, cx)?;
             Some(if tag == "footnote" {
@@ -1257,11 +1766,7 @@ fn decode_note(map: &Map<String, Value>, cx: &mut Cx) -> Option<Note> {
         );
         return None;
     }
-    let here = format!("{}/", cx.pointer());
-    if MARGIN_KEYS
-        .iter()
-        .any(|k| here.contains(k) || here.contains(&k.replace('_', "-")))
-    {
+    if in_margin(cx) {
         cx.error(
             "a note cannot stand in a header or a footer",
             Some("Word allows notes in the text of the document only".into()),
@@ -1283,7 +1788,8 @@ fn decode_note(map: &Map<String, Value>, cx: &mut Cx) -> Option<Note> {
         }
     }
     cx.in_note = false;
-    if note.content.0.is_empty() {
+    let blank = |b: &Block| matches!(b, Block::Par(p) if p.text.0.iter().all(|i| matches!(i, Inl::Text(t) if t.trim().is_empty())));
+    if note.content.0.iter().all(blank) {
         cx.error(
             "a note needs text",
             Some("write for example {\"type\": \"footnote\", \"text\": \"…\"}".into()),
@@ -1345,6 +1851,7 @@ impl Decode for Inline {
                     "field" => Field::schema(defs),
                     "running_heading" => RunningHeading::schema(defs),
                     "ref" => Ref::schema(defs),
+                    "image" => Image::schema(defs),
                     _ => Empty::schema(defs),
                 };
                 options.push(element_schema(kind, doc, body));
@@ -1524,9 +2031,9 @@ keyword! {
     /// Where the caption of a figure stands.
     pub enum CaptionPosition {
         /// Under the content.
-        Below = "below" | "bottom",
+        Below = "bottom" | "below",
         /// Over the content.
-        Above = "above" | "top",
+        Above = "top" | "above",
     }
 }
 
@@ -1544,7 +2051,7 @@ object! {
         pub supplement: Option<String>,
         /// How the figure is numbered: "1" by default, "i", "I", "a" or "A"; "none" leaves the number out.
         pub numbering: Option<FigureNumbering>,
-        /// Where the caption stands: "below", or "above", which is the default for tables.
+        /// Where the caption stands: "bottom", or "top", which is the default for tables.
         pub caption_position: Option<CaptionPosition>,
         /// A name by which the figure can be referred to.
         pub label: Option<Label>,
@@ -1563,7 +2070,17 @@ impl Decode for FigureNumbering {
         {
             return Some(Self(None));
         }
-        PageNumberingSpec::decode(v, cx).map(|n| Self(Some(n.0)))
+        let mut quiet = Cx::new(4, 16);
+        match PageNumberingSpec::decode(v, &mut quiet) {
+            Some(n) => Some(Self(Some(n.0))),
+            None => {
+                cx.error_hint(
+                    "this is not a numbering for figures",
+                    "write \"1\", \"i\", \"I\", \"a\", \"A\", or \"none\" for no number",
+                );
+                None
+            }
+        }
     }
 
     fn schema(_: &mut Defs) -> Value {
@@ -1585,6 +2102,49 @@ const SUPPLEMENTS: &[(&str, &str, &str)] = &[
     ("da", "Figur", "Tabel"),
 ];
 
+/// The word for a kind of figure in the language `lang`: "Figure",
+/// "Tabelle", or the kind itself with a capital.
+fn default_supplement(kind: &str, lang: Option<&str>) -> String {
+    // The language is the first part of a tag such as "de-AT".
+    let lang = lang.unwrap_or("en").to_ascii_lowercase();
+    let lang = lang.split(['-', '_']).next().unwrap_or("en");
+    let words = SUPPLEMENTS
+        .iter()
+        .find(|(l, ..)| *l == lang)
+        .unwrap_or(&SUPPLEMENTS[0]);
+    match kind {
+        "figure" => words.1.to_owned(),
+        "table" => words.2.to_owned(),
+        other => {
+            let mut c = other.chars();
+            c.next().map_or_else(String::new, |f| {
+                f.to_uppercase()
+                    .chain(c)
+                    .collect::<String>()
+                    .replace('_', " ")
+            })
+        }
+    }
+}
+
+/// The name of the sequence Word counts the figures of a kind in. It
+/// follows from the kind alone, so that all figures of a kind are counted
+/// together whatever word stands before their numbers: the usual word for
+/// the kind in the language of the document, which Word's own dialogs
+/// recognise.
+pub fn sequence_name(kind: &str, lang: Option<&str>) -> String {
+    let name: String = default_supplement(kind, lang)
+        .chars()
+        .map(|c| if is_name_char(c) { c } else { '_' })
+        .take(30)
+        .collect();
+    if name.chars().next().is_some_and(char::is_alphabetic) {
+        name
+    } else {
+        kind.to_owned()
+    }
+}
+
 impl Figure {
     /// The kind: given, or worked out from the content.
     pub fn kind(&self) -> &str {
@@ -1601,24 +2161,7 @@ impl Figure {
             return s.clone();
         }
         let kind = self.kind();
-        let lang = lang.unwrap_or("en").to_ascii_lowercase();
-        let words = SUPPLEMENTS
-            .iter()
-            .find(|(l, ..)| lang.starts_with(l))
-            .unwrap_or(&SUPPLEMENTS[0]);
-        match kind {
-            "figure" => words.1.to_owned(),
-            "table" => words.2.to_owned(),
-            other => {
-                let mut c = other.chars();
-                c.next().map_or_else(String::new, |f| {
-                    f.to_uppercase()
-                        .chain(c)
-                        .collect::<String>()
-                        .replace('_', " ")
-                })
-            }
-        }
+        default_supplement(kind, lang)
     }
 
     /// The format of the number, or `None` for a figure without a number.
@@ -1638,7 +2181,27 @@ impl Figure {
     }
 
     fn check(&self, cx: &mut Cx) {
+        if self.content.0.is_empty() {
+            cx.key("content", |cx| {
+                cx.error("a figure needs content", None);
+            });
+        }
+        if in_margin(cx) {
+            cx.error(
+                "a figure cannot stand in a header or a footer",
+                Some("put the content there without a figure around it".into()),
+            );
+        }
         if let Some(kind) = &self.kind
+            && matches!(kind.as_str(), "heading" | "headings")
+        {
+            cx.key("kind", |cx| {
+                cx.error_hint(
+                    "\"heading\" is taken: a list with that target lists the headings",
+                    "use another word, such as \"figure\", \"table\" or \"listing\"",
+                );
+            });
+        } else if let Some(kind) = &self.kind
             && !valid_kind(kind)
         {
             cx.key("kind", |cx| {
@@ -1648,14 +2211,50 @@ impl Figure {
                 );
             });
         }
-        if let Some(s) = &self.supplement
-            && (s.chars().count() > 40 || s.chars().any(char::is_control))
+        if let Some(s) = &self.supplement {
+            let problem = if s.trim().is_empty() {
+                Some("the word before the number is empty")
+            } else if s.chars().count() > 40 {
+                Some("the word before the number has at most 40 characters")
+            } else if s.chars().any(char::is_control) {
+                Some("the word before the number stands in one line, without tabs or line breaks")
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                cx.key("supplement", |cx| {
+                    cx.error_hint(
+                        problem,
+                        "write a word such as \"Figure\", or leave it out for the usual word; \"numbering\": \"none\" leaves out word and number",
+                    );
+                });
+            }
+        }
+        // A reference inside the caption it points at would refer to
+        // itself.
+        if let (Some(label), Some(caption)) = (&self.label, &self.caption)
+            && refers_to(&caption.0, &label.0)
         {
-            cx.key("supplement", |cx| {
-                cx.error("the word before the number has at most 40 characters", None);
-            });
+            cx.key("caption", own_reference);
         }
     }
+}
+
+/// Whether a line of text holds a reference to `label`.
+fn refers_to(items: &[Inl], label: &str) -> bool {
+    items.iter().any(|item| match item {
+        Inl::Ref(r) => r.to == label && r.form != RefForm::Page,
+        Inl::Span(s) => refers_to(&s.text.0, label),
+        Inl::Link(l) => refers_to(&l.text.0, label),
+        _ => false,
+    })
+}
+
+fn own_reference(cx: &mut Cx) {
+    cx.error_hint(
+        "this text refers to the element it stands in",
+        "a reference shows the text of its target, so it cannot be part of that text; remove it or point it elsewhere",
+    );
 }
 
 /// Whether `kind` can name a kind of figure.
@@ -2644,11 +3243,25 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
     if !cx.count_element() {
         return None;
     }
+    // Word keeps these to the text of the document itself.
+    if cx.in_note && matches!(tag.as_str(), "heading" | "toc" | "pagebreak" | "colbreak") {
+        let hint = match tag.as_str() {
+            "heading" => "write a paragraph, with strong text if it should stand out",
+            _ => "move it into the text of the document",
+        };
+        cx.error_hint(format!("a note cannot hold the element \"{tag}\""), hint);
+        return None;
+    }
     let skip = &["type"];
     Some(match tag.as_str() {
         "paragraph" => {
             let p: Par = decode_map(map, cx, skip);
             check_par_props(&p.par, cx);
+            if let Some(label) = &p.label
+                && refers_to(&p.text.0, &label.0)
+            {
+                cx.key("text", own_reference);
+            }
             Block::Par(p)
         }
         "heading" => {
@@ -2660,6 +3273,11 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                 return None;
             }
             check_par_props(&h.par, cx);
+            if let Some(label) = &h.label
+                && refers_to(&h.text.0, &label.0)
+            {
+                cx.key("text", own_reference);
+            }
             Block::Heading(h)
         }
         "list" => {
@@ -2753,6 +3371,13 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                 return None;
             }
             let t: Toc = decode_map(map, cx, skip);
+            if let Some(kind) = &t.target
+                && valid_kind(kind)
+                && !matches!(kind.as_str(), "heading" | "headings")
+            {
+                let path = cx.key("target", |cx| cx.pointer());
+                cx.figure_lists.push((path, kind.clone()));
+            }
             if let Some(of) = &t.target
                 && !valid_kind(of)
             {
@@ -2779,9 +3404,30 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         "divider" => Block::Divider(decode_map(map, cx, skip)),
         "space" => Block::Space(decode_map(map, cx, skip)),
         "figure" => {
+            if cx.in_figure {
+                cx.error(
+                    "a figure cannot stand inside another figure",
+                    Some("Word numbers captions in the order they stand in, which would put the inner figure first; set the figures one after the other".into()),
+                );
+                return None;
+            }
+            cx.in_figure = true;
             let f: Figure = decode_map(map, cx, skip);
+            cx.in_figure = false;
             f.check(cx);
+            if f.number_format().is_some() {
+                cx.figure_kinds.insert(f.kind().to_owned());
+            }
             Block::Figure(Box::new(f))
+        }
+        "image" => {
+            // A picture as a block is a paragraph that holds it.
+            let (picture, par) = decode_image(map, cx, true)?;
+            Block::Par(Par {
+                text: Inline(vec![Inl::Image(Box::new(picture))]),
+                par,
+                ..Par::default()
+            })
         }
         _ => return None,
     })
@@ -2902,6 +3548,7 @@ fn block_schema(defs: &mut Defs) -> Value {
                 "divider" => Divider::schema(defs),
                 "space" => Space::schema(defs),
                 "figure" => Figure::schema(defs),
+                "image" => Image::schema(defs),
                 _ => Empty::schema(defs),
             };
             options.push(element_schema(tag, doc, body));
@@ -3151,7 +3798,17 @@ impl Decode for NoteNumbering {
         {
             return Some(Self("chicago"));
         }
-        PageNumberingSpec::decode(v, cx).map(|n| Self(n.0.fmt()))
+        let mut quiet = Cx::new(4, 16);
+        match PageNumberingSpec::decode(v, &mut quiet) {
+            Some(n) => Some(Self(n.0.fmt())),
+            None => {
+                cx.error_hint(
+                    "this is not a numbering for notes",
+                    "write \"1\", \"i\", \"I\", \"a\", \"A\", or \"*\" for the signs *, †, ‡, §",
+                );
+                None
+            }
+        }
     }
 
     fn schema(_: &mut Defs) -> Value {
@@ -3305,6 +3962,33 @@ impl Document {
         cx.key("styles", |cx| doc.check_styles(cx));
         cx.key("content", |cx| doc.check_sections(cx));
         cx.check_refs();
+        // A list of figures names a kind that the document has.
+        let lists = std::mem::take(&mut cx.figure_lists);
+        let lang = doc.props.lang.as_ref().map(|l| l.0.as_str());
+        let sequences: std::collections::BTreeSet<String> = cx
+            .figure_kinds
+            .iter()
+            .map(|k| sequence_name(k, lang))
+            .collect();
+        for (path, kind) in lists {
+            if sequences.contains(&sequence_name(&kind, lang)) {
+                continue;
+            }
+            let kinds: Vec<&str> = cx.figure_kinds.iter().take(8).map(String::as_str).collect();
+            let hint = if kinds.is_empty() {
+                "the document has no numbered figures; remove the list, or add figures".to_owned()
+            } else {
+                format!(
+                    "the figures of this document are of the kinds: {}",
+                    kinds.join(", ")
+                )
+            };
+            cx.error_at(
+                path,
+                format!("no numbered figure is of the kind \"{}\"", shorten(&kind)),
+                Some(hint),
+            );
+        }
         Some(doc)
     }
 

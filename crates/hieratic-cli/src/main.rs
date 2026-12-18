@@ -17,8 +17,14 @@ Use \"-\" as the input to read from standard input, and as the output to
 write to standard output. After \"--\" every argument is a file name, also
 one that starts with \"-\".
 
+A document may name pictures. Hieratic opens only the files handed over
+with --file, and never uses the network.
+
 Options:
   -o, --output <file>   where the document is written
+  --file [name=]<file>  hand over a picture the document may name: under its
+                        file name, or under the name in front of \"=\"; may be
+                        given many times
   --json                report problems as JSON, for programs; on standard
                         error if the document itself goes to standard output
   -h, --help            show this text
@@ -33,6 +39,7 @@ struct Args {
     input: Option<String>,
     output: Option<String>,
     json: bool,
+    files: Vec<String>,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -41,6 +48,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         input: None,
         output: None,
         json: false,
+        files: Vec::new(),
     };
     let mut it = args.iter();
     let mut only_names = false;
@@ -58,6 +66,11 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                         .clone(),
                 );
             }
+            "--file" => out.files.push(
+                it.next()
+                    .ok_or_else(|| format!("{arg} needs a file name"))?
+                    .clone(),
+            ),
             "--json" => out.json = true,
             "-" => set_positional(&mut out, arg)?,
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
@@ -95,6 +108,43 @@ fn read_input(path: &str, limit: usize) -> Result<Vec<u8>, String> {
             .map_err(|e| format!("cannot read {path}: {e}"))?;
     }
     Ok(data)
+}
+
+/// Reads the files a document may name. `logo=path/to/file.png` hands the
+/// file over under the name `logo`; without `=` it goes under its file
+/// name. A file larger than a picture may be is refused unread.
+fn load_files(specs: &[String], limits: &Limits) -> Result<hieratic::Files, String> {
+    let mut files = hieratic::Files::new();
+    for spec in specs {
+        let (name, path) = match spec.split_once('=') {
+            Some((name, path)) if !name.is_empty() && !name.contains(['/', '\\']) => {
+                (name.to_owned(), path)
+            }
+            _ => {
+                let name = std::path::Path::new(spec)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| format!("--file {spec}: this is not the name of a file"))?;
+                (name.to_owned(), spec.as_str())
+            }
+        };
+        if path == "-" {
+            return Err("--file cannot read standard input".into());
+        }
+        let data = read_input(path, limits.max_picture_bytes)?;
+        if data.len() > limits.max_picture_bytes {
+            return Err(format!(
+                "{path} is larger than {} bytes",
+                limits.max_picture_bytes
+            ));
+        }
+        if !files.insert(name.clone(), data) {
+            return Err(format!(
+                "--file {spec}: the name \"{name}\" is too long, or there are too many files"
+            ));
+        }
+    }
+    Ok(files)
 }
 
 /// Writes to standard output. A reader that has gone away is no error:
@@ -181,7 +231,11 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let args = parse_args(args)?;
-    let options = Options::default();
+    let mut options = Options::default();
+    if args.command == "schema" && !args.files.is_empty() {
+        return Err("schema takes no files".into());
+    }
+    options.files = load_files(&args.files, &options.limits)?;
     let limits: &Limits = &options.limits;
     match args.command.as_str() {
         "schema" => {
@@ -194,7 +248,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         "check" => {
             let input = args.input.ok_or("check needs an input file")?;
             let data = read_input(&input, limits.max_input_bytes)?;
-            let problems = hieratic::check(&data, limits);
+            let problems = hieratic::check_with_files(&data, limits, &options.files);
             report(&problems, args.json, false)?;
             if problems.is_empty() {
                 if !args.json {

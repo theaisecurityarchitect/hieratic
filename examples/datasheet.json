@@ -1,0 +1,78 @@
+{
+  "hieratic": 1,
+  "lang": "en-GB",
+  "info": {
+    "title": "Managed server room",
+    "subject": "Data sheet",
+    "author": "Nordlicht Systems Ltd",
+    "company": "Nordlicht Systems"
+  },
+  "theme": {"accent1": "#0b5c7a", "accent2": "#3aa6a0", "heading_font": "Helvetica Neue", "body_font": "Helvetica Neue"},
+  "styles": {
+    "normal": {"size": 10, "below": "6pt", "line_spacing": 1.2},
+    "title": {"size": 26, "color": "accent1", "below": "2pt"},
+    "subtitle": {"size": 12, "color": "#555555", "below": "14pt"},
+    "heading1": {"size": 13, "color": "accent1", "above": "12pt", "below": "4pt"},
+    "caption": {"size": 8.5, "color": "#555555", "italic": false}
+  },
+  "page": {
+    "margin": {"x": "2.2cm", "top": "3.2cm", "bottom": "2.2cm"},
+    "header_distance": "1.1cm",
+    "header": [[
+      {"type": "image", "src": "logo.svg", "fallback": "logo.png", "height": "1cm", "alt": "Nordlicht Systems"},
+      {"type": "tab"}, {"type": "tab"},
+      {"type": "span", "text": "Data sheet", "color": "#555555", "size": 9}
+    ]],
+    "footer": [[
+      {"type": "span", "size": 8, "color": "#555555", "text": [
+        "Nordlicht Systems Ltd · 12 Harbour Road · Bristol BS1 4RW",
+        {"type": "tab"}, {"type": "tab"},
+        "Page ", {"type": "page_number"}, " of ", {"type": "page_count"}
+      ]}
+    ]]
+  },
+  "content": [
+    {"type": "paragraph", "style": "title", "text": "Managed server room"},
+    {"type": "paragraph", "style": "subtitle", "text": "Your racks, looked after around the clock"},
+
+    [
+      {"type": "image", "src": "server-room.jpg", "width": "7cm", "wrap": "square", "x": "right", "distance": "10pt",
+       "alt": "Five server racks with green and amber status lights"},
+      "Small and medium companies keep a room full of machines that nobody has time for. We take that room over as it stands: we watch it, keep it up to date, and are on site within four hours when something breaks."
+    ],
+    "You keep your hardware and your data. Every month you get a report that says in plain words what happened, what we did about it, and what we would change next.",
+    "The service starts with a survey of two days. After it you know what is in the room, how old it is, and what it costs to run.",
+
+    {"type": "heading", "text": "What is included"},
+    {
+      "type": "table", "columns": ["1fr", "2fr"], "stroke": {"rows": "0.5pt #cccccc", "top": "1pt accent1", "bottom": "1pt accent1"},
+      "fill": {"header": "#eef5f7"}, "inset": "4pt",
+      "header": [["Service", "What it means"]],
+      "rows": [
+        ["Monitoring", "Every rack, every feed and the room temperature, checked once a minute"],
+        ["Updates", "Security updates within five working days of their release"],
+        ["On site", "An engineer in the room within four hours on working days"],
+        ["Report", "A monthly report and a yearly review of the whole room"]
+      ]
+    },
+
+    {"type": "heading", "text": "How the room looks to us"},
+    {
+      "type": "figure", "label": "racks",
+      "caption": "Each light is one machine: green runs, amber needs a look",
+      "content": {"type": "image", "src": "server-room.jpg", "width": "100%", "height": "3.2cm", "fit": "cover",
+                  "alt": "A row of server racks", "stroke": "0.75pt #cccccc"}
+    },
+    [
+      "The picture in ", {"type": "ref", "to": "racks"},
+      " is what an engineer sees on arrival. The same view is in the monthly report, with every amber light explained."
+    ],
+
+    {"type": "heading", "text": "Next step"},
+    [
+      "Write to ", {"type": "link", "to": "mailto:hello@nordlicht.example", "text": "hello@nordlicht.example"},
+      " or call ", {"type": "link", "to": "tel:+441174960123", "text": "+44 117 496 0123"},
+      ". The survey is free of charge if you take the service for a year."
+    ]
+  ]
+}
