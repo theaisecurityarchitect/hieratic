@@ -1,0 +1,43 @@
+{
+  "hieratic": 1,
+  "lang": "de-DE",
+  "info": { "title": "Nordlicht Systems – Jahresbericht 2026" },
+  "page": {
+    "paper": "a4",
+    "margin": { "left": "3cm", "right": "2.5cm", "y": "2.5cm" },
+    "background": [
+      { "type": "rect", "width": "0.8cm", "height": "100%", "fill": "accent1", "stroke": "none", "decorative": true }
+    ],
+    "footer": [["Nordlicht Systems", { "type": "tab" }, { "type": "tab" }, "Seite ", { "type": "page_number" }]]
+  },
+  "content": [
+    {
+      "type": "section",
+      "cover": true,
+      "page": {
+        "valign": "bottom",
+        "background": [
+          { "type": "image", "src": "server-room.jpg", "width": "100%", "height": "18cm", "alt": "Reihen von Serverschränken" },
+          { "type": "rect", "y": "18cm", "width": "100%", "height": "11.7cm", "fill": "#0b1d33", "stroke": "none", "decorative": true },
+          { "type": "rect", "x": "3cm", "y": "17.8cm", "width": "5cm", "height": "0.4cm", "fill": "accent2", "stroke": "none", "decorative": true }
+        ]
+      },
+      "content": [
+        { "type": "paragraph", "text": "Jahresbericht", "size": 40, "weight": "bold", "color": "white", "below": 0 },
+        { "type": "paragraph", "text": "Geschäftsjahr 2026", "size": 20, "color": "white", "below": "2cm" },
+        { "type": "paragraph", "text": "Nordlicht Systems", "color": "white" }
+      ]
+    },
+    { "type": "heading", "text": "Ein Jahr mit Rückenwind" },
+    {
+      "type": "paragraph",
+      "align": "justify",
+      "drop_cap": { "lines": 3, "color": "accent1", "gap": 4 },
+      "text": "Das vergangene Jahr begann mit einer offenen Frage: Wie viel Rechenleistung braucht ein Mittelständler, der seine Daten im eigenen Haus behalten will? Zwölf Monate später liegt die Antwort in einem Raum von vierzig Quadratmetern. Dort stehen die Schränke, die auf dem Umschlag dieses Berichts zu sehen sind, und dort entsteht der größte Teil dessen, was unsere Kunden täglich nutzen."
+    },
+    "Die folgenden Seiten zeigen, was gebaut wurde, was es gekostet hat und was als Nächstes kommt. Der Streifen am linken Rand ist der Hintergrund der Seite: Er steht einmal im Dokument und erscheint auf jedem Blatt.",
+    { "type": "pagebreak" },
+    { "type": "heading", "text": "Ausblick" },
+    "Die Seitenzählung beginnt nach dem Deckblatt mit 1. In Word lässt sich das Deckblatt unter „Einfügen, Deckblatt“ wieder entfernen."
+  ]
+}

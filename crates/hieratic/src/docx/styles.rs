@@ -14,6 +14,9 @@ use crate::xml::Xml;
 /// The identifier of the numbering that numbers headings.
 pub const HEADING_NUM_ID: u32 = 1;
 
+/// The distance between lines if nothing is said.
+const DEFAULT_LINES: LineSpacing = LineSpacing::Multiple(1.15);
+
 /// One style, ready to be written.
 #[derive(Clone)]
 struct Def {
@@ -173,6 +176,81 @@ impl Styles {
             .iter()
             .find(|d| d.id == id)
             .map_or(StyleKind::Paragraph, |d| d.kind)
+    }
+
+    /// The size, the distance between lines and the font a paragraph style
+    /// gives its text, as far as it or a style it builds on says so.
+    pub fn letters(
+        &self,
+        id: &str,
+        template: Option<&crate::xml::Element>,
+    ) -> (Option<f64>, Option<LineSpacing>, Option<String>) {
+        let (mut size, mut lines, mut font) = (None, None, None);
+        let mut from = |e: &crate::xml::Element| {
+            let number = |e: Option<&crate::xml::Element>, key: &str| {
+                e.and_then(|e| e.attr(key))
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|v| (1.0..=31680.0).contains(v))
+            };
+            let text = e.child("w:rPr");
+            size = size.or(number(text.and_then(|t| t.child("w:sz")), "w:val").map(|v| v / 2.0));
+            font = font.take().or_else(|| {
+                text.and_then(|t| t.child("w:rFonts"))
+                    .and_then(|f| f.attr("w:ascii"))
+                    .map(str::to_owned)
+            });
+            let spacing = e.child("w:pPr").and_then(|p| p.child("w:spacing"));
+            lines = lines.or_else(|| {
+                let v = number(spacing, "w:line")?;
+                Some(match spacing.and_then(|s| s.attr("w:lineRule")) {
+                    Some("exact") => LineSpacing::Exact(Length::pt(v / 20.0)),
+                    Some("atLeast") => LineSpacing::AtLeast(Length::pt(v / 20.0)),
+                    _ => LineSpacing::Multiple(v / 240.0),
+                })
+            });
+        };
+        let mut next = Some(id.to_owned());
+        // A style may build on itself by way of others.
+        for _ in 0..16 {
+            let Some(id) = next.take() else { break };
+            let own = template.and_then(|t| {
+                t.elements()
+                    .find(|e| e.name == "w:style" && e.attr("w:styleId") == Some(&id))
+            });
+            if let Some(e) = own {
+                from(e);
+                next = e
+                    .child("w:basedOn")
+                    .and_then(|b| b.attr("w:val"))
+                    .map(str::to_owned);
+            }
+        }
+        if let Some(defaults) = template.and_then(|t| t.child("w:docDefaults")) {
+            for (outer, inner) in [("w:rPrDefault", "w:rPr"), ("w:pPrDefault", "w:pPr")] {
+                if let Some(props) = defaults.child(outer).and_then(|d| d.child(inner)) {
+                    let mut e = crate::xml::Element::default();
+                    e.children.push(crate::xml::Node::Element(props.clone()));
+                    from(&e);
+                }
+            }
+        }
+        let mut next = template.is_none().then(|| id.to_owned());
+        for _ in 0..16 {
+            let Some(def) = next
+                .take()
+                .and_then(|id| self.defs.iter().find(|d| d.id == id))
+            else {
+                break;
+            };
+            size = size.or(def.text.size.map(|s| s.0.0));
+            lines = lines.or(def.par.line_spacing);
+            font = font.or_else(|| def.text.font.as_ref().map(|f| f.0.clone()));
+            next.clone_from(&def.based_on);
+        }
+        if template.is_none() {
+            lines = lines.or(Some(DEFAULT_LINES));
+        }
+        (size, lines, font)
     }
 
     /// The identifier of the style of a heading that is left out of the
@@ -352,9 +430,7 @@ impl Styles {
         let spacing = ParProps {
             above: normal.and_then(|p| p.above),
             below: normal.and_then(|p| p.below).or(Some(Size(Length(8.0)))),
-            line_spacing: normal
-                .and_then(|p| p.line_spacing)
-                .or(Some(LineSpacing::Multiple(1.15))),
+            line_spacing: normal.and_then(|p| p.line_spacing).or(Some(DEFAULT_LINES)),
             ..ParProps::default()
         };
         par_props(x, &spacing, None, &ParExtra::default(), &doc.theme);

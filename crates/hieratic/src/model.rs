@@ -2705,6 +2705,7 @@ const MARGIN_KEYS: &[&str] = &[
     "/page/first_footer/",
     "/page/even_header/",
     "/page/even_footer/",
+    "/page/background/",
 ];
 
 fn decode_note(map: &Map<String, Value>, cx: &mut Cx) -> Option<Note> {
@@ -2891,6 +2892,146 @@ pub enum Block {
 pub struct Content(pub Vec<Block>);
 
 object! {
+    /// A large first letter.
+    pub struct DropCapSpec {
+        /// How many lines it is high, 2 to 10.
+        pub lines: u32 = 3,
+        /// Whether it stands in the margin beside the text instead of in the text.
+        pub margin: bool,
+        /// The distance to the text.
+        pub gap: Option<Size>,
+        /// Its font. By default that of the paragraph.
+        pub font: Option<FontName>,
+        /// Its colour.
+        pub color: Option<Color>,
+        /// Whether it is bold.
+        pub bold: Option<bool>,
+    }
+}
+
+/// A large first letter, or none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DropCap(pub Option<DropCapSpec>);
+
+impl Decode for DropCap {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let (spec, key) = match v {
+            Value::Null | Value::Bool(false) => return Some(Self(None)),
+            Value::Bool(true) => return Some(Self(Some(DropCapSpec::default()))),
+            Value::Number(_) => (
+                DropCapSpec {
+                    lines: u32::decode(v, cx)?,
+                    ..DropCapSpec::default()
+                },
+                None,
+            ),
+            Value::Object(map) => (decode_map::<DropCapSpec>(map, cx, &[]), Some("lines")),
+            _ => {
+                cx.expected("true, a number of lines or an object", v);
+                return None;
+            }
+        };
+        if !(2..=10).contains(&spec.lines) {
+            let tell = |cx: &mut Cx| cx.error("a large first letter is 2 to 10 lines high", None);
+            match key {
+                Some(key) => cx.key(key, tell),
+                None => tell(cx),
+            }
+            return None;
+        }
+        if let Some(gap) = spec.gap
+            && gap.0.0 > 200.0
+        {
+            cx.key("gap", |cx| {
+                cx.error("the distance to the text is at most 200 points", None);
+            });
+            return None;
+        }
+        Some(Self(Some(spec)))
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        json!({ "anyOf": [
+            { "type": "boolean" },
+            { "type": "integer", "minimum": 2, "maximum": 10 },
+            DropCapSpec::schema(defs),
+            { "type": "null" }
+        ] })
+    }
+}
+
+/// The first letter of a line of text with the signs that belong to it,
+/// such as a quotation mark before it and accents, and the look it has.
+pub(crate) fn first_letter(text: &Inline) -> Option<(&str, &str, Option<&Span>)> {
+    let (text, span) = match text.0.first()? {
+        Inl::Text(t) => (t.as_str(), None),
+        Inl::Span(s) => match &s.text.0[..] {
+            [Inl::Text(t)] => (t.as_str(), Some(s)),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let mut end = 0;
+    let mut found = false;
+    for (i, c) in text.char_indices() {
+        if found {
+            // Accents that are characters of their own.
+            if !matches!(c, '\u{300}'..='\u{36F}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}') {
+                break;
+            }
+        } else if c.is_alphanumeric() {
+            found = true;
+        } else if c.is_whitespace() || c.is_control() || i > 12 {
+            return None;
+        }
+        end = i + c.len_utf8();
+    }
+    found.then(|| (&text[..end], &text[end..], span))
+}
+
+/// Checks the large first letter of a paragraph.
+fn check_drop_cap(p: &Par, cx: &mut Cx) {
+    if !matches!(p.drop_cap, Some(DropCap(Some(_)))) {
+        return;
+    }
+    let problem = if cx.in_shape || cx.in_note || in_margin(cx) {
+        Some((
+            "a large first letter stands in the text of the document only",
+            "Word has none in text boxes, notes, headers and footers",
+        ))
+    } else if first_letter(&p.text).is_none() {
+        Some((
+            "the paragraph does not begin with a letter",
+            "a large first letter needs text at the beginning, without a blank, a link or a picture before it",
+        ))
+    } else {
+        None
+    };
+    if let Some((message, hint)) = problem {
+        cx.key("drop_cap", |cx| cx.error_hint(message, hint));
+    }
+}
+
+/// Reports large first letters in the first paragraph of list entries: the
+/// bullet stands there.
+fn no_drop_cap(items: &[Content], cx: &mut Cx) {
+    for (i, item) in items.iter().enumerate() {
+        if let Some(Block::Par(p)) = item.0.first()
+            && matches!(p.drop_cap, Some(DropCap(Some(_))))
+        {
+            cx.key("items", |cx| {
+                cx.index(i, |cx| {
+                    cx.error(
+                        "an entry of a list cannot begin with a large letter",
+                        Some("remove \"drop_cap\"".into()),
+                    );
+                });
+            });
+        }
+    }
+}
+
+object! {
     /// A paragraph of text.
     pub struct Par {
         /// The text.
@@ -2899,6 +3040,8 @@ object! {
         pub style: Option<StyleRef>,
         /// A name by which the paragraph can be referred to.
         pub label: Option<Label>,
+        /// A large first letter that the first lines of the text run around: true for 3 lines, the number of lines, or an object with "lines", "margin", "gap", "font", "color" and "bold".
+        pub drop_cap: Option<DropCap>,
     }
     flatten(props: TextProps, par: ParProps)
 }
@@ -4293,6 +4436,117 @@ impl Decode for Watermark {
     }
 }
 
+/// What is drawn behind a page: nothing, or one paragraph that everything
+/// hangs on.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Layer(pub Content);
+
+impl Decode for Layer {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let mut drawn = Vec::new();
+        let mut text = Vec::new();
+        let mut entry = |v: &Value, cx: &mut Cx| {
+            let tag = v
+                .get("type")
+                .and_then(Value::as_str)
+                .map(normal_tag)
+                .map(|t| {
+                    BLOCK_ALIASES
+                        .iter()
+                        .find(|(a, _)| *a == t)
+                        .map_or(t, |(_, to)| (*to).to_owned())
+                });
+            match (v, tag) {
+                (Value::Object(map), Some(tag))
+                    if tag == "image" || crate::shape::is_drawn(&tag) =>
+                {
+                    drawn.extend(cx.nested(|cx| decode_behind(&tag, map, cx)));
+                }
+                _ => {
+                    // Text stands in a box as large as the paper.
+                    let around = std::mem::replace(&mut cx.in_shape, true);
+                    text.extend(decode_block(v, cx));
+                    cx.in_shape = around;
+                }
+            }
+        };
+        match v {
+            Value::Null => {}
+            Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    cx.index(i, |cx| entry(item, cx));
+                }
+            }
+            _ => entry(v, cx),
+        }
+        if !text.is_empty() {
+            drawn.push(Inl::Shape(Box::new(crate::shape::Shape::page_of_text(
+                Content(text),
+            ))));
+        }
+        Some(Self(Content(if drawn.is_empty() {
+            Vec::new()
+        } else {
+            vec![Block::Par(Par {
+                text: Inline(drawn),
+                par: behind_the_page().paragraph(None, None, None),
+                ..Par::default()
+            })]
+        })))
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        Content::schema(defs)
+    }
+}
+
+/// The place of what lies behind a page, if nothing else is said.
+pub(crate) fn behind_the_page() -> Floating {
+    Floating {
+        wrap: Some(Wrap::Behind),
+        x: Some(Place::Offset(Length::ZERO)),
+        y: Some(Place::Offset(Length::ZERO)),
+        x_from: Some(XFrom::Page),
+        y_from: Some(YFrom::Page),
+        ..Floating::default()
+    }
+}
+
+/// Reads something drawn behind the page.
+fn decode_behind(tag: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
+    if !cx.count_element() {
+        return None;
+    }
+    let mut map = map.clone();
+    for (key, value) in [
+        ("wrap", json!("behind")),
+        ("x", json!(0)),
+        ("y", json!(0)),
+        ("x_from", json!("page")),
+        ("y_from", json!("page")),
+    ] {
+        if key == "wrap" && map.get(key).is_some_and(|given| *given != value) {
+            cx.key(key, |cx| {
+                cx.error_hint(
+                    "what stands in the background lies behind the text",
+                    "remove \"wrap\"; Word draws nothing that repeats on every page in front of the text",
+                );
+            });
+            return None;
+        }
+        if !map.contains_key(key) && !map.contains_key(&key.replace('_', "-")) {
+            map.insert(key.to_owned(), value);
+        }
+    }
+    match tag {
+        "image" => decode_image(&map, cx, false).map(|(p, _)| Inl::Image(Box::new(p))),
+        "group" => {
+            crate::shape::decode_group(&map, cx, false).map(|(g, _)| Inl::Group(Box::new(g)))
+        }
+        _ => crate::shape::decode_shape(tag, &map, cx, false).map(|(s, _)| Inl::Shape(Box::new(s))),
+    }
+}
+
 object! {
     /// The page setup. In a section, what is left out is taken from the
     /// page setup of the document.
@@ -4349,6 +4603,8 @@ object! {
         pub fill: Option<Color>,
         /// What lies behind the text of every page: a text such as "DRAFT", an object with "text" or "src", or false for none.
         pub watermark: Option<Watermark>,
+        /// What is drawn behind every page, the whole paper at hand: shapes, pictures and groups, placed with "x" and "y" from the top left corner of the paper, and text. An empty array removes it.
+        pub background: Option<Layer>,
         /// Where the section starts. Only for sections.
         pub start: Option<SectionStart>,
     }
@@ -4387,6 +4643,7 @@ impl PageSetup {
             stroke,
             fill,
             watermark,
+            background,
             start
         );
         // A paper size in a section replaces a width and height from the
@@ -4520,6 +4777,8 @@ object! {
     pub struct Section {
         /// The page setup. What is left out is taken from the document.
         pub page: PageSetup,
+        /// Whether this is the cover of the document. Only for the first entry of the content. A cover has no header, footer, watermark and background but its own, and the pages after it begin with number 1. Word offers to take it away under "Cover Page".
+        pub cover: bool,
         /// The content of the section.
         pub content: Content,
     }
@@ -4575,6 +4834,7 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         "paragraph" => {
             let p: Par = decode_map(map, cx, skip);
             check_par_props(&p.par, cx);
+            check_drop_cap(&p, cx);
             if let Some(label) = &p.label
                 && refers_to(&p.text.0, &label.0)
             {
@@ -4612,6 +4872,7 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                     });
                 }
             }
+            no_drop_cap(&l.items, cx);
             Block::List(l)
         }
         "enum" => {
@@ -4629,6 +4890,7 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                     cx.error("a list starts at 32767 at most", None)
                 });
             }
+            no_drop_cap(&e.items, cx);
             Block::Enum(e)
         }
         "table" => {
@@ -4675,6 +4937,14 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             }
             let s: Section = decode_map(map, cx, skip);
             cx.key("page", |cx| s.page.check_partial(cx));
+            if s.cover && index.is_some_and(|i| i > 0) {
+                cx.key("cover", |cx| {
+                    cx.error_hint(
+                        "only the first entry of the content can be the cover",
+                        "move the section to the front, or remove \"cover\"",
+                    );
+                });
+            }
             Block::Section(Box::new(s))
         }
         "toc" => {

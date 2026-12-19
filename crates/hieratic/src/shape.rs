@@ -1357,6 +1357,22 @@ fn way(a: Point, from: Option<Side>, b: Point, to: Option<Side>, route: Route) -
 }
 
 impl Shape {
+    /// A box of text as large as the paper, behind the page.
+    pub(crate) fn page_of_text(content: Content) -> Self {
+        Self {
+            tag: "textbox",
+            spec: ShapeSpec {
+                content,
+                width: Some(Width::Ratio(1.0)),
+                height: Some(Width::Ratio(1.0)),
+                inset: Some(Sides::all(Size(Length::ZERO))),
+                place: crate::model::behind_the_page(),
+                ..ShapeSpec::default()
+            },
+            form: Form::Preset("rect"),
+        }
+    }
+
     /// The width and the height in points, and whether the height follows
     /// the content.
     pub fn size(&self, room: Room) -> (f64, f64, bool) {

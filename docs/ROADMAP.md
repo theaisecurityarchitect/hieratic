@@ -29,7 +29,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Headings with numbering in several levels; bulleted, numbered and mixed lists with restarts
 - [x] Code blocks, quotes, dividers
 - [x] Text boxes, in the text and floating
-- [ ] Drop caps
+- [x] Large first letters (drop caps)
 - [ ] Fonts embedded in the document
 
 ## 3. Page
@@ -39,7 +39,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Page and column breaks, line numbers, page borders, vertical alignment
 - [x] Watermarks: a text or a picture behind every page, by section
 - [x] The colour of the paper (shown on screen; printed only if Word is told to)
-- [ ] Content behind and in front of the page; cover pages
+- [x] Content behind every page, by section; cover pages (in front of the page is not possible: Word draws what repeats behind the text)
 
 ## 4. Elements
 - [x] Tables: widths, merged cells, repeated headers, borders, shading, alignment, nested tables

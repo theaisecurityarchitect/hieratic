@@ -206,7 +206,7 @@ fn hull(shape: &Shape) -> Option<Hull> {
 
 impl Body<'_> {
     /// The room a drawing takes shares of.
-    fn room(&self, place: &Floating) -> Room {
+    pub(super) fn room(&self, place: &Floating) -> Room {
         shape::room_of(
             place,
             self.avail,

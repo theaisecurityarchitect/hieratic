@@ -237,7 +237,7 @@ pub struct Body<'a> {
     /// The pictures of the template that parts of the file point at, by
     /// their place in the list of the template.
     pub template_media: std::collections::BTreeSet<usize>,
-    /// Whether any section has a watermark. A section without a header
+    /// Whether any section has a watermark or a background. A section without a header
     /// takes over that of the section before it, so once a watermark
     /// hangs on a header every section says which header it has.
     marked: bool,
@@ -253,6 +253,8 @@ pub struct Body<'a> {
     section: SectionRoom,
     /// Whether the paragraph written next keeps no space below it.
     no_gap: bool,
+    /// The frame of the large first letter being written.
+    frame: Option<(u32, bool, i32)>,
     // The place of bytes in memory names them only while they are kept:
     // every entry of `media` holds on to its bytes, and the document that
     // holds the rest outlives this writer.
@@ -597,13 +599,17 @@ impl<'a> Body<'a> {
                     Block::Section(s) => Some(&s.page),
                     _ => None,
                 }))
-                .any(|p| matches!(&p.watermark, Some(w) if *w != Watermark::None)),
+                .any(|p| {
+                    matches!(&p.watermark, Some(w) if *w != Watermark::None)
+                        || p.background.as_ref().is_some_and(|b| !b.0.0.is_empty())
+                }),
             media: Vec::new(),
             charts: Vec::new(),
             chart_fault: None,
             comments: Vec::new(),
             section: section_room(&doc.page),
             no_gap: false,
+            frame: None,
             media_by_place: BTreeMap::new(),
             media_by_content: BTreeMap::new(),
             clear_pixel: None,
@@ -631,24 +637,41 @@ impl<'a> Body<'a> {
         // Content that follows a section returns to the page setup of the
         // document, but not to its first page or its first page number.
         let resumed = doc.page.merged(&PageSetup::default());
+        // After a cover the document begins.
+        let cover = matches!(blocks.first(), Some(Block::Section(s)) if s.cover);
+        let begins = usize::from(cover);
+        let opening = || {
+            let mut page = doc.page.clone();
+            if cover {
+                page.number_start.get_or_insert(1);
+            }
+            page
+        };
         let mut start = 0;
         for (i, block) in blocks.iter().enumerate() {
             if let Block::Section(s) = block {
                 if start < i {
-                    let setup = if parts.is_empty() {
-                        doc.page.clone()
+                    let setup = if parts.len() == begins {
+                        opening()
                     } else {
                         resumed.clone()
                     };
                     parts.push((setup, &blocks[start..i]));
                 }
-                parts.push((doc.page.merged(&s.page), &s.content.0));
+                parts.push((
+                    if s.cover {
+                        cover_page(&doc.page, &s.page)
+                    } else {
+                        doc.page.merged(&s.page)
+                    },
+                    &s.content.0,
+                ));
                 start = i + 1;
             }
         }
         if start < blocks.len() || parts.is_empty() {
-            let setup = if parts.is_empty() {
-                doc.page.clone()
+            let setup = if parts.len() == begins {
+                opening()
             } else {
                 resumed
             };
@@ -657,15 +680,30 @@ impl<'a> Body<'a> {
         let count = parts.len();
         for (i, (setup, blocks)) in parts.into_iter().enumerate() {
             let last = i + 1 == count;
-            let sect = self.sect_pr(&setup, rels, i == 0);
+            let sect = self.sect_pr(&setup, rels, i == begins);
             self.section = section_room(&setup);
             let cx = BlockCx {
                 avail: setup.column_width(),
                 ..BlockCx::default()
             };
+            let is_cover = cover && i == 0;
+            if is_cover {
+                x.open("w:sdt", &[]).open("w:sdtPr", &[]);
+                x.val("w:id", self.id());
+                x.open("w:docPartObj", &[])
+                    .val("w:docPartGallery", "Cover Pages")
+                    .empty("w:docPartUnique", &[])
+                    .close("w:docPartObj");
+                x.close("w:sdtPr").open("w:sdtContent", &[]);
+            }
             if last {
                 self.blocks(x, rels, blocks, &cx, None);
                 self.flush_breaks(x);
+                if is_cover {
+                    // Nothing follows the cover.
+                    x.empty("w:p", &[]);
+                    x.close("w:sdtContent").close("w:sdt");
+                }
                 // Word wants a paragraph after a table at the end.
                 if !blocks.is_empty() && ends_without_paragraph(blocks) {
                     tiny_par(x);
@@ -692,8 +730,26 @@ impl<'a> Body<'a> {
                     );
                     x.raw(&sect).close("w:pPr").close("w:p");
                 }
+                if is_cover {
+                    x.close("w:sdtContent").close("w:sdt");
+                }
             }
         }
+    }
+
+    /// Writes what lies behind the page, at the head of its header.
+    fn background(&mut self, x: &mut Xml, rels: &mut Rels, setup: &PageSetup) {
+        let Some(layer) = &setup.background else {
+            return;
+        };
+        let section = std::mem::replace(&mut self.section, section_room(setup));
+        let cx = BlockCx {
+            style: Some("Header".to_owned()),
+            avail: setup.text_width(),
+            ..BlockCx::default()
+        };
+        self.blocks(x, rels, &layer.0.0, &cx, None);
+        self.section = section;
     }
 
     fn extra_part(
@@ -731,6 +787,10 @@ impl<'a> Body<'a> {
         self.page_break = false;
         self.col_break = false;
         let after_table = std::mem::take(&mut self.after_table);
+        let mut behind = Xml::fragment();
+        if header {
+            self.background(&mut behind, &mut rels, setup);
+        }
         let section = std::mem::replace(&mut self.section, section_room(setup));
         self.blocks(&mut inner, &mut rels, &content.0, &cx, None);
         self.after_table = after_table;
@@ -741,7 +801,7 @@ impl<'a> Body<'a> {
         };
         // A part ends with a paragraph. The one that carries a watermark
         // will do when there is nothing else.
-        let alone = inner.is_empty() && mark.is_some();
+        let alone = inner.is_empty() && (mark.is_some() || !behind.is_empty());
         if !alone && (inner.is_empty() || ends_without_paragraph(&content.0)) {
             inner.open("w:p", &[]).open("w:pPr", &[]);
             inner.val("w:pStyle", if header { "Header" } else { "Footer" });
@@ -750,6 +810,7 @@ impl<'a> Body<'a> {
         let root = if header { "w:hdr" } else { "w:ftr" };
         let mut x = Xml::new();
         x.open(root, crate::docx::NAMESPACES);
+        x.raw(&behind.finish());
         if let Some(mark) = mark {
             self.watermark_par(&mut x, &mut rels, mark, setup, !inner.is_empty());
         }
@@ -810,11 +871,12 @@ impl<'a> Body<'a> {
             &mut self.template_media,
         ));
         let mut xml = margin.xml.clone();
-        if margin.header
-            && let Some(mark) = setup.watermark.as_ref().filter(|m| **m != Watermark::None)
-        {
+        if margin.header {
             let mut x = Xml::fragment();
-            self.watermark_par(&mut x, &mut rels, mark, setup, true);
+            self.background(&mut x, &mut rels, setup);
+            if let Some(mark) = setup.watermark.as_ref().filter(|m| **m != Watermark::None) {
+                self.watermark_par(&mut x, &mut rels, mark, setup, true);
+            }
             xml.insert_str(margin.body_at, &x.finish());
         }
         Some(self.store_extra(margin.header, xml, rels))
@@ -1309,6 +1371,7 @@ impl<'a> Body<'a> {
             num,
             sect,
             mark: (!mark.is_empty()).then_some(mark.as_str()),
+            drop_cap: self.frame,
             ..ParExtra::default()
         };
         x.open("w:p", &[]);
@@ -1343,18 +1406,136 @@ impl<'a> Body<'a> {
             None => cx.style.clone(),
         };
         let text = cx.text.merged(&p.props);
+        // A large first letter is a paragraph of its own before the text.
+        let cap = match &p.drop_cap {
+            Some(crate::model::DropCap(Some(cap))) => crate::model::first_letter(&p.text)
+                .map(|(letter, rest, span)| (cap, letter, rest, span)),
+            _ => None,
+        };
+        let below;
+        let mut par = &p.par;
+        if let Some((cap, letter, _, span)) = cap {
+            self.drop_cap(x, cap, (letter, span), style.as_deref(), &text, &p.par, cx);
+            // The space above went to the letter.
+            below = ParProps {
+                above: Some(Size(Length::ZERO)),
+                page_break_before: None,
+                ..p.par.clone()
+            };
+            par = &below;
+        }
         // The first paragraph of a list item carries the number.
-        self.open_par(x, style.as_deref(), &text, &p.par, cx, None, sect);
+        self.open_par(x, style.as_deref(), &text, par, cx, None, sect);
         let mark = p
             .label
             .as_ref()
             .and_then(|l| self.bookmarks.get(&l.0).cloned());
         let id = mark.map(|name| self.bookmark_start(x, &name));
-        self.inline(x, rels, &p.text.0, &text, None);
+        if let Some((_, _, rest, span)) = cap {
+            let rest = vec![Inl::Text(rest.to_owned())];
+            let first = match span {
+                None => rest,
+                Some(s) => vec![Inl::Span(crate::model::Span {
+                    text: Inline(rest),
+                    ..s.clone()
+                })],
+            };
+            self.inline(x, rels, &first, &text, None);
+            self.inline(x, rels, &p.text.0[1..], &text, None);
+        } else {
+            self.inline(x, rels, &p.text.0, &text, None);
+        }
         keep_in_line(x, &p.text.0);
         if let Some(id) = id {
             Self::bookmark_end(x, id);
         }
+        x.close("w:p");
+    }
+
+    /// Writes the large first letter of a paragraph: as high as its lines,
+    /// so that it stands on the last of them.
+    #[allow(clippy::too_many_arguments)]
+    fn drop_cap(
+        &mut self,
+        x: &mut Xml,
+        cap: &crate::model::DropCapSpec,
+        (letter, span): (&str, Option<&crate::model::Span>),
+        style: Option<&str>,
+        text: &TextProps,
+        par: &ParProps,
+        cx: &BlockCx,
+    ) {
+        use crate::values::LineSpacing;
+        let doc = self.doc;
+        let template = doc.template().and_then(|t| t.styles.as_ref());
+        let (size, lines, font) = self.styles.letters(style.unwrap_or("Normal"), template);
+        let size = text.size.map(|s| s.0.0).or(size).unwrap_or(11.0);
+        let font = text
+            .font
+            .as_ref()
+            .map(|f| f.0.clone())
+            .or(font)
+            .or_else(|| doc.theme.body_font.as_ref().map(|f| f.0.clone()))
+            .unwrap_or_else(|| "Calibri".to_owned());
+        let of_text = Letters::of(&font);
+        let of_cap = cap.font.as_ref().map_or(of_text, |f| Letters::of(&f.0));
+        let natural = (of_text.up + of_text.down) * size;
+        // The distance from line to line, and what of it lies above the
+        // letters of the first line.
+        let (pitch, extra) = match par.line_spacing.or(lines) {
+            // Word adds what is more than the letters need below them.
+            Some(LineSpacing::Multiple(m)) => (natural * m, 0.0),
+            Some(LineSpacing::Exact(l)) => (l.0, l.0 * 0.8 - of_text.up * size),
+            Some(LineSpacing::AtLeast(l)) => (natural.max(l.0), (l.0 - natural).max(0.0)),
+            None => (natural, 0.0),
+        };
+        let n = f64::from(cap.lines);
+        let tall = (n - 1.0) * pitch + of_text.cap * size;
+        // Word cuts off what rises above the first line, such as the dots
+        // of an umlaut: such a letter is set smaller, dots and all.
+        let marked = letter.chars().any(|c| {
+            matches!(c, 'À'..='Å' | 'È'..='Ï' | 'Ñ'..='Ö' | 'Ù'..='Ý' | '\u{300}'..='\u{36F}')
+                || (c.is_uppercase() && matches!(c, '\u{100}'..='\u{17F}'))
+        });
+        let rises = if marked { 1.3 } else { 1.0 };
+        let letter_size = (tall / (of_cap.cap * rises)).clamp(1.0, 1638.0);
+        // A little less than the lines, or Word lets one more line run
+        // around the letter. In a line of fixed height Word sets the text
+        // at four fifths of it.
+        let height = (n * pitch - 1.0).max(1.0);
+        let down = extra + of_text.up * size + (n - 1.0) * pitch - 0.8 * height;
+        let mut props = text.merged(&span.map_or_else(TextProps::default, |s| {
+            Self::span_props(&s.kind).0.merged(&s.props)
+        }));
+        props.size = Some(Size(Length::pt((letter_size * 2.0).round() / 2.0)));
+        props.baseline_shift = Some(Length::pt(-down));
+        props.font = cap.font.clone().or(props.font);
+        props.color = cap.color.or(props.color);
+        props.bold = cap.bold.or(props.bold);
+        let frame = ParProps {
+            above: par.above,
+            below: Some(Size(Length::ZERO)),
+            line_spacing: Some(LineSpacing::Exact(Length::pt(height))),
+            sticky: Some(true),
+            page_break_before: par.page_break_before,
+            indent: par.indent,
+            first_line_indent: Some(Size(Length::ZERO)),
+            ..ParProps::default()
+        };
+        let gap = cap.gap.map_or(0, |g| g.0.twips());
+        self.frame = Some((cap.lines, cap.margin, gap));
+        self.open_par(x, style, &props, &frame, cx, None, None);
+        self.frame = None;
+        let span_style = span
+            .and_then(|s| s.style.as_ref())
+            .map(|s| self.styles.id(&s.0).to_owned());
+        self.inline(
+            x,
+            &mut Rels::default(),
+            &[Inl::Text(letter.to_owned())],
+            &props,
+            span_style.as_deref(),
+        );
         x.close("w:p");
     }
 
@@ -2096,9 +2277,8 @@ impl<'a> Body<'a> {
     /// Writes a picture: in the line, or floating with text around it.
     fn picture(&mut self, x: &mut Xml, rels: &mut Rels, p: &crate::model::Picture) {
         let image = &p.image;
-        let avail = f64::from(self.avail.max(20)) / 20.0;
-        let page_height = f64::from(self.section.height) / 20.0;
-        let ((w, h), src) = p.size(avail, page_height);
+        let room = self.room(&image.place);
+        let ((w, h), src) = p.size(room.width, room.height);
         // The line lies half outside the picture.
         let grow = shapes::reach(line_of(&image.stroke), false);
         let (room_w, room_h) = shapes::room_around((w, h), shapes::turn_of(image.rotate), grow);
@@ -2289,8 +2469,8 @@ impl<'a> Body<'a> {
             &format!("charts/chart{}.xml", self.charts.len()),
             false,
         );
-        let avail = f64::from(self.avail.max(20)) / 20.0;
-        let (w, h) = c.extent(avail, f64::from(self.section.height) / 20.0);
+        let room = self.room(&c.place);
+        let (w, h) = c.extent(room.width, room.height);
         let emu = |pt: f64| (pt * 12700.0).round() as i64;
         let id = self.id().to_string();
         let outer = drawing_start(
@@ -3571,6 +3751,51 @@ pub fn template_links(
             )),
         })
         .collect()
+}
+
+/// How high the letters of a font are, in shares of its size: above and
+/// below the line they stand on as Word counts a line, and capitals.
+#[derive(Debug, Clone, Copy)]
+struct Letters {
+    up: f64,
+    down: f64,
+    cap: f64,
+}
+
+impl Letters {
+    /// Those of a font, or usual ones if the font is not known.
+    fn of(font: &str) -> Self {
+        let (up, down, cap) = match font.to_ascii_lowercase().as_str() {
+            "calibri" | "carlito" => (0.952, 0.269, 0.644),
+            "arial" | "helvetica" | "liberation sans" => (0.905, 0.245, 0.716),
+            "times new roman" | "times" | "liberation serif" => (0.891, 0.258, 0.662),
+            "cambria" => (0.950, 0.222, 0.667),
+            "georgia" => (0.917, 0.219, 0.692),
+            "verdana" => (1.005, 0.210, 0.727),
+            "tahoma" => (1.000, 0.207, 0.727),
+            "segoe ui" => (1.079, 0.251, 0.700),
+            "garamond" => (0.862, 0.263, 0.650),
+            _ => (0.940, 0.250, 0.680),
+        };
+        Self { up, down, cap }
+    }
+}
+
+/// The page setup of a cover: the paper of the document, and of what else
+/// stands on a page only its own.
+fn cover_page(doc: &PageSetup, own: &PageSetup) -> PageSetup {
+    let empty = || Some(crate::model::Content(Vec::new()));
+    let mut page = doc.merged(own);
+    page.header = own.header.clone().or_else(empty);
+    page.footer = own.footer.clone().or_else(empty);
+    page.even_header = own.even_header.clone().or_else(empty);
+    page.even_footer = own.even_footer.clone().or_else(empty);
+    page.numbering = own.numbering;
+    page.line_numbers = own.line_numbers.clone();
+    page.stroke = own.stroke.clone();
+    page.watermark = own.watermark.clone();
+    page.background = own.background.clone();
+    page
 }
 
 fn section_room(setup: &PageSetup) -> SectionRoom {

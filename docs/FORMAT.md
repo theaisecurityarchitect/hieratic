@@ -143,7 +143,7 @@ code blocks.
 
 | Element | Other spellings | Properties of its own |
 | --- | --- | --- |
-| `paragraph` | `par`, `p` | `text`, `style`, `label` |
+| `paragraph` | `par`, `p` | `text`, `style`, `label`, `drop_cap` (see [Large first letters](#large-first-letters)) |
 | `heading` | `h`, `h1` | `text`, `level` (1 to 9), `numbered`, `outlined`, `style`, `label` |
 | `list` | `bullets`, `bullet_list` | `items`, `marker` (one, or one for each level), `indent`, `body_indent`, `tight`, `spacing`, text properties |
 | `enum` | `numbered_list`, `ordered_list` | `items`, `numbering`, `start`, `full`, `indent`, `body_indent`, `tight`, `spacing`, text properties |
@@ -163,7 +163,27 @@ code blocks.
 | `space` | `vspace`, `v` | `amount` |
 | `pagebreak` | `page_break` | |
 | `colbreak` | `column_break` | |
-| `section` | | `page`, `content`; only at the top level of the content |
+| `section` | | `page`, `content`, `cover` (see [Covers](#covers)); only at the top level of the content |
+
+### Large first letters
+
+```json
+{"type": "paragraph", "drop_cap": true, "text": "Once there was a letter larger than the others."}
+{"type": "paragraph", "drop_cap": {"lines": 4, "color": "accent1", "gap": 4}, "text": "…"}
+```
+
+`drop_cap` makes the first letter as high as the first lines of the paragraph,
+which run around it: `true` for three lines, a number from 2 to 10, or an
+object with `lines`, `margin` (the letter stands in the margin), `gap` (the
+distance to the text), `font`, `color` and `bold`. A quotation mark before
+the letter grows with it. The paragraph begins with text. Word has such
+letters in the text of the document only, not in text boxes, notes, headers
+and footers, and the first paragraph of a list entry cannot have one.
+
+Word does not fit the letter to its lines; Hieratic does when the file is
+written, from the measures of the common fonts. With a font it does not know,
+or when the size of the text is changed in Word later, the letter may stand a
+little too high or too low.
 
 ### Headings
 
@@ -291,7 +311,8 @@ float.
 
 A share such as `"50%"` is a share of the room the picture stands in: the
 column of its section, less the indents of its paragraph, of a quote and of a
-list. A picture without a size is made to fit the width and the height of
+list. For a picture or a chart that floats and has `"x_from"` `"page"` or
+`"margin"` it is a share of the paper, or of the width between the margins. A picture without a size is made to fit the width and the height of
 the page of its section. Word takes pictures up to 22 inches; a larger one is
 made smaller as a whole.
 
@@ -818,6 +839,7 @@ first page of the document alone.
 | `stroke` | A border around the page. |
 | `fill` | The colour of the paper. It holds for the whole document, so a section cannot set it. Word shows it on screen; it prints it, and puts it into a PDF, only when "Print background colors and images" is switched on in Word. |
 | `watermark` | What lies behind the text of every page, see below. `false` in a section takes it away there. |
+| `background` | What is drawn behind every page, see [Backgrounds](#backgrounds). An empty array in a section takes it away there. |
 | `valign` | Where the text stands between top and bottom: `"top"`, `"middle"`, `"bottom"`. |
 | `start` | For sections: `"page"`, `"continuous"`, `"even"`, `"odd"`, `"column"`. |
 
@@ -860,6 +882,49 @@ estimated, and Word fits the letters into it, so they can come out a little
 wider or narrower than in the font. A text of much more than a hundred
 letters is set in two lines by Word for the Mac; a `size` that makes the
 text wider than the page lets it run off the paper, as in Word itself.
+
+### Backgrounds
+
+```json
+"page": {
+  "background": [
+    { "type": "rect", "width": "1cm", "height": "100%", "fill": "accent1", "stroke": "none" },
+    { "type": "image", "src": "logo.png", "x": "17cm", "y": "1cm", "width": "3cm" }
+  ]
+}
+```
+
+`background` is drawn behind every page, the first at the back. Shapes, lines,
+groups and pictures are placed with `x` and `y` from the top left corner of
+the paper, and a share of the width or height is one of the paper. (A picture
+takes a length as its height; to cover the paper with one, use a `rect` with
+the picture as its `fill`.) Other content, such as paragraphs and tables,
+stands in one box as large as the paper, on top of what is drawn. Notes,
+labels and charts cannot stand there, as in a header.
+
+The background is kept in the headers, like a watermark, and lies behind it. A
+`foreground` as in Medu does not exist: Word draws all that repeats on every
+page behind the text. A single drawing in front of the text has `"wrap":
+"front"`.
+
+### Covers
+
+```json
+{
+  "type": "section",
+  "cover": true,
+  "page": { "valign": "bottom", "background": [{ "type": "rect", "width": "100%", "height": "100%", "fill": "navy" }] },
+  "content": [{ "type": "paragraph", "text": "Annual report", "size": 40, "color": "white" }]
+}
+```
+
+The first entry of the content can be a section with `"cover": true`. It takes
+the paper and the margins of the document, but of headers, footers, page
+numbers, line numbers, the border, the watermark and the background only what
+its own `page` says. The pages after it are counted from 1 (or from
+`number_start`), and the first of them is the one `first_header` and
+`first_footer` belong to. The field `page_count` still counts the cover. In
+Word the whole cover can be taken away under "Insert, Cover Page".
 
 ## Styles
 
@@ -1437,8 +1502,9 @@ Word document is:
 - `rect`, `ellipse`, `circle`, `line`, `polygon` and `curve` say the same in
   both. Here they can float, turn and carry a name, a shadow or a link.
   `shape`, `textbox` and `group` are only here.
-- Not there yet: `box`, `stack`, `pad`, `grid`, `terms`, `repeat`, and content behind or in front
-  of the page (`background`, `foreground`). The paper colour is `fill` in
+- Not there yet: `box`, `stack`, `pad`, `grid`, `terms`, `repeat`.
+- `background` is in both. `foreground` is not here, since Word draws what
+  repeats on every page behind the text. The paper colour is `fill` in
   `page`, as in Medu, but for the whole document only.
 - A `ref` has no `supplement` of its own: Word shows the caption's own
   words ("Table 1"). Its `form` knows `"number"` and `"text"` besides
@@ -1458,7 +1524,7 @@ Word document is:
 - A `quote` is always a block.
 - A `footnote` is in both. Here it also takes `text` for a note of one
   paragraph, and its numbering is set once for the document in `footnotes`.
-- Only here: `comment`, `inserted`, `deleted`, `control`,
+- Only here: `drop_cap`, the `cover`, `comment`, `inserted`, `deleted`, `control`,
   `section`, `tab`, `field`, `endnote`, the settings of notes,
   styles, the theme, headers for first and even pages, line numbers,
   `watermark`, `protect`, `track_changes`, and `custom` properties.

@@ -214,6 +214,9 @@ pub struct ParExtra<'a> {
     pub keep_next: bool,
     /// The outline level from 0, for styles.
     pub outline: Option<u8>,
+    /// The frame of a large first letter: how many lines it is high,
+    /// whether it stands in the margin, and its distance in twips.
+    pub drop_cap: Option<(u32, bool, i32)>,
 }
 
 fn jc_word(align: HAlign, rtl: bool) -> &'static str {
@@ -246,6 +249,22 @@ pub fn par_props(x: &mut Xml, p: &ParProps, dir: Option<Dir>, extra: &ParExtra, 
     }
     if let Some(b) = p.page_break_before {
         x.flag("w:pageBreakBefore", b);
+    }
+    if let Some((lines, margin, gap)) = extra.drop_cap {
+        let (lines, gap) = (lines.to_string(), gap.to_string());
+        let mut attrs = vec![
+            ("w:dropCap", if margin { "margin" } else { "drop" }),
+            ("w:lines", lines.as_str()),
+        ];
+        if gap != "0" {
+            attrs.push(("w:hSpace", &gap));
+        }
+        attrs.extend([
+            ("w:wrap", "around"),
+            ("w:vAnchor", "text"),
+            ("w:hAnchor", if margin { "page" } else { "text" }),
+        ]);
+        x.empty("w:framePr", &attrs);
     }
     if let Some(w) = p.widow_control {
         x.flag("w:widowControl", w);
