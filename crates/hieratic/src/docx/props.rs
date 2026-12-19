@@ -217,6 +217,8 @@ pub struct ParExtra<'a> {
     /// The frame of a large first letter: how many lines it is high,
     /// whether it stands in the margin, and its distance in twips.
     pub drop_cap: Option<(u32, bool, i32)>,
+    /// The look before a tracked change, as ready XML.
+    pub was: Option<&'a str>,
 }
 
 fn jc_word(align: HAlign, rtl: bool) -> &'static str {
@@ -423,6 +425,9 @@ pub fn par_props(x: &mut Xml, p: &ParProps, dir: Option<Dir>, extra: &ParExtra, 
     }
     if let Some(sect) = extra.sect {
         x.raw(sect);
+    }
+    if let Some(was) = extra.was {
+        x.raw(was);
     }
 }
 

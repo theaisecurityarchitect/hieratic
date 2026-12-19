@@ -39,6 +39,7 @@ pub mod places;
 pub mod shape;
 mod strict;
 pub mod template;
+pub mod track;
 pub mod values;
 pub mod xml;
 pub mod zip;

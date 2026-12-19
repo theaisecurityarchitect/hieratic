@@ -139,6 +139,11 @@ impl Xml {
         self.buf.is_empty()
     }
 
+    /// Takes back what was written from a place on.
+    pub fn take_from(&mut self, start: usize) -> String {
+        self.buf.split_off(start.min(self.buf.len()))
+    }
+
     /// How many bytes were written.
     pub fn len(&self) -> usize {
         self.buf.len()

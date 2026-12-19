@@ -62,7 +62,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Document protection without a password (read only, comments, tracked changes, forms); tracking switched on
 - [x] Comments with authors, dates, answers and "resolved"
 - [x] Tracked changes in the text: inserted and deleted words
-- [ ] Tracked changes of whole paragraphs, table rows and formatting
+- [x] Tracked changes of whole paragraphs, lists and tables, of table rows, and of the look of text and paragraphs
 - [ ] Protection with a password
 - [x] Content controls in the line: text, choice, combo, date, check box, with title, tag, placeholder and lock
 - [x] Content controls around blocks, also with fixed text around places to fill in; parts and table rows the reader can repeat; controls bound to data that the document carries as XML; the words of empty controls in the language of the document

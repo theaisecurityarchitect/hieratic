@@ -448,6 +448,13 @@ impl Decode for Label {
             );
             return None;
         }
+        if cx.in_tracked == Some(true) {
+            cx.error_hint(
+                "content that is marked as deleted cannot be referred to",
+                "remove \"label\"",
+            );
+            return None;
+        }
         cx.define_label(s);
         Some(Self(s.clone()))
     }
@@ -939,6 +946,8 @@ object! {
         pub kind: String,
         /// A character style.
         pub style: Option<CharStyleRef>,
+        /// The look the text had before: marks its look as a tracked change. Text properties that are left out were those of the text around.
+        pub was: Option<crate::track::SpanWas>,
     }
     flatten(props: TextProps)
 }
@@ -1466,6 +1475,13 @@ fn plain_only(items: &[Inl]) -> bool {
         Inl::Span(s) => plain_only(&s.text.0),
         _ => false,
     })
+}
+
+/// Whether the look of a piece of this text was changed.
+fn holds_was(items: &[Inl]) -> bool {
+    items
+        .iter()
+        .any(|item| matches!(item, Inl::Span(s) if s.was.is_some() || holds_was(&s.text.0)))
 }
 
 /// Checks who signs a comment or a change, and when. The date is put
@@ -2643,6 +2659,14 @@ const BLOCK_ELEMENTS: &[(&str, &str)] = &[
         "control",
         "A control around blocks: a part that can be found, locked, filled in or repeated by the reader.",
     ),
+    (
+        "inserted",
+        "Blocks marked as added: a tracked change the reader accepts or refuses.",
+    ),
+    (
+        "deleted",
+        "Blocks marked as taken out: a tracked change the reader accepts or refuses.",
+    ),
 ];
 
 const BLOCK_ALIASES: &[(&str, &str)] = &[
@@ -2748,6 +2772,10 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
     if !cx.count_element() {
         return None;
     }
+    let span = SPAN_KINDS.iter().any(|(k, _)| *k == tag);
+    if !crate::track::allowed(&tag, span, cx) {
+        return None;
+    }
     match tag.as_str() {
         "link" => {
             let mut link: Link = decode_map(map, cx, &["type"]);
@@ -2844,6 +2872,13 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
             Some(Inl::Math(Box::new(m), Box::new(formula)))
         }
         "comment" => decode_comment(map, cx).map(|c| Inl::Comment(Box::new(c))),
+        "inserted" | "deleted" if map.contains_key("content") => {
+            cx.error_hint(
+                "a tracked change with \"content\" holds blocks and cannot stand in a line of text",
+                "put it beside the paragraph, or use \"text\" for words in the line",
+            );
+            None
+        }
         "inserted" | "deleted" => {
             let mut change: Change = decode_map(map, cx, &["type"]);
             change.deleted = tag == "deleted";
@@ -2907,6 +2942,19 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
             }
             let mut span: Span = decode_map(map, cx, &["type", "kind"]);
             span.kind = kind.to_owned();
+            if let Some(was) = &mut span.was {
+                cx.key("was", |cx| {
+                    crate::track::check_signature(&was.author, &mut was.date, cx);
+                    if cx.in_tracked.is_some() || holds_was(&span.text.0) {
+                        crate::track::nested(cx);
+                    } else if !plain_only(&span.text.0) {
+                        cx.error_hint(
+                            "a tracked change of the look is about text only: words, spans, tabs and line breaks",
+                            "put links, notes, fields and pictures next to it",
+                        );
+                    }
+                });
+            }
             Some(Inl::Span(span))
         }
         other => {
@@ -3117,6 +3165,8 @@ pub enum Block {
     Equation(Box<Equation>, Box<crate::math::Formula>),
     /// A control around blocks.
     Control(Box<crate::control::BlockControl>),
+    /// Blocks that were added or taken out.
+    Change(Box<crate::track::BlockChange>),
 }
 
 /// A sequence of blocks.
@@ -3333,6 +3383,8 @@ object! {
         pub label: Option<Label>,
         /// A large first letter that the first lines of the text run around: true for 3 lines, the number of lines, or an object with "lines", "margin", "gap", "font", "color" and "bold".
         pub drop_cap: Option<DropCap>,
+        /// The look the paragraph had before, as an object with "style" and paragraph properties: marks its look as a tracked change. What is left out was as the style has it.
+        pub was: Option<crate::track::ParWas>,
     }
     flatten(props: TextProps, par: ParProps)
 }
@@ -3352,6 +3404,8 @@ object! {
         pub label: Option<Label>,
         /// A paragraph style in place of the heading style of the level.
         pub style: Option<StyleRef>,
+        /// The look the paragraph had before, as an object with "style" and paragraph properties: marks its look as a tracked change. What is left out was as the style has it.
+        pub was: Option<crate::track::ParWas>,
     }
     flatten(props: TextProps, par: ParProps)
 }
@@ -3982,6 +4036,8 @@ object! {
         pub exact_height: bool,
         /// Whether the row may break across pages.
         pub breakable: Option<bool>,
+        /// Marks the row as a tracked change: "inserted", "deleted", or an object with "kind", "author" and "date".
+        pub change: Option<crate::track::RowChanged>,
     }
 }
 
@@ -5153,9 +5209,26 @@ fn stands_at_top(path: &str) -> bool {
     false
 }
 
+/// Checks what is said about the look of a paragraph before a change.
+fn check_was(was: &mut Option<crate::track::ParWas>, cx: &mut Cx) {
+    if let Some(was) = was {
+        cx.key("was", |cx| {
+            crate::track::check_signature(&was.author, &mut was.date, cx);
+            check_par_props(&was.par, cx);
+            if cx.in_tracked.is_some() {
+                crate::track::nested(cx);
+            }
+        });
+    }
+}
+
 fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
     let tag = tag_of(map, BLOCK_ALIASES, cx)?;
-    let in_line = tag == "control" && !crate::control::is_around_blocks(map);
+    let in_line = match tag.as_str() {
+        "control" => !crate::control::is_around_blocks(map),
+        "inserted" | "deleted" => !map.contains_key("content"),
+        _ => false,
+    };
     if in_line || !is_block_tag(&tag) {
         // An inline element where a block is expected is a paragraph of its own.
         let inline_tag = INLINE_ALIASES
@@ -5169,6 +5242,9 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         return None;
     }
     if !cx.count_element() {
+        return None;
+    }
+    if !crate::track::allowed(&tag, false, cx) {
         return None;
     }
     // Word keeps these to the text of the document itself.
@@ -5205,8 +5281,9 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
     let skip = &["type"];
     Some(match tag.as_str() {
         "paragraph" => {
-            let p: Par = decode_map(map, cx, skip);
+            let mut p: Par = decode_map(map, cx, skip);
             check_par_props(&p.par, cx);
+            check_was(&mut p.was, cx);
             check_drop_cap(&p, cx);
             if let Some(label) = &p.label
                 && refers_to(&p.text.0, &label.0)
@@ -5216,7 +5293,8 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             Block::Par(p)
         }
         "heading" => {
-            let h: Heading = decode_map(map, cx, skip);
+            let mut h: Heading = decode_map(map, cx, skip);
+            check_was(&mut h.was, cx);
             if !(1..=9).contains(&h.level) {
                 cx.key("level", |cx| {
                     cx.error("the level of a heading is a number from 1 to 9", None);
@@ -5486,6 +5564,11 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             e.check(cx);
             Block::Equation(Box::new(e), Box::new(formula))
         }
+        "inserted" | "deleted" => Block::Change(Box::new(crate::track::decode_block_change(
+            map,
+            tag == "deleted",
+            cx,
+        )?)),
         "control" => Block::Control(Box::new(crate::control::decode_block_control(map, cx)?)),
         _ => return None,
     })
@@ -5622,6 +5705,7 @@ fn block_schema(defs: &mut Defs) -> Value {
                 "image" => Image::schema(defs),
                 "equation" => Equation::schema(defs),
                 "control" => crate::control::BlockControl::schema(defs),
+                "inserted" | "deleted" => crate::track::BlockChange::schema(defs),
                 "chart" => crate::chart::Chart::schema(defs),
                 _ => Empty::schema(defs),
             };

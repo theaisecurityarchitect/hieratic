@@ -277,6 +277,9 @@ pub struct Body<'a> {
     avail: i32,
     /// Whether the next paragraph carries the mark of an entry of a list.
     lead: bool,
+    /// The look the next paragraph had before a tracked change, and the
+    /// style it had if none is named.
+    was: Option<(crate::track::ParWas, Option<String>)>,
     /// The words that empty controls show, each once.
     pub hints: Vec<String>,
     hint_places: BTreeMap<String, usize>,
@@ -308,6 +311,8 @@ pub(crate) fn walk<'d>(blocks: &'d [Block], f: &mut impl FnMut(&'d Block)) {
                 }
             }
             Block::Control(c) => c.parts().for_each(|p| walk(&p.0, f)),
+            // What was taken out is not counted and not listed any more.
+            Block::Change(c) if !c.deleted => walk(&c.content.0, f),
             Block::List(l) => l.items.iter().for_each(|i| walk(&i.0, f)),
             Block::Enum(e) => e.items.iter().for_each(|i| walk(&i.0, f)),
             Block::Table(t) => {
@@ -595,6 +600,7 @@ impl<'a> Body<'a> {
         });
         Self {
             lead: false,
+            was: None,
             hints: Vec::new(),
             hint_places: BTreeMap::new(),
             footnotes: Notes::default(),
@@ -1306,9 +1312,7 @@ impl<'a> Body<'a> {
                 Block::Equation(e, _) => e.pattern().is_some(),
                 _ => false,
             };
-            let table = table
-                || matches!(block, Block::Control(c)
-                    if matches!(c.parts().next().and_then(|p| p.0.first()), Some(Block::Table(_))));
+            let table = table || starts_with_table(block);
             if table && x.ends_with("</w:tbl>") {
                 tiny_par(x);
             }
@@ -1385,6 +1389,10 @@ impl<'a> Body<'a> {
                     // A figure may end in a table.
                     continue;
                 }
+                Block::Change(c) => {
+                    self.block_change(x, rels, c, cx);
+                    continue;
+                }
                 Block::Control(c) => {
                     self.block_control(x, rels, c, cx);
                     // A control may end in a table.
@@ -1450,48 +1458,77 @@ impl<'a> Body<'a> {
             kept += side(par.indent_end, own.and_then(|p| p.indent_end));
         }
         self.avail = (cx.avail - kept).max(20);
-        let mut par = par.clone();
-        if par.alignment().is_none() {
-            par.align = cx.align;
-        }
-        if cx.indent != 0 && num.is_none() {
-            let own = par.indent.map_or(0.0, |l| l.0);
-            par.indent = Some(Length::pt(f64::from(cx.indent) / 20.0 + own));
-        }
-        if cx.tight && par.tight.is_none() {
-            par.tight = Some(true);
-        }
-        if cx.sticky && par.sticky.is_none() {
-            par.sticky = Some(true);
-        }
-        if par.tabs.is_none() {
-            par.tabs = cx.tabs.clone();
-        }
-        // Word puts no space under a table. Text that follows one keeps a
-        // little distance, unless it is a caption or brings its own.
-        if let Some(space) = self.after_table.take() {
-            let own_space = style.is_some_and(|s| s == "Caption" || s.starts_with("Heading"));
-            if par.above.is_none() && !own_space {
-                par.above = Some(Size(Length::pt(space)));
+        // What the place of the paragraph adds to its own properties.
+        let after_table = self.after_table.take();
+        let no_gap = std::mem::take(&mut self.no_gap);
+        let page_break = std::mem::take(&mut self.page_break);
+        let fit = |par: &ParProps, style: Option<&str>| {
+            let mut par = par.clone();
+            if par.alignment().is_none() {
+                par.align = cx.align;
             }
-        }
-        // A list with a space of its own between its entries.
-        if let Some(gap) = cx.gap {
-            par.tight.get_or_insert(false);
-            par.below.get_or_insert(gap);
-            par.above.get_or_insert(Size(Length::ZERO));
-        }
-        if std::mem::take(&mut self.no_gap) {
-            par.below.get_or_insert(Size(Length::ZERO));
-        }
-        if self.page_break {
-            par.page_break_before = Some(true);
-            self.page_break = false;
-        }
+            if cx.indent != 0 && num.is_none() {
+                let own = par.indent.map_or(0.0, |l| l.0);
+                par.indent = Some(Length::pt(f64::from(cx.indent) / 20.0 + own));
+            }
+            if cx.tight && par.tight.is_none() {
+                par.tight = Some(true);
+            }
+            if cx.sticky && par.sticky.is_none() {
+                par.sticky = Some(true);
+            }
+            if par.tabs.is_none() {
+                par.tabs = cx.tabs.clone();
+            }
+            // Word puts no space under a table. Text that follows one keeps
+            // a little distance, unless it is a caption or brings its own.
+            if let Some(space) = after_table {
+                let own_space = style.is_some_and(|s| s == "Caption" || s.starts_with("Heading"));
+                if par.above.is_none() && !own_space {
+                    par.above = Some(Size(Length::pt(space)));
+                }
+            }
+            // A list with a space of its own between its entries.
+            if let Some(gap) = cx.gap {
+                par.tight.get_or_insert(false);
+                par.below.get_or_insert(gap);
+                par.above.get_or_insert(Size(Length::ZERO));
+            }
+            if no_gap {
+                par.below.get_or_insert(Size(Length::ZERO));
+            }
+            if page_break {
+                par.page_break_before = Some(true);
+            }
+            par
+        };
+        let was = self.was.take().map(|(was, old_style)| {
+            let id = self.id();
+            let author = self.signer(was.author.as_deref());
+            let style = match &was.style {
+                Some(s) => Some(self.styles.id(&s.0).to_owned()),
+                None => old_style,
+            };
+            let extra = ParExtra {
+                style: style.as_deref(),
+                num,
+                ..ParExtra::default()
+            };
+            let before = fit(&was.par, style.as_deref());
+            let mut x = Xml::fragment();
+            let attrs = crate::track::signature(id, &author, was.date.as_deref());
+            let attrs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (&**k, &**v)).collect();
+            x.open("w:pPrChange", &attrs).open("w:pPr", &[]);
+            super::props::par_props(&mut x, &before, text.dir, &extra, theme);
+            x.close("w:pPr").close("w:pPrChange");
+            x.finish()
+        });
+        let par = fit(par, style);
         let mut mark = Xml::fragment();
         rpr(&mut mark, text, RunExtra::default(), theme);
         let mark = mark.finish();
         let extra = ParExtra {
+            was: was.as_deref(),
             style,
             num,
             sect,
@@ -1549,6 +1586,7 @@ impl<'a> Body<'a> {
             };
             par = &below;
         }
+        self.was = p.was.clone().map(|w| (w, cx.style.clone()));
         // The first paragraph of a list item carries the number.
         self.open_par(x, style.as_deref(), &text, par, cx, None, sect);
         let mark = p
@@ -1702,6 +1740,10 @@ impl<'a> Body<'a> {
             tight: false,
             ..cx.clone()
         };
+        self.was = h
+            .was
+            .clone()
+            .map(|w| (w, Some(format!("Heading{}", h.level))));
         self.open_par(x, Some(&style), &text, &par, &cx, num, sect);
         let mut ids = Vec::new();
         if let Some(name) = self.heading_marks.get(&std::ptr::from_ref(h)).cloned() {
@@ -2024,6 +2066,7 @@ impl<'a> Body<'a> {
         } else {
             &p.par
         };
+        self.was = p.was.clone().map(|w| (w, cx.style.clone()));
         self.open_par(x, Some(&style_id), &text, par, cx, cx.list, None);
         let mark = p
             .label
@@ -2091,8 +2134,13 @@ impl<'a> Body<'a> {
                     let (preset, preset_style) = Self::span_props(&span.kind);
                     let props = base.merged(&preset).merged(&span.props);
                     let own = span.style.as_ref().map(|s| self.styles.id(&s.0).to_owned());
-                    let style = own.as_deref().or(preset_style).or(style);
-                    self.inline(x, rels, &span.text.0, &props, style);
+                    let new = own.as_deref().or(preset_style).or(style);
+                    match &span.was {
+                        Some(was) => {
+                            self.span_was(x, rels, span, was, (base, style), (&props, new));
+                        }
+                        None => self.inline(x, rels, &span.text.0, &props, new),
+                    }
                 }
                 Inl::Link(link) => self.link(x, rels, link, base),
                 Inl::Linebreak => {
@@ -2399,6 +2447,91 @@ impl<'a> Body<'a> {
     fn stored(&self, bind: &crate::control::Bind) -> Option<(String, Option<String>)> {
         let store = self.doc.derived.store.as_ref()?;
         store.places.get(bind.serial).cloned()
+    }
+
+    /// Writes blocks that were added or taken out, with the marks.
+    fn block_change(
+        &mut self,
+        x: &mut Xml,
+        rels: &mut Rels,
+        c: &crate::track::BlockChange,
+        cx: &BlockCx,
+    ) {
+        if self.page_break || self.col_break {
+            self.flush_breaks(x);
+        }
+        let start = x.len();
+        self.blocks(x, rels, &c.content.0, cx, None);
+        self.flush_breaks(x);
+        self.mark(x, start, c.deleted, c.author.as_deref(), c.date.as_deref());
+    }
+
+    /// Marks what was written from a place on as a tracked change.
+    fn mark(
+        &mut self,
+        x: &mut Xml,
+        start: usize,
+        deleted: bool,
+        author: Option<&str>,
+        date: Option<&str>,
+    ) {
+        let written = x.take_from(start);
+        let author = self.signer(author);
+        let mark = crate::track::Mark {
+            deleted,
+            author: &author,
+            date,
+        };
+        let Some(mut nodes) = self.read_back(&written) else {
+            return;
+        };
+        crate::track::blocks(&mut nodes, &mark, &mut || self.id());
+        write_nodes(x, &nodes);
+    }
+
+    /// Reads XML that was just written.
+    fn read_back(&mut self, written: &str) -> Option<Vec<crate::xml::Node>> {
+        let limits = crate::xml::XmlLimits {
+            max_depth: 4096,
+            max_nodes: usize::MAX,
+            max_attrs: 256,
+        };
+        match crate::xml::parse(&format!("<x>{written}</x>"), limits) {
+            Ok(root) => Some(root.children),
+            // It is the writer's own.
+            Err(_) => {
+                self.too_large = true;
+                None
+            }
+        }
+    }
+
+    /// Writes a piece of text with the look it had before a tracked change.
+    fn span_was(
+        &mut self,
+        x: &mut Xml,
+        rels: &mut Rels,
+        s: &crate::model::Span,
+        was: &crate::track::SpanWas,
+        (base, style): (&TextProps, Option<&str>),
+        (new, new_style): (&TextProps, Option<&str>),
+    ) {
+        let mut one = |props: &TextProps, style: Option<&str>| {
+            let mut own = Xml::fragment();
+            self.inline(&mut own, rels, &s.text.0, props, style);
+            own.finish()
+        };
+        let after = one(new, new_style);
+        let before = one(&base.merged(&was.props), style);
+        let (Some(mut after), Some(before)) = (self.read_back(&after), self.read_back(&before))
+        else {
+            return;
+        };
+        let author = self.signer(was.author.as_deref());
+        crate::track::look(&mut after, &before, &mut || {
+            crate::track::signature(self.id(), &author, was.date.as_deref())
+        });
+        write_nodes(x, &after);
     }
 
     /// Writes a control around blocks.
@@ -3422,6 +3555,7 @@ impl<'a> Body<'a> {
                 }
                 self.part_start(x);
             }
+            let start = x.len();
             x.open("w:tr", &[]);
             let mut trpr = Xml::fragment();
             if !t.breakable || row.breakable == Some(false) {
@@ -3559,6 +3693,10 @@ impl<'a> Body<'a> {
                 c += span;
             }
             x.close("w:tr");
+            if let Some(c) = &row.change {
+                let (author, date) = (c.by.author.as_deref(), c.by.date.as_deref());
+                self.mark(x, start, c.deleted, author, date);
+            }
             if repeated.is_some() {
                 x.close("w:sdtContent").close("w:sdt");
                 if r + 1 == rows.len() {
@@ -3595,16 +3733,38 @@ impl<'a> Body<'a> {
     }
 }
 
-/// Whether a block is a control that starts with a paragraph.
+/// The first block of a control or of a tracked change.
+fn first_inside(block: &Block) -> Option<&Block> {
+    match block {
+        Block::Control(c) => c.parts().next()?.0.first(),
+        Block::Change(c) => c.content.0.first(),
+        _ => None,
+    }
+}
+
+/// Whether a control or a tracked change starts with a table.
+fn starts_with_table(block: &Block) -> bool {
+    first_inside(block).is_some_and(|b| matches!(b, Block::Table(_)) || starts_with_table(b))
+}
+
+/// Whether a block is a control or a tracked change that starts with a
+/// paragraph.
 fn leads(block: &Block) -> bool {
-    let Block::Control(c) = block else {
-        return false;
-    };
-    match c.parts().next().and_then(|p| p.0.first()) {
+    match first_inside(block) {
         Some(Block::Par(_)) => true,
         Some(inner) => leads(inner),
         None => false,
     }
+}
+
+fn write_nodes(x: &mut Xml, nodes: &[crate::xml::Node]) {
+    let mut out = String::new();
+    for node in nodes {
+        if let crate::xml::Node::Element(e) = node {
+            e.write(&mut out);
+        }
+    }
+    x.raw(&out);
 }
 
 /// What the controls have in common.
@@ -3706,6 +3866,7 @@ fn ends_without_paragraph(blocks: &[Block]) -> bool {
             .is_none_or(|i| !i.0.is_empty() && ends_without_paragraph(&i.0)),
         Some(Block::Quote(q)) => q.attribution.is_none() && ends_without_paragraph(&q.content.0),
         Some(Block::Section(s)) => ends_without_paragraph(&s.content.0),
+        Some(Block::Change(c)) => ends_without_paragraph(&c.content.0),
         Some(Block::Equation(e, _)) => e.pattern().is_some(),
         Some(Block::Figure(g)) => !caption_below(g) && ends_without_paragraph(&g.content.0),
         Some(_) => false,

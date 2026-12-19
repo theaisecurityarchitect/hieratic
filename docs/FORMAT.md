@@ -864,9 +864,34 @@ accepts or refuses in Word:
 
 Both take `author` and `date` like a comment, and hold words, spans, tabs
 and line breaks. Deleted text is not part of the text any more: a heading
-is listed in the contents without it. Whole paragraphs, rows of tables and
-changes of formatting cannot be marked as tracked yet. `"track_changes":
+is listed in the contents without it. `"track_changes":
 true` at the document makes Word track what the reader changes from then on.
+
+With `content` in place of `text` the two mark whole blocks: paragraphs,
+headings, lists, tables. What is deleted is not part of the document any more:
+it is not counted or listed, cannot have a `label`, and can hold paragraphs,
+headings, lists, tables, quotes, code and links only. What is inserted can
+hold everything but sections, the bibliography, the index and tables of
+contents. Changes do not stand in one another.
+
+```json
+{"type": "inserted", "date": "2026-12-01", "content": [
+  {"type": "heading", "level": 2, "text": "Liability"}, "It is limited to the value of the order."]}
+{"type": "table", "rows": [["Switch", "2"], {"cells": ["Router", "1"], "change": "inserted"},
+  {"cells": ["Hub", "4"], "change": {"kind": "deleted", "author": "Bo Lind"}}]}
+```
+
+A row of a table is marked with `change`: `"inserted"`, `"deleted"`, or an
+object with `kind`, `author` and `date`.
+
+`was` marks a change of the look. On a piece of text it is an object with the
+text properties it had, on a paragraph or a heading one with `style` and the
+paragraph properties it had; `author` and `date` may be added. What is left
+out was as in the text around, or as the style has it:
+`{"type": "strong", "text": "now bold", "was": {}}` was plain before, and
+`{"type": "paragraph", "align": "center", "was": {"align": "left"}, "text": "…"}`
+was on the left. The piece of text holds only words, spans, tabs and line
+breaks.
 
 ### Places to fill in
 

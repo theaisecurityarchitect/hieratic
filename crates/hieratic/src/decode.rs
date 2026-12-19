@@ -130,6 +130,9 @@ pub struct Cx {
     pub data_limits: crate::data::DataLimits,
     /// The most bytes a file written may have.
     pub max_output: usize,
+    /// Whether content marked as a tracked change is being read: marked as
+    /// deleted (true) or as inserted.
+    pub in_tracked: Option<bool>,
     /// The controls that are bound to data.
     pub binds: crate::control::Binds,
 }
@@ -183,6 +186,7 @@ impl Cx {
             in_figure: false,
             figure_kinds: std::collections::BTreeSet::new(),
             in_comment: false,
+            in_tracked: None,
             comments: 0,
             figure_lists: Vec::new(),
             index_places: Vec::new(),

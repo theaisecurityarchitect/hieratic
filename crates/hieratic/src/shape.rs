@@ -1671,6 +1671,7 @@ fn content_height(blocks: &[Block], width: f64) -> f64 {
             Block::Space(s) => s.amount.0.0,
             Block::Quote(q) => content_height(&q.content.0, width - 36.0),
             Block::Figure(f) => content_height(&f.content.0, width) + 18.0,
+            Block::Change(c) => content_height(&c.content.0, width),
             Block::Control(c) => c.parts().map(|p| content_height(&p.0, width)).sum(),
             Block::Code(c) => c.text.lines().count().max(1) as f64 * 13.0,
             _ => 20.0,
