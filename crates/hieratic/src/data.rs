@@ -235,6 +235,10 @@ mod tests {
             (r"\sin{{a}}", json!("h"), r"\sin{h}"),
             (r"x_{{a}} + y", json!(""), r"x_{} + y"),
             (r"x^{{a}}", json!("ab"), r"x^{ab}"),
+            (r"\left{{a}} x \right)", json!(""), r"\left. x \right)"),
+            (r"x \\left{{a}}", json!(""), r"x \\left{}"),
+            (r"\mbox{a {{a}}}", json!("R&D"), r"\mbox{a R\&D}"),
+            (r"\fbox{a {{a}}}", json!("R&D"), r"\fbox{a R\&D}"),
         ] {
             let doc = json!({"data": {"a": value, "b": value}, "content": [{"type": "math", "tex": tex}]});
             let out = content(&doc).expect("filled");

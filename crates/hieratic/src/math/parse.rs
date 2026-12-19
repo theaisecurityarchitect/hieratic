@@ -1382,10 +1382,11 @@ pub fn as_one<'t>(before: &str, text: &'t str) -> Cow<'t, str> {
     let start = before
         .trim_end_matches('*')
         .trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let command = start
-        .strip_suffix('\\')
-        .map(|_| before[start.len()..].trim_end_matches('*'))
-        .unwrap_or_default();
+    let command = if begins_command(start) {
+        before[start.len()..].trim_end_matches('*')
+    } else {
+        ""
+    };
     if let Some(bracket) = bracket(command, text) {
         return bracket.into();
     }
@@ -1405,6 +1406,12 @@ pub fn as_one<'t>(before: &str, text: &'t str) -> Cow<'t, str> {
     text.into()
 }
 
+/// Whether the letters behind this text are the name of a command: not after
+/// `\\`, which begins a new line.
+fn begins_command(text: &str) -> bool {
+    (text.len() - text.trim_end_matches('\\').len()) % 2 == 1
+}
+
 /// Whether a command needs parts of a formula behind it.
 fn takes_parts(command: &str) -> bool {
     command.ends_with("frac") || command.ends_with("binom") || command == "sqrt"
@@ -1419,7 +1426,7 @@ fn is_second(before: &str) -> bool {
     }
     let start = signs.as_str().trim_end();
     let name = start.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    name.ends_with('\\')
+    begins_command(name)
         && match &start[name.len()..] {
             "sqrt" => false,
             "overset" | "underset" | "stackrel" => true,
@@ -1557,6 +1564,7 @@ fn holds_text(command: &str) -> bool {
             | "textrm"
             | "textnormal"
             | "mbox"
+            | "fbox"
             | "textup"
             | "textbf"
             | "textit"

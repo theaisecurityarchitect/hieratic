@@ -61,8 +61,8 @@ pub struct BlockCx {
     /// Whether the last paragraph keeps no space below it: the text of a
     /// shape, which would not stand in the middle otherwise.
     pub flush_end: bool,
-    /// Whether the blocks stand in a cell whose width is fixed.
-    pub cell: bool,
+    /// In a cell whose width is fixed: the style of its table.
+    pub cell: Option<String>,
 }
 
 /// The room of the section being written, in twips.
@@ -1781,14 +1781,30 @@ impl<'a> Body<'a> {
                 && p.hanging_indent.is_none()
                 && matches!(p.alignment(), None | Some(HAlign::Left | HAlign::Start))
         };
-        // The style of the paragraph, and in a cell that of the table.
-        let styled = doc.styles.iter().all(|(name, s)| {
-            let table = name == "table" || s.kind == Some(crate::model::StyleKind::Table);
-            let own = ["normal", "paragraph", key].contains(&name.as_str());
-            !(own || cx.cell && table)
-                || plain(&s.par) && s.props.dir.is_none() && (table || s.extends.is_none())
+        // The style of the paragraph, and in a cell that of the table with
+        // those it goes back to.
+        let mut styled = ["normal", "paragraph", key].iter().all(|name| {
+            doc.styles
+                .get(*name)
+                .is_none_or(|s| plain(&s.par) && s.props.dir.is_none() && s.extends.is_none())
         });
-        let wide = cx.cell || cx.avail == self.section.text && cx.avail == self.section.column;
+        let mut at = cx.cell.as_deref();
+        for _ in 0..=doc.styles.len() {
+            let Some(name) = at else { break };
+            let Some(s) = doc.styles.get(name) else {
+                styled &= name == "table";
+                break;
+            };
+            styled &= plain(&s.par) && s.props.dir.is_none();
+            styled &= s
+                .table
+                .as_ref()
+                .is_none_or(crate::model::TableLook::sets_text_at_the_start);
+            let base = (name != "table").then_some("table");
+            at = s.extends.as_deref().or(base);
+        }
+        let wide =
+            cx.cell.is_some() || cx.avail == self.section.text && cx.avail == self.section.column;
         if doc.template().is_some()
             || !doc.derived.pieces.is_empty()
             || p.was.is_some()
@@ -2019,7 +2035,7 @@ impl<'a> Body<'a> {
                 markers: Vec::new(),
                 tabs: None,
                 flush_end: cx.flush_end && i + 1 == count,
-                cell: false,
+                cell: None,
             };
             self.blocks(x, rels, &item.0, &inner, None);
         }
@@ -2277,7 +2293,7 @@ impl<'a> Body<'a> {
                 markers: markers.clone(),
                 tabs: None,
                 flush_end: last,
-                cell: false,
+                cell: None,
             };
             let mut blocks = item.0.as_slice();
             self.no_gap = last && blocks.len() <= 1;
@@ -3852,6 +3868,7 @@ impl<'a> Body<'a> {
             let between = |w: &Width| t.role.room > 0 && matches!(w, Width::Fixed(_));
             table_width.is_none() && given.all(|w| *w == Width::Auto || span > 1 && between(w))
         };
+        let of_table = t.style.as_ref().map_or("table", |s| s.0.as_str());
         // The cells that reach down into further rows, by column.
         let mut above: Vec<Option<&Cell>> = vec![None; ncols];
         let (across, down) = t.gutters();
@@ -4066,7 +4083,7 @@ impl<'a> Body<'a> {
                             markers: Vec::new(),
                             tabs: None,
                             flush_end: t.role.plain,
-                            cell: table_width.is_some(),
+                            cell: table_width.is_some().then(|| of_table.to_owned()),
                         };
                         let breaks = (self.page_break, self.col_break);
                         self.page_break = false;

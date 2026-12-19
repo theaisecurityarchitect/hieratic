@@ -1,10 +1,12 @@
 {
   "right": {
-    "plain": {"hieratic": 1, "content": ["Summary", {"type": "section", "page": {"landscape": true}, "content": [{"type": "table", "header": [["", "Q1", "Q2", "Q3", "Q4"]], "rows": [["North", "1", "2", "3", "4"], ["South", "1", "2", "3", "4"]]}]}]}
+    "plain": {"hieratic": 1, "content": ["Summary", {"type": "section", "page": {"landscape": true}, "content": [{"type": "table", "header": [["", "Q1", "Q2", "Q3", "Q4"]], "rows": [["North", "1", "2", "3", "4"], ["South", "1", "2", "3", "4"]]}]}]},
+    "numbers with units": {"hieratic": 1, "content": ["Summary", {"type": "section", "page": {"landscape": true}, "content": [{"type": "table", "header": [["", "Q1", "Q2", "Q3", "Q4"]], "rows": [["North", "1.2 million", "120 units", "3 dollars", "4"], ["South", "1", "2", "3", "4"]], "columns": 5}]}]}
   },
   "wrong": {
     "the other part on its side": {"hieratic": 1, "content": [{"type": "section", "page": {"landscape": true}, "content": ["Summary"]}, {"type": "table", "header": [["", "Q1", "Q2", "Q3", "Q4"]], "rows": [["North", "1", "2", "3", "4"], ["South", "1", "2", "3", "4"]]}]},
     "no numbers": {"hieratic": 1, "content": ["Summary", {"type": "section", "page": {"landscape": true}, "content": [{"type": "table", "header": [["", "Q1", "Q2", "Q3", "Q4"]], "rows": [["North", "", "", "", ""], ["South", "", "", "", ""]]}]}]},
-    "the table on the upright page": {"hieratic": 1, "content": ["Summary", {"type": "table", "header": [["", "Q1", "Q2", "Q3", "Q4"]], "rows": [["North", "1", "2", "3", "4"], ["South", "1", "2", "3", "4"]]}, {"type": "section", "page": {"landscape": true}, "content": ["See Q4"]}]}
+    "the table on the upright page": {"hieratic": 1, "content": ["Summary", {"type": "table", "header": [["", "Q1", "Q2", "Q3", "Q4"]], "rows": [["North", "1", "2", "3", "4"], ["South", "1", "2", "3", "4"]]}, {"type": "section", "page": {"landscape": true}, "content": ["See Q4"]}]},
+    "a total and an empty quarter": {"hieratic": 1, "content": ["Summary", {"type": "section", "page": {"landscape": true}, "content": [{"type": "table", "header": [["", "Q1", "Q2", "Q3", "Q4", "Total"]], "rows": [["North", "1", "2", "3", "", "6"], ["South", "1", "2", "3", "4", "10"]], "columns": 6}]}]}
   }
 }

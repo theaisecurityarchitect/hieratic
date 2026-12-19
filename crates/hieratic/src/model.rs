@@ -6015,6 +6015,26 @@ object! {
     }
 }
 
+impl TableLook {
+    /// Whether no part of the table sets its text in the middle or at the
+    /// other end.
+    pub(crate) fn sets_text_at_the_start(&self) -> bool {
+        let parts = [
+            &self.header,
+            &self.last_row,
+            &self.first_column,
+            &self.last_column,
+            &self.odd,
+            &self.even,
+            &self.odd_columns,
+            &self.even_columns,
+        ];
+        parts.into_iter().flatten().all(|p| {
+            matches!(p.align, None | Some(HAlign::Left | HAlign::Start)) && p.props.dir.is_none()
+        })
+    }
+}
+
 object! {
     /// Which parts of its style a table shows. All that the style describes by default.
     pub struct TableParts {

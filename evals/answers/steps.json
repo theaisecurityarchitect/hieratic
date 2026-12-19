@@ -1,7 +1,8 @@
 {
   "right": {
     "plain": {"hieratic": 1, "content": [{"type": "enum", "items": ["Cup", ["Boil water", {"type": "list", "items": ["fresh water", "95 degrees"]}], "Pour", "Wait", "Drink"]}]},
-    "the step is the last, and tips follow": {"hieratic": 1, "content": [{"type": "enum", "items": ["a", "b", "c", "d", ["Boil water", {"type": "list", "items": ["fresh water", "95 degrees"]}]]}, "Some tips:", {"type": "list", "items": ["Use a pot"]}]}
+    "the step is the last, and tips follow": {"hieratic": 1, "content": [{"type": "enum", "items": ["a", "b", "c", "d", ["Boil water", {"type": "list", "items": ["fresh water", "95 degrees"]}]]}, "Some tips:", {"type": "list", "items": ["Use a pot"]}]},
+    "more words in a step": {"hieratic": 1, "content": [{"type": "enum", "items": ["Cup", ["Boil the water.", "Use a kettle for it:", {"type": "list", "items": ["fresh water", "95 degrees"]}], "Pour", "Wait", "Drink"]}]}
   },
   "wrong": {
     "bullets in place of numbers": {"hieratic": 1, "content": [{"type": "list", "items": ["Cup", ["Boil water", {"type": "list", "items": ["fresh water", "95 degrees"]}], "Pour", "Wait", "Drink"]}]},

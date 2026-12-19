@@ -209,6 +209,41 @@ fn what_has_no_effect_is_told() {
         ),
         ["/page/number-align"]
     );
+    // A section takes over what the document says, a cover does not.
+    let section = |page: &str, more: &str, own: &str| {
+        paths(&format!(
+            r#""page": {{{page}}}, "content": [{{"type": "section"{more}, "page": {{{own}}}, "content": "a"}}, "b"]"#
+        ))
+    };
+    let right = r#""numbering": "1", "number_align": "right""#;
+    assert_eq!(
+        section(r#""footer": "x""#, "", right),
+        ["/content/0/page/number_align"]
+    );
+    let all = format!(r#""footer": "x", {right}"#);
+    assert_eq!(
+        section(&all, "", r#""numbering": "1""#),
+        ["/page/number_align"]
+    );
+    let align = r#""number_align": "right""#;
+    let cover = r#", "cover": true"#;
+    assert_eq!(
+        section(r#""numbering": "1""#, cover, align),
+        ["/content/0/page/number_align"]
+    );
+    assert!(section(r#""numbering": "1""#, "", align).is_empty());
+    assert!(section(r#""footer": "x""#, cover, right).is_empty());
+    // Plain paragraphs can be listed, and a header is no text.
+    assert!(
+        paths(r#""styles": {"normal": {"outline_level": 1}}, "content": [{"type": "toc"}, "a"]"#)
+            .is_empty()
+    );
+    assert_eq!(
+        paths(
+            r#""content": [{"type": "toc"}, {"type": "section", "page": {"header": {"type": "heading", "text": "a"}}, "content": "a"}]"#
+        ),
+        ["/content/0"]
+    );
     // A template can number its headings.
     let template = |styles: &str| {
         let json = format!(r#"{{"hieratic": 1, {styles} "content": ["x"]}}"#);
@@ -242,6 +277,18 @@ fn a_leader_goes_by_word_s_own_tab_where_others_are_about() {
         (r#""paragraph": {"align": "center"}"#, plain.clone()),
         (r#""T": {"kind": "table", "align": "center"}"#, cell.clone()),
         (
+            r#""T": {"kind": "table", "table": {"odd": {"align": "center"}}}"#,
+            cell.clone(),
+        ),
+        (
+            r#""T": {"kind": "table", "table": {"first_column": {"dir": "rtl"}}}"#,
+            cell.clone(),
+        ),
+        (
+            r#""T": {"kind": "table", "extends": "U"}, "U": {"kind": "table", "align": "end"}"#,
+            cell.clone(),
+        ),
+        (
             r#""T": {"kind": "table"}, "table": {"indent_end": "1cm"}"#,
             cell.clone(),
         ),
@@ -251,7 +298,7 @@ fn a_leader_goes_by_word_s_own_tab_where_others_are_about() {
         assert_eq!(p.document().descendants("w:ptab").len(), 1, "{json}");
     }
     let json = format!(
-        r#"{{"hieratic": 1, "styles": {{"T": {{"kind": "table"}}}}, "content": [{cell}]}}"#
+        r#"{{"hieratic": 1, "styles": {{"T": {{"kind": "table", "table": {{"odd": {{"bold": true}}}}}}, "Unused": {{"kind": "table", "align": "center"}}}}, "content": [{cell}]}}"#
     );
     assert!(
         common::render(&json)

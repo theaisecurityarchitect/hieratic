@@ -194,6 +194,11 @@ impl CleanSvg {
             let other = match key.rsplit(':').next() {
                 Some("href" | "src") => self.bitmap(value),
                 Some("id" | "class") => None,
+                // These are addresses and names, and not how it looks.
+                Some("requiredExtensions" | "requiredFeatures" | "systemLanguage") => None,
+                _ if declared(key).is_some() => None,
+                // A selector can ask for the value as it is written.
+                _ if self.by_attribute => None,
                 // Most say how it looks, in the words of style sheets.
                 _ => self.remarks(value),
             };
@@ -206,17 +211,26 @@ impl CleanSvg {
             self.out.push('>');
             let chooses = e.name.rsplit(':').next() == Some("switch");
             // A remark can lie in several pieces of text. Elements in a
-            // style sheet are no part of it.
+            // style sheet are no part of it: they go, or stand behind it if
+            // something may point at them.
             if e.name.rsplit(':').next() == Some("style") {
-                let mut sheet = String::new();
+                let (mut sheet, mut kept) = (String::new(), Vec::new());
                 for child in &e.children {
                     match child {
-                        Node::Text(text) => sheet.push_str(text),
+                        Node::Text(text) => {
+                            self.changed |= !kept.is_empty();
+                            sheet.push_str(text);
+                        }
+                        Node::Element(child) if holds_parts(child, scopes) => kept.push(child),
                         Node::Element(_) => self.changed = true,
                     }
                 }
                 let sheet = self.remarks(&sheet).unwrap_or(sheet);
                 self.out.push_str(&escape_text(&sheet));
+                for child in kept {
+                    self.in_switch = false;
+                    self.element(child, scopes);
+                }
                 let _ = write!(self.out, "</{}>", e.name);
                 scopes.truncate(before);
                 return;
@@ -771,6 +785,36 @@ mod tests {
             assert!(clean.contains(kept), "{kept}: {clean}");
         }
         assert!(without_notes(clean.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn what_is_no_style_stays_as_written() {
+        let svg = |sheet: &str, rest: &str| {
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="4" height="4"><desc>GPS</desc><style>{sheet}</style>{rest}</svg>"##
+            );
+            let clean = String::from_utf8(without_notes(svg.as_bytes()).unwrap()).unwrap();
+            assert!(!clean.contains("GPS"), "{clean}");
+            assert!(without_notes(clean.as_bytes()).is_none(), "{clean}");
+            clean
+        };
+        let names =
+            r##"<g requiredExtensions="http://w/*a http://z/*b" xmlns:q="http://x/*c*/y"/>"##;
+        let clean = svg("", names);
+        assert!(clean.contains("http://w/*a http://z/*b"), "{clean}");
+        assert!(clean.contains("http://x/*c*/y"), "{clean}");
+        // A selector asks for the value.
+        let clean = svg(
+            r#"[stroke="/*k*/red"]{x:y}"#,
+            r#"<rect stroke="/*k*/red" width="1" height="1"/>"#,
+        );
+        assert_eq!(clean.matches("/*k*/red").count(), 2, "{clean}");
+        // Something is drawn that stands in a style sheet.
+        let clean = svg(
+            r#".a{x:y}/*GPS<g id="g"><rect width="1" height="1"/></g>GPS*/.b{x:y}"#,
+            r##"<use xlink:href="#g"/>"##,
+        );
+        assert!(clean.contains(r#".b{x:y}<g id="g">"#), "{clean}");
     }
 
     #[test]

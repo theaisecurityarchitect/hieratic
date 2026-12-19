@@ -25,6 +25,13 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
         template: doc.template().is_some(),
         ..Found::default()
     };
+    // All plain paragraphs may be listed.
+    if ["normal", "paragraph"]
+        .iter()
+        .any(|s| found.listed.contains(*s))
+    {
+        found.top = Some(1);
+    }
     // A single element can stand in place of the list.
     let content = json.get("content");
     for key in ["content", "page", "footnotes", "endnotes"] {
@@ -71,9 +78,12 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
         Some(block) => vec![("/content/page".to_owned(), block)],
         None => Vec::new(),
     };
-    let pages: Vec<(String, &Map<String, Value>)> = blocks
+    let pages: Vec<(String, &Map<String, Value>, bool)> = blocks
         .into_iter()
-        .filter_map(|(path, block)| Some((path, block.get("page")?.as_object()?)))
+        .filter_map(|(path, block)| {
+            let cover = block.get("cover") == Some(&Value::Bool(true));
+            Some((path, block.get("page")?.as_object()?, cover))
+        })
         .collect();
     let of_document = json.get("page").and_then(Value::as_object);
     let template = doc.template().is_some();
@@ -95,17 +105,16 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
         if template && needs == "columns" {
             continue;
         }
-        let footer = |page: Option<&Map<String, Value>>| {
-            needs == "numbering"
-                && page
-                    .and_then(|p| get(p, "footer"))
-                    .is_some_and(|(_, v)| !v.is_null())
+        // A section takes over what it does not say, but a cover does not.
+        let has = |page: &Map<String, Value>, cover: bool| {
+            let said = |key| {
+                let of = |page| get(page, key).map(|(_, v)| v).filter(|v| !v.is_null());
+                let around = of_document.filter(|_| !cover);
+                of(page).or_else(|| around.and_then(of))
+            };
+            said(needs).is_some_and(|v| *v != 1 && *v != "none")
+                && !(needs == "numbering" && said("footer").is_some())
         };
-        let has = |page: &Map<String, Value>| {
-            get(page, needs).is_some_and(|(_, v)| *v != 1 && !v.is_null() && *v != "none")
-                && !footer(Some(page))
-        };
-        let given = of_document.is_some_and(has);
         let mut look = |path: &str, page: &Map<String, Value>| {
             for key in keys {
                 if let Some((key, v)) = get(page, key)
@@ -121,14 +130,13 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
             }
         };
         if let Some(page) = of_document
-            && !given
-            && !pages.iter().any(|(_, page)| has(page))
+            && !has(page, false)
+            && !pages.iter().any(|(_, page, cover)| has(page, *cover))
         {
             look("/page", page);
         }
-        for (path, page) in &pages {
-            let own = get(page, needs).is_some() || footer(Some(page));
-            if !has(page) && (own || !given) {
+        for (path, page, cover) in &pages {
+            if !has(page, *cover) {
                 look(path, page);
             }
         }
@@ -178,11 +186,15 @@ impl Found {
             }
             Value::Object(map) => {
                 self.element(map, &path);
+                let in_text = self.in_text;
                 for (key, value) in map {
                     if value.is_array() || value.is_object() {
+                        // The headers of a section are no text.
+                        self.in_text = in_text && key != "page";
                         self.walk(value, format!("{path}/{}", pointer(key)));
                     }
                 }
+                self.in_text = in_text;
             }
             _ => {}
         }

@@ -128,7 +128,7 @@ def words_of(e):
 def number(text):
     """The number in a cell such as "£2,400.00", or None. A sign before three
     digits at the end parts thousands, before two the pence."""
-    text = re.sub(r"(?i)\b(pounds?|sterling|euros?)\b|[.,][-–—]+\s*$", "", text)
+    text = re.sub(r"(?i)\b(pounds?|sterling|euros?|each|apiece)\b|([.,][-–—]+|/[-–—])\s*$", "", text)
     digits = re.sub(r"[^\d.,-]", "", text)
     if not re.search(r"\d", digits) or re.search(r"[A-Za-z]{4,}", text):
         return None
@@ -167,7 +167,9 @@ class Document:
             elif e.tag != W + "sdtPr":
                 if e.tag == W + "tbl":
                     self.tables.append((e, len(self.paragraphs)))
-                stack.extend((c, inside or e.tag == W + "tc") for c in reversed(e))
+                # A block with a background is a table of one cell.
+                real = e.tag == W + "tbl" and sum(1 for _ in e.iterfind(f"{W}tr/{W}tc")) > 1
+                stack.extend((c, inside or real) for c in reversed(e))
         self.texts = [words_of(p) for p, _ in self.paragraphs]
         self.text = "\n".join(self.texts)
         around = [p for p in self.parts if re.fullmatch(r"word/(header|footer)\d*\.xml", p)]
@@ -201,11 +203,16 @@ class Document:
         return (val(e, "w:name") or "").lower()
 
     def is_sentence(self, i):
-        """Whether a paragraph can be a sentence of the text: not a heading,
-        a caption or a part of a table."""
+        """Whether a paragraph ends as a sentence does, and is no heading and
+        no part of a table."""
         p, inside = self.paragraphs[i]
-        style = self.style_name(p)
-        return len(self.texts[i].split()) >= 3 and not inside and not style.startswith(("heading", "caption", "toc", "title"))
+        return not inside and not self.style_name(p).startswith(("heading", "toc", "title")) and ends_well(self.texts[i])
+
+    def is_indented(self, p):
+        props = [p.find(W + "pPr")] + [s.find(W + "pPr") for s in self.chain(self.style_of(p))]
+        sides = [e.find(W + "ind") for e in props if e is not None]
+        far = next((n for s in sides if s is not None for n in (s.get(W + "left"), s.get(W + "start")) if n), "0")
+        return int(far) > 0
 
     def list_of(self, p):
         """Which list a paragraph is in, its level and the kind of number."""
@@ -237,13 +244,17 @@ class Document:
         return [[(words_of(c), list(c.iter(W + "p"))) for c in r.iter(W + "tc")] for r in table.iter(W + "tr")]
 
 
+def ends_well(text):
+    return len(text.split()) >= 2 and re.search(r"[.!?…][\"'”“’»)\]]*$", text.strip()) is not None
+
+
 def squeeze(text):
     return "".join(text.split()).lower()
 
 
 def fits(cell, wanted):
     if wanted == "#":
-        return number(cell) is not None
+        return re.search(r"\d", cell) is not None
     if isinstance(wanted, (int, float)):
         return number(cell) == wanted
     return squeeze(wanted) in squeeze(cell)
@@ -290,12 +301,14 @@ def faults(task, path):
             end = heads[at + 1][0] if at + 1 < len(heads) else len(d.texts)
             say(d.list_of(d.paragraphs[start][0]), f"the chapter {word!r} has no number")
             say(any(d.is_sentence(i) for i in range(start + 1, end)), f"the chapter {word!r} has no text")
-        front = d.paragraphs[: heads[0][0]] if heads else []
+        first = [i for i, t in heads if any(squeeze(w) in squeeze(t) for w in task["chapters"])]
+        front = d.paragraphs[: first[0]] if first else []
         say(
             any(
                 words_of(p)
                 and not d.style_name(p).startswith("toc")
-                and not re.fullmatch(r"(table of )?contents", words_of(p).lower())
+                and not re.fullmatch(r"(table of )?contents\W*", words_of(p).lower())
+                and not (d.style_name(p).startswith("heading") and d.list_of(p))
                 for p, _ in front
             ),
             "there is no title in front of the chapters",
@@ -359,8 +372,15 @@ def table_faults(d, table, wanted):
         out.append("the table has no header row")
     if not rows or not subsequence(rows[0], wanted["header"]):
         out.append(f"the header does not have the columns {wanted['header']}")
+    def full(row):
+        """Whether there is a number below each column that is asked for."""
+        if len(row) != len(rows[0]):
+            return True
+        below = [c for (head, _), (c, _) in zip(rows[0], row) if any(fits(head, w) for w in wanted["header"])]
+        return all(fits(c, "#") for c in below)
+
     for row in wanted.get("rows", []):
-        if not any(subsequence(r, row) for r in rows[1:]):
+        if not any(subsequence(r, row) and ("#" not in row or full(r)) for r in rows[1:]):
             out.append(f"there is no row with {row}")
     if wanted.get("last") and not (rows and subsequence(rows[-1], wanted["last"])):
         out.append(f"the last row is not {wanted['last']}")
@@ -372,7 +392,8 @@ def table_faults(d, table, wanted):
 
 
 def step_faults(d, wanted):
-    items = [(d.list_of(p) or (None, 0, "text"), t) for (p, _), t in zip(d.paragraphs, d.texts) if t]
+    kinds = [d.list_of(p) or (None, 0, "more" if d.is_indented(p) else "text") for p, _ in d.paragraphs]
+    items = [(kind, t) for kind, t in zip(kinds, d.texts) if t]
     steps = [i for i, ((_, level, kind), _) in enumerate(items) if kind == "decimal" and level == 0]
     # Where the text goes on, the points of a step have ended.
     ends = [i for i, ((_, _, kind), _) in enumerate(items) if kind == "text"]
@@ -420,7 +441,11 @@ def chart_faults(d, wanted):
         if not drawn or not all((e.get("descr") or "").strip() for e in drawn):
             out.append("the chart has no description")
         place = next((i for i, (p, _) in enumerate(d.paragraphs) if p.find(f".//{name('wp:docPr')}") is not None), 0)
-        if not any(d.is_sentence(i) for i in range(place + 1, len(d.texts))):
+        # The sentence can stand in the paragraph of the chart, behind it.
+        runs = list(d.paragraphs[place][0].iter(W + "r"))
+        at = next((i for i, r in enumerate(runs) if r.find(f".//{name('wp:docPr')}") is not None), len(runs))
+        beside = ends_well("".join(words_of(r) for r in runs[at + 1 :]))
+        if not beside and not any(d.is_sentence(i) for i in range(place + 1, len(d.texts))):
             out.append("there is no sentence below the chart")
         return out
     return ["there is no chart"]
