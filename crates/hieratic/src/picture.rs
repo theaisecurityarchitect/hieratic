@@ -3,7 +3,8 @@
 //!
 //! Hieratic opens no files and no web addresses. A picture is handed over
 //! by the caller in [`Files`], or stands in the JSON as a `data:` address.
-//! The bytes go into the document as they are; nothing in them is run.
+//! Of its bytes only the notes of cameras and programs are taken out (see the
+//! module `notes`); nothing in them is run.
 //!
 //! The recognising of formats is to be replaced by the shared crate
 //! `kheru-ooxml` when the package layer is.

@@ -453,8 +453,14 @@ and not inside another figure, which Word would count in the wrong order.
 or a `data:` address with base64 content. Hieratic opens no files and no web
 addresses by itself; a name that was not handed over is an error. PNG, JPEG,
 GIF, BMP and SVG are taken; the kind is told from the content, not from the
-name. The bytes go into the document as they are, and a picture used many
-times is stored once.
+name. A picture used many times is stored once.
+
+What a camera or a program noted in a PNG, JPEG or GIF — the place and the
+time, the camera, names and words, small copies of the picture — is left out
+of the document; which way up a photo is stays, and the picture itself is not
+touched. A BMP has no such notes. An SVG goes in as it is, with whatever its
+`metadata` says, and so do the pictures of a template or of a file that is
+changed.
 
 As an entry of the content a picture is a block of its own. Inside the text
 of a paragraph it stands in the line like a letter.

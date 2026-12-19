@@ -45,7 +45,7 @@ exported to PDF by Word, and the pages looked at.
 
 ## 4. Elements
 - [x] Tables: widths, merged cells, repeated headers, borders, shading, alignment, nested tables
-- [x] Pictures (PNG, JPEG, GIF, BMP): in the line and floating, wrapping, sizing, cropping, turning, a frame, alternative text and decorative pictures; handed over by the caller or carried in the JSON
+- [x] Pictures (PNG, JPEG, GIF, BMP): in the line and floating, wrapping, sizing, cropping, turning, a frame, alternative text and decorative pictures; handed over by the caller or carried in the JSON; the notes of cameras and programs, such as the place of a photo, are left out
 - [x] SVG with a bitmap for older programs; only elements that draw are let through, and nothing that points outside the file (the bitmap is supplied by the caller; Hieratic does not draw SVG itself)
 - [x] Pictures linked to an address; pictures as the fill of shapes
 - [x] Charts that can be edited, with their data embedded: columns, bars, lines, areas, pies, rings, dots, circles, radar; forms combined, a second axis, trend lines; in the line and floating (through `kheru-ooxml`)

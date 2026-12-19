@@ -42,6 +42,7 @@ mod lock;
 pub mod math;
 mod merge;
 pub mod model;
+mod notes;
 pub mod numbering;
 pub mod picture;
 pub mod places;

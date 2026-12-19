@@ -142,7 +142,10 @@ fn a_picture_is_called_by_its_alternative_text() {
     );
     let wide = solid_png(200, 50, [200, 0, 0, 255]);
     assert_eq!(shown(&p, &header)[0], wide.as_slice());
-    assert_eq!(shown(&p, "word/document.xml")[1], LOGO);
+    // The logo itself, without the notes of the program that drew it.
+    let notes = LOGO.windows(4).position(|w| w == b"eXIf").unwrap() - 4;
+    let kept = [&LOGO[..notes], &LOGO[notes + 56 + 12..]].concat();
+    assert_eq!(shown(&p, "word/document.xml")[1], kept);
 }
 
 #[test]

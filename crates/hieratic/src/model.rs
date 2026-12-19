@@ -2242,6 +2242,7 @@ pub(crate) fn look_up_picture(
                 return Err(too_large(data.len()));
             }
             let info = picture::probe(&data, max_side)?;
+            let data = crate::notes::without_notes(&data).unwrap_or(data);
             Ok((std::sync::Arc::<[u8]>::from(data), info))
         });
         if found.is_ok() && pictures.known.len() < picture::MAX_FILES {
@@ -2265,7 +2266,10 @@ pub(crate) fn look_up_picture(
             let found = match pictures.files.get(src) {
                 None => Err(String::new()),
                 Some(data) if data.len() > max_bytes => Err(too_large(data.len())),
-                Some(data) => picture::probe(data, max_side).map(|info| (data.clone(), info)),
+                Some(data) => picture::probe(data, max_side).map(|info| {
+                    let clean = crate::notes::without_notes(data);
+                    (clean.map_or_else(|| data.clone(), Into::into), info)
+                }),
             };
             // Names come from the document: remember only as many as there
             // can be files, so that a flood of wrong names stores nothing.
