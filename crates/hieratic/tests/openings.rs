@@ -87,7 +87,7 @@ fn a_background_lies_behind_every_page() {
                 (Some("7560310"), Some("10692130"))
             );
         }
-        assert_eq!(text_of(&anchors[1]), "wordsmore");
+        assert_eq!(text_of(anchors[1]), "wordsmore");
     }
 }
 
@@ -177,8 +177,8 @@ fn a_large_first_letter_is_a_frame_before_the_text() {
     let doc = p.document();
     let pars = doc.descendants("w:p");
     assert_eq!(pars.len(), 3);
-    assert_eq!(text_of(&pars[0]), "„Ä");
-    assert!(text_of(&pars[1]).starts_with("pfel und "));
+    assert_eq!(text_of(pars[0]), "„Ä");
+    assert!(text_of(pars[1]).starts_with("pfel und "));
     let frame = &pars[0].descendants("w:framePr")[0];
     assert_eq!(frame.attr("w:dropCap"), Some("drop"));
     assert_eq!(frame.attr("w:lines"), Some("2"));

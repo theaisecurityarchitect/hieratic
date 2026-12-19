@@ -53,7 +53,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Figures with captions that Word numbers; cross-references to headings, figures and any labelled element, by number, text or page
 - [x] Table of contents: filled in when written, and updated by Word
 - [x] Lists of figures and tables
-- [ ] Index
+- [x] Index: terms marked in the text, several levels, references to other terms; worked out by Word
 - [x] Formulas in the notation of LaTeX, as formulas that can be changed in Word; in the line and on a line of their own, aligned, numbered and referred to
 - [ ] Citations and bibliography
 

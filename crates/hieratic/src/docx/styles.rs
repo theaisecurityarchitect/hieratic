@@ -65,6 +65,10 @@ impl Styles {
         let text_width = doc.page.text_width();
         let mut defs: Vec<Def> = Vec::new();
         let mut ids = BTreeMap::new();
+        let mut pages_right = false;
+        crate::docx::body::walk(&doc.content.0, &mut |b| {
+            pages_right |= matches!(b, crate::model::Block::Index(i) if i.pages == crate::index::IndexPages::Right);
+        });
         let numbered = doc
             .styles
             .get("heading")
@@ -74,6 +78,11 @@ impl Styles {
             if *key == "normal" {
                 def.text = def.text.merged(&doc.props);
                 def.par = def.par.merged(&doc.par);
+            }
+            // Word takes the indent of the second line for a tab stop, and a
+            // short term would have its page number there.
+            if pages_right && key.starts_with("index") {
+                def.par.hanging_indent = None;
             }
             let groups: &[&str] = match *key {
                 "normal" => &["paragraph", "normal"],
@@ -755,6 +764,23 @@ fn builtin(key: &str, id: &str, name: &str, kind: StyleKind, text_width: i32) ->
             d.priority = 39;
             d.quick = true;
             d.outline = Some(9);
+        }
+        "index_heading" => {
+            d.next = Some("index1".into());
+            d.priority = 99;
+            d.text.bold = Some(true);
+            d.par.above = size(10.0);
+            d.par.below = size(2.0);
+            d.par.sticky = Some(true);
+        }
+        k if k.starts_with("index") => {
+            let level: i32 = k[5..].parse().unwrap_or(1);
+            d.next = Some("normal".into());
+            d.priority = 99;
+            d.par.below = size(0.0);
+            // A line that is broken goes on further in than the next level.
+            d.par.indent = Some(Length::pt(f64::from(level - 1) * 11.0));
+            d.par.hanging_indent = size(22.0);
         }
         k if k.starts_with("toc") => {
             let level: i32 = k[3..].parse().unwrap_or(1);

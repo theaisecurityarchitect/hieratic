@@ -19,6 +19,7 @@ use crate::values::{
 };
 use crate::xml::Xml;
 
+mod index;
 mod shapes;
 
 pub use shapes::{WPG, WPS};
@@ -266,7 +267,8 @@ pub struct Body<'a> {
     avail: i32,
 }
 
-fn walk<'d>(blocks: &'d [Block], f: &mut impl FnMut(&'d Block)) {
+/// Visits all blocks, those in lists, tables, notes and shapes too.
+pub(crate) fn walk<'d>(blocks: &'d [Block], f: &mut impl FnMut(&'d Block)) {
     for block in blocks {
         f(block);
         match block {
@@ -1256,6 +1258,10 @@ impl<'a> Body<'a> {
                     self.flush_breaks(x);
                     self.toc(x, t, cx);
                 }
+                Block::Index(i) => {
+                    self.flush_breaks(x);
+                    self.index(x, i, cx.avail);
+                }
                 Block::Quote(q) => self.quote(x, rels, q, cx),
                 Block::Code(c) => self.code(x, c, cx),
                 Block::Divider(d) => self.divider(x, d, cx),
@@ -1928,6 +1934,7 @@ impl<'a> Body<'a> {
                     let (code, shown, dirty) = field_code(f, self.doc);
                     field(x, &code, &shown, dirty, &props, extra, theme);
                 }
+                Inl::IndexEntry(e) => self.index_entry(x, e, base, extra),
                 Inl::RunningHeading(h) => {
                     // Built-in heading styles can be named by their level,
                     // in any language of Word. Until Word works the fields

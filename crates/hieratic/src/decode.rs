@@ -97,6 +97,10 @@ pub struct Cx {
     pub figure_kinds: std::collections::BTreeSet<String>,
     /// The lists of figures: where each stands and the kind it names.
     pub figure_lists: Vec<(String, String)>,
+    /// Where an index stands.
+    pub index_places: Vec<String>,
+    /// Whether a term is marked for the index.
+    pub indexed: bool,
     /// The fields that show a property: where each stands and the
     /// property it names.
     pub property_fields: Vec<(String, String)>,
@@ -163,6 +167,8 @@ impl Cx {
             in_comment: false,
             comments: 0,
             figure_lists: Vec::new(),
+            index_places: Vec::new(),
+            indexed: false,
             property_fields: Vec::new(),
             template: None,
             template_failed: false,

@@ -151,6 +151,7 @@ code blocks.
 | `quote` | `blockquote` | `content`, `attribution` |
 | `code` | `raw` | `text`; spaces and line breaks are kept |
 | `toc` | `outline`, `contents`, `table_of_contents` | `title`, `depth`, `target` |
+| `index` | | see [Index](#index) |
 | `figure` | | see [Figures and captions](#figures-and-captions) |
 | `image` | `img`, `picture` | see [Pictures](#pictures); also an inline element |
 | `chart` | | see [Charts](#charts); also an inline element |
@@ -233,6 +234,38 @@ With `"target"` the same element lists the figures of one kind in place of
 the headings: `{"type": "toc", "title": "Figures", "target": "figure"}`, and
 `"target": "table"` for the tables. These are Word's lists of figures, built from
 the captions.
+
+### Index
+
+```json
+["The ", {"type": "index_entry", "text": "cooling", "term": ["Server", "cooling"]}, " runs day and night."]
+
+{"type": "index", "title": "Index"}
+```
+
+`index_entry` marks a place in the text, and the `index` lists every term that
+is marked with the pages it stands on.
+
+| Property of a mark | Meaning |
+| --- | --- |
+| `text` | The text to show, with text properties if needed. Without it the mark cannot be seen. |
+| `term` | The term in the index: a text, or a list that leads from the main term down, up to 9 levels. The shown text by default. |
+| `see` | What stands in place of the page, such as `"see Server"`. |
+| `main` | This is the main place of the term: its page number is bold. |
+
+| Property of the index | Meaning |
+| --- | --- |
+| `title` | A title above it. |
+| `letters` | Whether each letter has a heading, as by default. |
+| `pages` | `"inline"` behind the term, or `"right"` at the margin after a line of dots. |
+
+Both are real fields of Word, which sorts the terms and adds the pages when
+the document is opened, as for a table of contents. Until then, and in
+programs that do not update fields, the index shows its terms without pages. A document has
+one index. For an index in columns, put it into a `section` with `"page":
+{"columns": 2, "start": "continuous"}`. Word finds no marks in text boxes,
+headers and footers, so they are errors there. The looks are those of the
+styles `index_heading` and `index1` to `index9`.
 
 ### Figures and captions
 
@@ -629,6 +662,7 @@ formula in an existing file is not changed.
 | `footnote`, `endnote` | | `text`, or `content` for a note of several blocks. See [Notes](#notes). |
 | `field` | | `name`, `format`, and text properties. See [Fields](#fields). |
 | `running_heading` | | `level`, `numbered`, and text properties. See [Fields](#fields). |
+| `index_entry` | | A mark for the index. See [Index](#index). |
 | `ref` | `reference` | `to`, `form`, and text properties. See [References](#references). |
 | `image` | `img`, `picture` | A picture in the line. See [Pictures](#pictures). |
 | `chart` | | A small chart in the line. See [Charts](#charts). |
@@ -943,7 +977,7 @@ real Word style, so it shows up in the style gallery and can be changed there.
 
 - A style named like a built-in one changes it: `normal`, `title`, `subtitle`,
   `heading1` to `heading9`, `quote`, `code`, `caption`, `list`, `header`,
-  `footer`, `toc_heading`, `toc1` to `toc9`, `toc_figures`, `footnote`,
+  `footer`, `toc_heading`, `toc1` to `toc9`, `toc_figures`, `index_heading`, `index1` to `index9`, `footnote`,
   `endnote`, the character styles `strong`, `emph`, `link`, `code_inline`,
   `footnote_ref`, `endnote_ref`, and the table style `table`.
 - `heading` and `toc` set all levels at once; `paragraph` is another word for
@@ -1524,7 +1558,7 @@ Word document is:
 - A `quote` is always a block.
 - A `footnote` is in both. Here it also takes `text` for a note of one
   paragraph, and its numbering is set once for the document in `footnotes`.
-- Only here: `drop_cap`, the `cover`, `comment`, `inserted`, `deleted`, `control`,
+- Only here: `index`, `index_entry`, `drop_cap`, the `cover`, `comment`, `inserted`, `deleted`, `control`,
   `section`, `tab`, `field`, `endnote`, the settings of notes,
   styles, the theme, headers for first and even pages, line numbers,
   `watermark`, `protect`, `track_changes`, and `custom` properties.

@@ -136,6 +136,21 @@ pub const BUILTIN_STYLES: &[(&str, &str, &str, StyleKind)] = &[
         "table of figures",
         StyleKind::Paragraph,
     ),
+    (
+        "index_heading",
+        "IndexHeading",
+        "index heading",
+        StyleKind::Paragraph,
+    ),
+    ("index1", "Index1", "index 1", StyleKind::Paragraph),
+    ("index2", "Index2", "index 2", StyleKind::Paragraph),
+    ("index3", "Index3", "index 3", StyleKind::Paragraph),
+    ("index4", "Index4", "index 4", StyleKind::Paragraph),
+    ("index5", "Index5", "index 5", StyleKind::Paragraph),
+    ("index6", "Index6", "index 6", StyleKind::Paragraph),
+    ("index7", "Index7", "index 7", StyleKind::Paragraph),
+    ("index8", "Index8", "index 8", StyleKind::Paragraph),
+    ("index9", "Index9", "index 9", StyleKind::Paragraph),
     ("strong", "Strong", "Strong", StyleKind::Character),
     ("emph", "Emphasis", "Emphasis", StyleKind::Character),
     ("link", "Hyperlink", "Hyperlink", StyleKind::Character),
@@ -710,6 +725,8 @@ pub enum Inl {
     Field(Box<Field>),
     /// The heading current on the page.
     RunningHeading(Box<RunningHeading>),
+    /// A mark for the index.
+    IndexEntry(Box<crate::index::IndexEntry>),
     /// A reference to a labelled element.
     Ref(Box<Ref>),
     /// A picture.
@@ -753,6 +770,7 @@ impl Inline {
                     Inl::Change(c) => walk(&c.text.0, out),
                     Inl::Control(c) => out.push_str(&c.shown()),
                     Inl::Math(_, formula) => out.push_str(&formula.words),
+                    Inl::IndexEntry(e) => out.push_str(e.text.as_deref().unwrap_or_default()),
                     Inl::Linebreak | Inl::Tab => out.push(' '),
                     Inl::PageNumber
                     | Inl::PageCount
@@ -2419,6 +2437,7 @@ const INLINE_ONLY: &[(&str, &str)] = &[
         "The heading current on a page, for headers and footers.",
     ),
     ("ref", "A reference to a labelled element."),
+    ("index_entry", "A mark for the index."),
     ("image", "A picture."),
     ("chart", "A chart that stays a chart in Word."),
     ("math", "A formula in a line of text."),
@@ -2447,6 +2466,7 @@ const BLOCK_ELEMENTS: &[(&str, &str)] = &[
     ("colbreak", "A column break."),
     ("section", "A part of the document with its own page setup."),
     ("toc", "A table of contents."),
+    ("index", "The index: the marked terms with their pages."),
     ("quote", "A quotation set apart from the text."),
     ("code", "A block of code."),
     ("divider", "A horizontal line."),
@@ -2607,6 +2627,22 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
                 });
             }
             Some(Inl::RunningHeading(Box::new(h)))
+        }
+        "index_entry" => {
+            if cx.in_shape || in_margin(cx) {
+                cx.error_hint(
+                    "a mark for the index stands in the text of the document",
+                    "Word finds none in text boxes, headers and footers; put it into the paragraph next to them",
+                );
+                return None;
+            }
+            let before = cx.problem_count();
+            let mut e: crate::index::IndexEntry = decode_map(map, cx, &["type"]);
+            if cx.problem_count() > before || !e.settle(cx) {
+                return None;
+            }
+            cx.indexed = true;
+            Some(Inl::IndexEntry(Box::new(e)))
         }
         "ref" => {
             let r: Ref = decode_map(map, cx, &["type"]);
@@ -2808,6 +2844,7 @@ impl Decode for Inline {
                     "field" => Field::schema(defs),
                     "running_heading" => RunningHeading::schema(defs),
                     "ref" => Ref::schema(defs),
+                    "index_entry" => crate::index::IndexEntry::schema(defs),
                     "image" => Image::schema(defs),
                     "chart" => crate::chart::Chart::schema(defs),
                     "math" => InlineMath::schema(defs),
@@ -2869,6 +2906,8 @@ pub enum Block {
     Section(Box<Section>),
     /// A table of contents.
     Toc(Toc),
+    /// The index.
+    Index(crate::index::Index),
     /// A quotation.
     Quote(Quote),
     /// A block of code.
@@ -4814,7 +4853,12 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         return None;
     }
     // Word keeps these to the text of the document itself.
-    if cx.in_note && matches!(tag.as_str(), "heading" | "toc" | "pagebreak" | "colbreak") {
+    if cx.in_note
+        && matches!(
+            tag.as_str(),
+            "heading" | "toc" | "index" | "pagebreak" | "colbreak"
+        )
+    {
         let hint = match tag.as_str() {
             "heading" => "write a paragraph, with strong text if it should stand out",
             _ => "move it into the text of the document",
@@ -4822,7 +4866,7 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         cx.error_hint(format!("a note cannot hold the element \"{tag}\""), hint);
         return None;
     }
-    if cx.in_shape && matches!(tag.as_str(), "toc" | "pagebreak" | "colbreak") {
+    if cx.in_shape && matches!(tag.as_str(), "toc" | "index" | "pagebreak" | "colbreak") {
         cx.error_hint(
             format!("the text of a shape cannot hold the element \"{tag}\""),
             "move it into the text of the document",
@@ -4946,6 +4990,21 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                 });
             }
             Block::Section(Box::new(s))
+        }
+        "index" => {
+            if in_margin(cx) {
+                cx.error("an index stands in the text of the document", None);
+                return None;
+            }
+            cx.index_places.push(cx.pointer());
+            if cx.index_places.len() > 1 {
+                cx.error(
+                    "a document has one index",
+                    Some("remove this one, or the other".into()),
+                );
+                return None;
+            }
+            Block::Index(decode_map(map, cx, skip))
         }
         "toc" => {
             cx.tocs += 1;
@@ -5170,6 +5229,7 @@ fn block_schema(defs: &mut Defs) -> Value {
                 "table" => Table::schema(defs),
                 "section" => Section::schema(defs),
                 "toc" => Toc::schema(defs),
+                "index" => crate::index::Index::schema(defs),
                 "quote" => Quote::schema(defs),
                 "code" => Code::schema(defs),
                 "divider" => Divider::schema(defs),
@@ -6492,6 +6552,15 @@ impl Document {
                 path,
                 format!("the document has no property \"{}\"", shorten(&name)),
                 Some(hint),
+            );
+        }
+        if !cx.indexed
+            && let Some(path) = cx.index_places.first().cloned()
+        {
+            cx.error_at(
+                path,
+                "nothing is marked for the index",
+                Some("mark terms in the text with {\"type\": \"index_entry\", \"text\": \"…\"}, or remove the index".into()),
             );
         }
         // A list of figures names a kind that the document has.
