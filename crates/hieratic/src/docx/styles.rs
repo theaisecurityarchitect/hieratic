@@ -15,6 +15,7 @@ use crate::xml::Xml;
 pub const HEADING_NUM_ID: u32 = 1;
 
 /// The distance between lines if nothing is said.
+/// The distance between lines if nothing is said.
 const DEFAULT_LINES: LineSpacing = LineSpacing::Multiple(1.15);
 
 /// One style, ready to be written.

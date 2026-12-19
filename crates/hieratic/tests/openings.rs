@@ -184,7 +184,8 @@ fn a_large_first_letter_is_a_frame_before_the_text() {
     assert_eq!(frame.attr("w:lines"), Some("2"));
     assert_eq!(frame.attr("w:hSpace"), Some("100"));
     assert_eq!(pars[0].descendants("w:pageBreakBefore").len(), 1);
-    assert_eq!(pars[1].descendants("w:pageBreakBefore").len(), 0);
+    let again = &pars[1].descendants("w:pageBreakBefore");
+    assert_eq!(again[0].attr("w:val"), Some("0"));
     // Both parts keep the look of the span.
     assert_eq!(pars[0].descendants("w:r")[0].descendants("w:b").len(), 1);
     assert_eq!(pars[1].descendants("w:r")[0].descendants("w:b").len(), 1);

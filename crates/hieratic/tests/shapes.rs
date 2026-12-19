@@ -544,11 +544,15 @@ fn hostile_drawings_cost_little() {
         "too low",
     );
     drawn(r#"{"type": "textbox", "height": 14, "inset": 0, "content": "some text"}"#);
+    refused(
+        r#"{"type": "textbox", "width": 0.01, "content": "some text"}"#,
+        "too narrow",
+    );
     // Extremes of size.
     for element in [
         r#"{"type": "rect", "width": 0.001, "height": 1584, "radius": 1000}"#,
         r#"{"type": "curve", "path": "M0 0L0.01 1500", "width": 100}"#,
-        r#"{"type": "textbox", "width": 0.01, "content": "some text"}"#,
+        r#"{"type": "textbox", "width": 7, "inset": 0, "content": "some text"}"#,
         r#"{"type": "shape", "shape": "callout", "tip": [-100000, 100000], "width": 1}"#,
     ] {
         let p = render_content(element);

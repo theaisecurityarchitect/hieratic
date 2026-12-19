@@ -69,6 +69,8 @@ pub struct Cx {
     pub tocs: usize,
     /// Whether a footnote or an endnote is being read.
     pub in_note: bool,
+    /// Whether the cell of a table is being read.
+    pub in_cell: bool,
     /// Whether the text of a shape is being read.
     pub in_shape: bool,
     /// How many groups of drawings are open.
@@ -166,6 +168,7 @@ impl Cx {
             sections: 0,
             tocs: 0,
             in_note: false,
+            in_cell: false,
             in_shape: false,
             in_group: 0,
             section_places: Vec::new(),
@@ -895,7 +898,7 @@ macro_rules! keyword {
         impl $crate::decode::Decode for $name {
             fn decode(v: &serde_json::Value, cx: &mut $crate::decode::Cx) -> Option<Self> {
                 let serde_json::Value::String(s) = v else {
-                    cx.expected(concat!("one of the words for ", stringify!($name)), v);
+                    cx.expected(&format!("one of: {}", Self::WORDS.join(", ")), v);
                     return None;
                 };
                 let found = Self::from_word(s);

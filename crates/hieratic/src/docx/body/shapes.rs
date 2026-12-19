@@ -10,7 +10,7 @@ use super::{
 };
 use crate::curve::{self, PathItem, Point};
 use crate::model::{Block, Floating, TextProps, Wrap};
-use crate::shape::{self, Fill, FillFit, Flip, Form, Group, Part, Room, Shape, Tip};
+use crate::shape::{self, Fill, FillFit, Form, Group, Part, Room, Shape, Tip};
 use crate::values::{Color, Dash, HAlign, Line, VAlign};
 use crate::xml::Xml;
 
@@ -117,9 +117,38 @@ pub(super) fn reach(line: Option<&Line>, tips: bool) -> i64 {
     })
 }
 
+/// How far the lines in a group reach beyond it at most, in EMU.
+fn group_reach(g: &Group) -> i64 {
+    g.spec
+        .elements
+        .0
+        .iter()
+        .map(|part| match part {
+            Part::Shape(s) => reach(s.line_around().as_ref(), s.has_tips()),
+            Part::Picture(_) => 0,
+            Part::Group(inner) => group_reach(inner),
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// An outline for the file: its area is the corner and the size it was
 /// drawn in, which Word stretches to the size of the shape.
 fn path(items: &[PathItem], corner: Point, size: (f64, f64), filled: bool) -> dml::Path {
+    // Office keeps these numbers in 32 bits. Only how they relate counts.
+    let reach = curve::bounds(items).map_or(0.0, |(a, b)| {
+        [
+            a.x - corner.x,
+            a.y - corner.y,
+            b.x - corner.x,
+            b.y - corner.y,
+        ]
+        .iter()
+        .fold(size.0.max(size.1), |m, v| m.max(v.abs()))
+    });
+    // The points that bend a curve lie further out.
+    let scale = (40_000.0 / reach.max(1.0)).min(1.0);
+    let emu = |pt: f64| (pt * scale * 12700.0).round().clamp(-2.0e9, 2.0e9) as i64;
     let at = |p: Point| (emu(p.x - corner.x), emu(p.y - corner.y));
     let commands = items
         .iter()
@@ -179,7 +208,8 @@ pub(super) const ALONE: At = At {
 /// in shares of the width and the height.
 type Hull = Vec<(f64, f64)>;
 
-/// The outline text keeps to, if the shape is not simply a box.
+/// The outline text keeps to, if the shape is not simply a box. Word
+/// mirrors it together with the shape.
 fn hull(shape: &Shape) -> Option<Hull> {
     match &shape.form {
         Form::Preset("ellipse") => Some(
@@ -223,7 +253,7 @@ impl Body<'_> {
         let scale = (shape::MAX_SIDE / w.max(h).max(0.1)).min(1.0);
         let (w, h) = (w * scale, h * scale);
         let line = s.line_around();
-        let tips = s.spec.start != Tip::None || s.spec.end != Tip::None;
+        let tips = s.has_tips();
         let turn = turn_of(s.spec.rotate);
         let (room_w, room_h) = room_around((w, h), turn, reach(line.as_ref(), tips));
         let id = self.id().to_string();
@@ -269,7 +299,12 @@ impl Body<'_> {
     fn shape_body(&mut self, x: &mut Xml, rels: &mut Rels, s: &Shape, at: At, size: (f64, f64)) {
         let spec = &s.spec;
         let (w, h) = size;
-        let (cx, cy) = (side(w), side(h));
+        // In a group the group is brought to size, not its parts.
+        let (cx, cy) = if at.in_group {
+            (emu(w), emu(h))
+        } else {
+            (side(w), side(h))
+        };
         let grows = !spec.content.0.is_empty()
             && !matches!(
                 spec.height,
@@ -283,12 +318,7 @@ impl Body<'_> {
             x.empty("wps:cNvSpPr", &[]);
         }
         x.open("wps:spPr", &[]);
-        let (flip_h, flip_v) = match spec.flip {
-            None => (false, false),
-            Some(Flip::Horizontal) => (true, false),
-            Some(Flip::Vertical) => (false, true),
-            Some(Flip::Both) => (true, true),
-        };
+        let (flip_h, flip_v) = s.mirrored();
         let transform = dml::Transform {
             rot: turn_of(spec.rotate) as i32,
             flip_h,
@@ -357,7 +387,7 @@ impl Body<'_> {
         let shows = spec.opacity.unwrap_or(1.0);
         self.fill(x, rels, spec.fill.as_ref(), shows, size);
         let line = s.line_around();
-        outline(x, line.as_ref(), shows, [spec.start, spec.end]);
+        outline(x, line.as_ref(), shows, [spec.start.0, spec.end.0]);
         if let Some(shape::Shadow(Some(shadow))) = &spec.shadow {
             let effects = dml::Effects {
                 shadow: Some(dml::Shadow {
@@ -504,7 +534,7 @@ impl Body<'_> {
         let scale = (shape::MAX_SIDE / w.max(h).max(0.1)).min(1.0);
         let size = (w * scale, h * scale);
         let turn = turn_of(g.spec.rotate);
-        let (room_w, room_h) = room_around(size, turn, 0);
+        let (room_w, room_h) = room_around(size, turn, group_reach(g));
         let id = self.id().to_string();
         let name = g.spec.name.clone().unwrap_or_else(|| format!("Group {id}"));
         let link = self.leads_to(rels, g.spec.link.as_ref());
@@ -545,7 +575,15 @@ impl Body<'_> {
         }
         for (name, keys, values) in [
             ("a:off", ["x", "y"], [at.x, at.y]),
-            ("a:ext", ["cx", "cy"], [side(size.0), side(size.1)]),
+            (
+                "a:ext",
+                ["cx", "cy"],
+                if at.in_group {
+                    [emu(size.0), emu(size.1)]
+                } else {
+                    [side(size.0), side(size.1)]
+                },
+            ),
             ("a:chOff", ["x", "y"], [emu(corner.x), emu(corner.y)]),
             ("a:chExt", ["cx", "cy"], [emu(own.0), emu(own.1)]),
         ] {

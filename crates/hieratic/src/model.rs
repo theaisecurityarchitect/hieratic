@@ -1822,6 +1822,8 @@ object! {
         pub height: Option<Size>,
         /// What happens when width and height do not match the picture's shape: "cover" (the default) fills the area and cuts off the rest, "contain" shows all of it, "stretch" distorts.
         pub fit: Option<ImageFit>,
+        /// The name Word shows for the picture. In a group lines can lead to it by this name.
+        pub name: Option<String>,
         /// A description for those who cannot see the picture.
         pub alt: Option<String>,
         /// Whether the picture is decoration only, and is passed over when the document is read aloud.
@@ -2088,6 +2090,7 @@ pub(crate) fn decode_image(
     let mut ok = true;
     let before = cx.problem_count();
     crate::shape::check_stroke(&image.stroke, cx);
+    crate::shape::check_name(image.name.as_deref(), cx);
     if cx.in_group > 0 && matches!(image.width, Some(Width::Ratio(_))) {
         cx.key("width", |cx| {
             cx.error(
@@ -2958,11 +2961,30 @@ pub enum Block {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Content(pub Vec<Block>);
 
+/// How many lines a large first letter is high.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CapLines(pub u32);
+
+impl Decode for CapLines {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let n = u32::decode(v, cx)?;
+        if !(2..=10).contains(&n) {
+            cx.error("a large first letter is 2 to 10 lines high", None);
+            return None;
+        }
+        Some(Self(n))
+    }
+
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "type": "integer", "minimum": 2, "maximum": 10 })
+    }
+}
+
 object! {
     /// A large first letter.
     pub struct DropCapSpec {
         /// How many lines it is high, 2 to 10.
-        pub lines: u32 = 3,
+        pub lines: CapLines = CapLines(3),
         /// Whether it stands in the margin beside the text instead of in the text.
         pub margin: bool,
         /// The distance to the text.
@@ -2982,30 +3004,19 @@ pub struct DropCap(pub Option<DropCapSpec>);
 
 impl Decode for DropCap {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
-        let (spec, key) = match v {
+        let spec = match v {
             Value::Null | Value::Bool(false) => return Some(Self(None)),
             Value::Bool(true) => return Some(Self(Some(DropCapSpec::default()))),
-            Value::Number(_) => (
-                DropCapSpec {
-                    lines: u32::decode(v, cx)?,
-                    ..DropCapSpec::default()
-                },
-                None,
-            ),
-            Value::Object(map) => (decode_map::<DropCapSpec>(map, cx, &[]), Some("lines")),
+            Value::Number(_) => DropCapSpec {
+                lines: CapLines::decode(v, cx)?,
+                ..DropCapSpec::default()
+            },
+            Value::Object(map) => decode_map::<DropCapSpec>(map, cx, &[]),
             _ => {
                 cx.expected("true, a number of lines or an object", v);
                 return None;
             }
         };
-        if !(2..=10).contains(&spec.lines) {
-            let tell = |cx: &mut Cx| cx.error("a large first letter is 2 to 10 lines high", None);
-            match key {
-                Some(key) => cx.key(key, tell),
-                None => tell(cx),
-            }
-            return None;
-        }
         if let Some(gap) = spec.gap
             && gap.0.0 > 200.0
         {
@@ -3027,6 +3038,48 @@ impl Decode for DropCap {
     }
 }
 
+/// Whether a character is part of the letter before it: accents and vowel
+/// signs that are characters of their own.
+pub(crate) fn belongs(c: char) -> bool {
+    match c {
+        '\u{300}'..='\u{36F}'
+        | '\u{483}'..='\u{489}'
+        | '\u{591}'..='\u{5BD}'
+        | '\u{5BF}'..='\u{5C7}'
+        | '\u{64B}'..='\u{65F}'
+        | '\u{670}'
+        | '\u{200C}'
+        | '\u{200D}'
+        | '\u{1AB0}'..='\u{1AFF}'
+        | '\u{1DC0}'..='\u{1DFF}'
+        | '\u{20D0}'..='\u{20FF}'
+        | '\u{3099}'
+        | '\u{309A}'
+        | '\u{FE00}'..='\u{FE0F}'
+        | '\u{FE20}'..='\u{FE2F}' => true,
+        // The scripts of India keep their signs at the same places of
+        // their blocks.
+        '\u{900}'..='\u{D7F}' => matches!(
+            (c as u32 - 0x900) % 0x80,
+            0x00..=0x03 | 0x3A..=0x3C | 0x3E..=0x4D | 0x51..=0x57 | 0x62..=0x63
+        ),
+        '\u{D81}'..='\u{D83}' | '\u{DCA}'..='\u{DDF}' => true,
+        '\u{E31}' | '\u{E33}'..='\u{E3A}' | '\u{E47}'..='\u{E4E}' => true,
+        '\u{EB1}' | '\u{EB3}'..='\u{EBC}' | '\u{EC8}'..='\u{ECE}' => true,
+        '\u{102B}'..='\u{103E}' | '\u{1056}'..='\u{1059}' | '\u{17B4}'..='\u{17D3}' => true,
+        _ => false,
+    }
+}
+
+/// Whether the consonant after this sign is written into the same letter.
+fn joins_next(c: char) -> bool {
+    match c {
+        '\u{900}'..='\u{D7F}' => (c as u32 - 0x900) % 0x80 == 0x4D,
+        '\u{DCA}' | '\u{1039}' | '\u{17D2}' | '\u{200D}' => true,
+        _ => false,
+    }
+}
+
 /// The first letter of a line of text with the signs that belong to it,
 /// such as a quotation mark before it and accents, and the look it has.
 pub(crate) fn first_letter(text: &Inline) -> Option<(&str, &str, Option<&Span>)> {
@@ -3040,14 +3093,19 @@ pub(crate) fn first_letter(text: &Inline) -> Option<(&str, &str, Option<&Span>)>
     };
     let mut end = 0;
     let mut found = false;
+    let mut joins = false;
     for (i, c) in text.char_indices() {
         if found {
-            // Accents that are characters of their own.
-            if !matches!(c, '\u{300}'..='\u{36F}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}') {
+            if std::mem::take(&mut joins) {
+                // The other half of a letter of two consonants.
+            } else if !belongs(c) {
                 break;
             }
+            joins = joins_next(c);
         } else if c.is_alphanumeric() {
             found = true;
+            // Vowels that are written before the consonant.
+            joins = matches!(c, '\u{E40}'..='\u{E44}' | '\u{EC0}'..='\u{EC4}');
         } else if c.is_whitespace() || c.is_control() || i > 12 {
             return None;
         }
@@ -3061,10 +3119,10 @@ fn check_drop_cap(p: &Par, cx: &mut Cx) {
     if !matches!(p.drop_cap, Some(DropCap(Some(_)))) {
         return;
     }
-    let problem = if cx.in_shape || cx.in_note || in_margin(cx) {
+    let problem = if cx.in_shape || cx.in_cell || cx.in_note || in_margin(cx) {
         Some((
             "a large first letter stands in the text of the document only",
-            "Word has none in text boxes, notes, headers and footers",
+            "Word has none in tables, text boxes, notes, headers and footers",
         ))
     } else if first_letter(&p.text).is_none() {
         Some((
@@ -3690,8 +3748,8 @@ object! {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CellSpec(pub Cell);
 
-impl Decode for CellSpec {
-    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+impl CellSpec {
+    fn read(v: &Value, cx: &mut Cx) -> Option<Self> {
         // Every cell counts, also an empty one.
         if !cx.count_element() {
             return None;
@@ -3725,6 +3783,15 @@ impl Decode for CellSpec {
                 ..Cell::default()
             })
         })
+    }
+}
+
+impl Decode for CellSpec {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let around = std::mem::replace(&mut cx.in_cell, true);
+        let cell = Self::read(v, cx);
+        cx.in_cell = around;
+        cell
     }
 
     fn schema(defs: &mut Defs) -> Value {

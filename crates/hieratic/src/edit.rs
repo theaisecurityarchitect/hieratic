@@ -2567,18 +2567,41 @@ const FORMULA_ELEMENTS: &[&str] = &[
 /// The first thing a part of a workbook calculates with that is not known
 /// to be harmless. The part may be large, so it is not read into a tree.
 fn odd_formula(text: &str) -> Option<String> {
+    let broken = || Some("something that cannot be read".to_owned());
     let mut rest = text;
-    while let Some(at) = rest.find('<') {
+    'next: while let Some(at) = rest.find('<') {
         rest = &rest[at + 1..];
         // What looks like an element in here is none.
-        for (open, close) in [("!--", "-->"), ("![CDATA[", "]]>")] {
+        for (open, close) in [("!--", "-->"), ("![CDATA[", "]]>"), ("?", "?>")] {
             if let Some(inner) = rest.strip_prefix(open) {
-                rest = &inner[inner.find(close)? + close.len()..];
-                continue;
+                let Some(end) = inner.find(close) else {
+                    return broken();
+                };
+                rest = &inner[end + close.len()..];
+                continue 'next;
             }
         }
-        let Some(end) = rest.find('>') else {
-            break;
+        // Words that stand for others could hide a formula.
+        if rest.starts_with('!') {
+            return broken();
+        }
+        // A bracket in the value of an attribute ends nothing.
+        let mut quote = None;
+        let Some(end) = rest.bytes().position(|b| match quote {
+            Some(q) => {
+                if b == q {
+                    quote = None;
+                }
+                false
+            }
+            None => {
+                if matches!(b, b'"' | b'\'') {
+                    quote = Some(b);
+                }
+                b == b'>'
+            }
+        }) else {
+            return broken();
         };
         let tag = &rest[..end];
         let name = tag
@@ -2604,6 +2627,45 @@ fn odd_formula(text: &str) -> Option<String> {
         rest = &rest[stop..];
     }
     None
+}
+
+/// A part of a workbook as text, if a program would read it as XML; an
+/// error if it is in another encoding than UTF-8, where formulas could not
+/// be seen.
+fn xml_of(data: &[u8]) -> Option<Result<&str, ()>> {
+    const OTHERS: &[&[u8]] = &[
+        // UTF-16 and UTF-32, with and without a mark, and EBCDIC.
+        &[0xFF, 0xFE],
+        &[0xFE, 0xFF],
+        &[0, b'<'],
+        &[0, 0, 0xFE, 0xFF],
+        &[0, 0, 0, b'<'],
+        &[0x4C, 0x6F, 0xA7, 0x94],
+    ];
+    if OTHERS.iter().any(|o| data.starts_with(o)) {
+        return Some(Err(()));
+    }
+    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    if data.trim_ascii_start().first() != Some(&b'<') {
+        return None;
+    }
+    let Ok(text) = std::str::from_utf8(data) else {
+        return Some(Err(()));
+    };
+    let head = text.trim_start();
+    let head = head
+        .strip_prefix("<?xml")
+        .map_or("", |h| h.split("?>").next().unwrap_or(h));
+    let named = head.split_once("encoding").is_none_or(|(_, e)| {
+        let e = e.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '=' | '"' | '\''));
+        let e = e.split(['"', '\'']).next().unwrap_or(e);
+        e.eq_ignore_ascii_case("utf-8") || e.eq_ignore_ascii_case("us-ascii")
+    });
+    Some(if named && !text.contains('\0') {
+        Ok(text)
+    } else {
+        Err(())
+    })
 }
 
 /// The first function of a formula that is not known to be harmless, or a
@@ -2725,14 +2787,9 @@ fn check_workbook(
         if !types && !lower.ends_with(".rels") {
             // What cells calculate may fetch something as well, or send
             // what stands in the workbook somewhere.
-            if entry.data.contains(&b'<')
-                && !lower.ends_with("sharedstrings.xml")
-                && !["png", "jpeg", "jpg", "gif", "emf", "wmf", "bin"]
-                    .iter()
-                    .any(|e| lower.ends_with(&format!(".{e}")))
-            {
-                let text = std::str::from_utf8(&entry.data)
-                    .map_err(|_| refuse("is not written in UTF-8"))?;
+            // Names say nothing about what a part is, how it begins does.
+            if let Some(xml) = xml_of(&entry.data) {
+                let text = xml.map_err(|()| refuse("is not written in UTF-8"))?;
                 if let Some(name) = odd_formula(text) {
                     return Err(refuse(&format!(
                         "calculates with \"{}\", which Hieratic does not know as harmless",

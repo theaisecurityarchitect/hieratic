@@ -179,8 +179,8 @@ which run around it: `true` for three lines, a number from 2 to 10, or an
 object with `lines`, `margin` (the letter stands in the margin), `gap` (the
 distance to the text), `font`, `color` and `bold`. A quotation mark before
 the letter grows with it. The paragraph begins with text. Word has such
-letters in the text of the document only, not in text boxes, notes, headers
-and footers, and the first paragraph of a list entry cannot have one.
+letters in the text of the document only, not in tables, text boxes, notes,
+headers and footers, and the first paragraph of a list entry cannot have one.
 
 Word does not fit the letter to its lines; Hieratic does when the file is
 written, from the measures of the common fonts. With a font it does not know,
@@ -403,6 +403,7 @@ of a paragraph it stands in the line like a letter.
 | `fit` | With both: `"cover"` (default) fills the area and cuts off what is too much, `"contain"` shows everything, `"stretch"` distorts. |
 | `crop` | What is cut off first, in percent of the picture: `{"left": 10, "top": 5}`. Word keeps the whole picture, so the cut can be undone there. |
 | `alt` | A description for those who cannot see the picture. `"decorative": true` marks a picture that is passed over when the document is read aloud; such a picture has no `alt`. |
+| `name` | The name Word shows for the picture; in a [group](#groups) lines can lead to it. |
 | `align`, `above`, `below` | For a picture that is a block and stands in the text: where it stands, and the space around it. |
 | `stroke` | A line around the picture. |
 | `link` | Where a click on the picture leads: a web address, or `"#"` and a label of this document. |
@@ -556,7 +557,7 @@ is listed in the table of contents.
 The height of a shape that follows its content is an estimate until Word lays
 the text out, which it does when the file is opened. Programs other than Word
 may show the estimate. A box that is given a `height` keeps it, and text that
-does not fit is cut off there; a box too low for a single line is an error.
+does not fit is cut off there; a rectangle or an ellipse too low or too narrow for text is an error.
 
 ### Lines
 
@@ -593,7 +594,11 @@ element to another by their names:
 A line meets an element at the side that faces the other end, or at the one
 it names: `{"shape": "send", "side": "top"}`. The lines are drawn to where
 the elements stand; they do not follow when a shape is moved in Word.
-In a group sizes are lengths, and a shape with content needs a `height`.
+A line can lead to anything in the group with a `name` except other lines. It
+meets the outline of a polygon, a curve and the common named shapes, and other
+named shapes at the middle of a side of their box.
+In a group sizes are lengths. A shape with content needs a `width` and a
+`height`, and a line with an `angle` a `length`.
 `width` or `height` of the group brings all of it to size; text keeps
 its own. A group also takes `rotate`, `name`, `alt`, `decorative`, `link`,
 `align` and the properties of a floating picture. Groups lie in groups up to
@@ -1037,9 +1042,9 @@ page behind the text. A single drawing in front of the text has `"wrap":
 ```
 
 The first entry of the content can be a section with `"cover": true`. It takes
-the paper and the margins of the document, but of headers, footers, page
-numbers, line numbers, the border, the watermark and the background only what
-its own `page` says. The pages after it are counted from 1 (or from
+the paper and the margins of the document, also the one for binding, but of
+columns, `valign`, headers, footers, page numbers, line numbers, the border,
+the watermark and the background only what its own `page` says. The pages after it are counted from 1 (or from
 `number_start`), and the first of them is the one `first_header` and
 `first_footer` belong to. The field `page_count` still counts the cover. In
 Word the whole cover can be taken away under "Insert, Cover Page".

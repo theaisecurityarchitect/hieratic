@@ -320,6 +320,7 @@ impl Decode for Fill {
             Pattern::schema(defs),
             PictureFill::schema(defs),
             json!({ "type": "null" }),
+            json!({ "const": false }),
         ];
         defs.named("Fill", |_| {
             json!({
@@ -454,6 +455,28 @@ keyword! {
     }
 }
 
+/// What the document says about an end of a line: what stands there. Medu
+/// names the points themselves this way, which are taken for `from` and `to`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LineEnd(pub Tip);
+
+impl Decode for LineEnd {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        if v.is_array() {
+            cx.error_hint(
+                "where this line begins or ends is said twice",
+                "\"start\" and \"end\" as points are the same as \"from\" and \"to\"; use one of them",
+            );
+            return None;
+        }
+        Tip::decode(v, cx).map(Self)
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        json!({ "anyOf": [Tip::schema(defs), RelPoint::schema(defs)] })
+    }
+}
+
 impl Tip {
     /// Its name in the file.
     pub fn name(self) -> Option<&'static str> {
@@ -575,9 +598,9 @@ object! {
         /// Where a line ends.
         pub to: Option<End>,
         /// What stands at the beginning of a line: "arrow", "triangle", "stealth", "circle" or "diamond".
-        pub start: Tip,
+        pub start: LineEnd,
         /// What stands at the end of a line.
-        pub end: Tip,
+        pub end: LineEnd,
         /// The way a line takes: "straight", "elbow" (with right angles) or "curved".
         pub route: Route,
         /// The corners of a polygon, each as [x, y].
@@ -704,14 +727,8 @@ fn wrong(cx: &mut Cx, key: &str, message: impl Into<String>, hint: Option<&str>)
     cx.key(key, |cx| cx.error(message, hint.map(str::to_owned)));
 }
 
-/// Checks what shapes, lines and groups say about themselves.
-fn check_look(
-    name: Option<&str>,
-    alt: Option<&str>,
-    decorative: bool,
-    rotate: Option<f64>,
-    cx: &mut Cx,
-) {
+/// Checks the name of something drawn.
+pub(crate) fn check_name(name: Option<&str>, cx: &mut Cx) {
     if let Some(n) = name
         && (n.trim().is_empty()
             || n.chars().count() > 200
@@ -725,6 +742,17 @@ fn check_look(
             None,
         );
     }
+}
+
+/// Checks what shapes, lines and groups say about themselves.
+fn check_look(
+    name: Option<&str>,
+    alt: Option<&str>,
+    decorative: bool,
+    rotate: Option<f64>,
+    cx: &mut Cx,
+) {
+    check_name(name, cx);
     if alt.is_some_and(|a| a.chars().count() > 2000) {
         wrong(cx, "alt", "a description has at most 2000 characters", None);
     }
@@ -842,14 +870,14 @@ pub(crate) fn decode_shape(
     // What belongs to another shape is told apart from what is unknown.
     let mut names = Vec::new();
     ShapeSpec::field_names(&mut names);
-    let mut skip = vec!["type"];
+    let mut unknown = std::collections::HashSet::new();
     let given_keys: Vec<String> = map.keys().cloned().collect();
     for key in &given_keys {
         let k = key.replace('-', "_");
         if k == "type" || takes(tag, &k) {
             continue;
         }
-        skip.push(key);
+        unknown.insert(key.as_str());
         let owners: Vec<&str> = SHAPE_ELEMENTS
             .iter()
             .map(|(t, _)| *t)
@@ -858,7 +886,7 @@ pub(crate) fn decode_shape(
         cx.key(key, |cx| {
             if owners.is_empty() {
                 let own: Vec<&str> = names.iter().copied().filter(|n| takes(tag, n)).collect();
-                let hint = suggest(&k, &own);
+                let hint = cx.suggest(&k, &own);
                 cx.error(
                     format!("unknown property \"{}\" in {tag}", shorten(key)),
                     hint,
@@ -874,6 +902,14 @@ pub(crate) fn decode_shape(
     // Medu names the ends of a line "start" and "end"; as points they are
     // taken for "from" and "to".
     let mut map = std::borrow::Cow::Borrowed(map);
+    if !unknown.is_empty() {
+        map = std::borrow::Cow::Owned(
+            map.iter()
+                .filter(|(k, _)| !unknown.contains(k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        );
+    }
     if tag == "line" {
         for (old, new) in [("start", "from"), ("end", "to")] {
             if map.get(old).is_some_and(Value::is_array)
@@ -889,7 +925,7 @@ pub(crate) fn decode_shape(
     // it.
     let around = std::mem::replace(&mut cx.in_group, 0);
     cx.in_shape = true;
-    let spec: ShapeSpec = decode_map(map, cx, &skip);
+    let spec: ShapeSpec = decode_map(map, cx, &["type"]);
     cx.in_shape = false;
     cx.in_group = around;
     let given = [
@@ -919,6 +955,19 @@ pub(crate) fn decode_shape(
     if cx.in_group > 0
         && !spec.content.0.is_empty()
         && tag != "circle"
+        && spec.width.is_none()
+        && !matches!(tag, "polygon" | "curve")
+    {
+        wrong(
+            cx,
+            "width",
+            "in a group a shape with content needs a width",
+            Some("there is no column it could be as wide as"),
+        );
+    }
+    if cx.in_group > 0
+        && !spec.content.0.is_empty()
+        && tag != "circle"
         && !matches!(spec.height, Some(Width::Fixed(_)))
         && !matches!(tag, "polygon" | "curve")
     {
@@ -929,9 +978,17 @@ pub(crate) fn decode_shape(
             Some("Word does not fit the height of a shape in a group to its text"),
         );
     }
-    if let ("rect" | "textbox", Some(Width::Fixed(h)), Some(first)) =
-        (tag, spec.height, spec.content.0.first())
-    {
+    if let Some(first) = spec.content.0.first() {
+        // The text of something round stands in the largest box inside it.
+        let (w, h, share) = match tag {
+            "rect" | "textbox" => (spec.width, spec.height, 1.0),
+            "ellipse" => (spec.width, spec.height, std::f64::consts::FRAC_1_SQRT_2),
+            "circle" => {
+                let side = Width::Fixed(Length::pt(spec.radius.map_or(30.0, |r| r.0.0 * 2.0)));
+                (Some(side), Some(side), std::f64::consts::FRAC_1_SQRT_2)
+            }
+            _ => (None, None, 1.0),
+        };
         // Word shows nothing of a line that does not fit at all. Text
         // smaller than this is set on purpose, and says so.
         let line = match first {
@@ -939,13 +996,33 @@ pub(crate) fn decode_shape(
             Block::Par(p) => p.props.size.map_or(6.0, |s| s.0.0),
             _ => 0.0,
         };
-        let edges = spec.inset.map_or(2.0 * INSET, |s| s.top.0.0 + s.bottom.0.0);
-        if h.0 > 0.0 && h.0 - edges < line {
+        let edges = spec.inset.map_or([2.0 * INSET; 2], |s| {
+            [s.left.0.0 + s.right.0.0, s.top.0.0 + s.bottom.0.0]
+        });
+        let key = if tag == "circle" { "radius" } else { "height" };
+        if let Some(Width::Fixed(h)) = h
+            && h.0 > 0.0
+            && h.0 * share - edges[1] < line
+        {
             wrong(
                 cx,
-                "height",
+                key,
                 "this is too low for a line of text: Word would show none of it",
-                Some("make it higher, set \"inset\" to 0, or leave out \"height\""),
+                Some(if tag == "circle" {
+                    "make it larger, or set \"inset\" to 0"
+                } else {
+                    "make it higher, set \"inset\" to 0, or leave out \"height\""
+                }),
+            );
+        } else if let Some(Width::Fixed(w)) = w
+            && w.0 > 0.0
+            && w.0 * share - edges[0] < line.min(6.0)
+        {
+            wrong(
+                cx,
+                if tag == "circle" { "radius" } else { "width" },
+                "this is too narrow for text",
+                Some("make it wider, or set \"inset\" to 0"),
             );
         }
     }
@@ -1182,6 +1259,14 @@ fn line_form(spec: &ShapeSpec, cx: &mut Cx) -> Option<Form> {
             );
         }
         match spec.length {
+            None if cx.in_group > 0 => {
+                wrong(
+                    cx,
+                    "angle",
+                    "in a group a line with a direction needs a length",
+                    Some("add \"length\": there is no column it could be as long as"),
+                );
+            }
             Some(Width::Auto | Width::Fraction(_)) => {
                 wrong(
                     cx,
@@ -1409,6 +1494,10 @@ impl Shape {
             Form::Outline(_, _, (own_w, own_h)) => {
                 let ratio = |a: f64, b: f64| if b > 0.0 { a / b } else { 0.0 };
                 let (w, h) = match (w, h) {
+                    // A straight line has no width or no height to bring
+                    // to size.
+                    (Some(_), None) if *own_w <= 0.0 => (*own_w, *own_h),
+                    (None, Some(_)) if *own_h <= 0.0 => (*own_w, *own_h),
                     (None, None) => (*own_w, *own_h),
                     (Some(w), None) => (w, w * ratio(*own_h, *own_w)),
                     (None, Some(h)) => (h * ratio(*own_w, *own_h), h),
@@ -1466,6 +1555,21 @@ impl Shape {
         self.spec.inset.map_or([INSET; 4], |s| {
             [s.left.0.0, s.top.0.0, s.right.0.0, s.bottom.0.0]
         })
+    }
+
+    /// Whether something stands at the ends of the line.
+    pub fn has_tips(&self) -> bool {
+        self.spec.start.0 != Tip::None || self.spec.end.0 != Tip::None
+    }
+
+    /// Whether left and right, and top and bottom, change places.
+    pub fn mirrored(&self) -> (bool, bool) {
+        match self.spec.flip {
+            None => (false, false),
+            Some(Flip::Horizontal) => (true, false),
+            Some(Flip::Vertical) => (false, true),
+            Some(Flip::Both) => (true, true),
+        }
     }
 
     /// Whether text stands in the middle if nothing is said.
@@ -1722,7 +1826,7 @@ impl Part {
         match self {
             Self::Shape(s) => s.spec.name.as_deref(),
             Self::Group(g) => g.spec.name.as_deref(),
-            Self::Picture(_) => None,
+            Self::Picture(p) => p.image.name.as_deref(),
         }
     }
 
@@ -1761,10 +1865,27 @@ impl Part {
         let holds = match self {
             Self::Shape(s) => match &s.form {
                 Form::Outline(items, corner, size) => curve::holds(items, *corner, *size),
-                _ => MIDDLES,
+                Form::Preset(name) => preset_sides(name, w, h),
+                Form::Line(_) => MIDDLES,
             },
             _ => MIDDLES,
         };
+        let (across, down) = match self {
+            Self::Shape(s) => s.mirrored(),
+            _ => (false, false),
+        };
+        let mut holds = holds.map(|(x, y)| {
+            (
+                if across { 1.0 - x } else { x },
+                if down { 1.0 - y } else { y },
+            )
+        });
+        if across {
+            holds.swap(1, 3);
+        }
+        if down {
+            holds.swap(0, 2);
+        }
         let middle = Point::new(at.x + w / 2.0, at.y + h / 2.0);
         let (sin, cos) = self.turn().to_radians().sin_cos();
         // `holds` gives the top, the left, the bottom and the right.
@@ -1780,6 +1901,38 @@ impl Part {
 
 /// The middles of the sides of a box: top, left, bottom, right.
 const MIDDLES: [(f64, f64); 4] = [(0.5, 0.0), (0.0, 0.5), (0.5, 1.0), (1.0, 0.5)];
+
+/// Where a line meets the sides of a named shape that does not reach the
+/// middles of its box, in the order of [`MIDDLES`].
+fn preset_sides(name: &str, w: f64, h: f64) -> [(f64, f64); 4] {
+    let short = w.min(h);
+    let (w, h) = (w.max(0.1), h.max(0.1));
+    let level = |left: f64, right: f64| [(0.5, 0.0), (left, 0.5), (0.5, 1.0), (right, 0.5)];
+    let slim = |on: bool| if on { 0.25 } else { 0.0 };
+    match name {
+        "triangle" | "flowChartExtract" | "flowChartMerge" => level(0.25, 0.75),
+        "rtTriangle" => [(0.5, 0.5), (0.0, 0.5), (0.5, 1.0), (0.5, 0.5)],
+        "pentagon" => level(0.036, 0.964),
+        "star5" => [(0.5, 0.0), (0.154, 0.5), (0.5, 0.764), (0.846, 0.5)],
+        "heart" => [(0.5, 0.25), (0.046, 0.5), (0.5, 1.0), (0.954, 0.5)],
+        "chevron" => level((short / 2.0 / w).min(0.5), 1.0),
+        "parallelogram" | "trapezoid" => {
+            let cut = short / 8.0 / w;
+            level(cut, 1.0 - cut)
+        }
+        "flowChartInputOutput" | "flowChartManualOperation" => level(0.1, 0.9),
+        // The shaft of an arrow is half as thick as its head.
+        "rightArrow" | "leftArrow" => {
+            let cut = slim(w > h);
+            [(0.5, cut), (0.0, 0.5), (0.5, 1.0 - cut), (1.0, 0.5)]
+        }
+        "upArrow" | "downArrow" => {
+            let cut = slim(h > w);
+            level(cut, 1.0 - cut)
+        }
+        _ => MIDDLES,
+    }
+}
 
 /// The side that looks in this direction.
 fn looks(dx: f64, dy: f64) -> Side {
@@ -1872,8 +2025,14 @@ pub(crate) fn decode_group(
     let mut max = Point::ZERO;
     for part in &spec.elements.0 {
         let (at, (w, h)) = part.area();
-        min = Point::new(min.x.min(at.x), min.y.min(at.y));
-        max = Point::new(max.x.max(at.x + w), max.y.max(at.y + h));
+        // What is turned takes another box, around the same middle.
+        let (sin, cos) = part.turn().to_radians().sin_cos();
+        let near = |v: f64| if v.abs() < 1.0e-9 { 0.0 } else { v.abs() };
+        let wide = w * near(cos) + h * near(sin);
+        let high = w * near(sin) + h * near(cos);
+        let (left, top) = (at.x + (w - wide) / 2.0, at.y + (h - high) / 2.0);
+        min = Point::new(min.x.min(left), min.y.min(top));
+        max = Point::new(max.x.max(left + wide), max.y.max(top + high));
     }
     let size = (max.x - min.x, max.y - min.y);
     if size.0 > 10.0 * MAX_SIDE
@@ -1903,9 +2062,11 @@ pub(crate) fn decode_group(
 /// Leads the lines of a group to the elements they name.
 fn join(parts: &mut [Part], cx: &mut Cx) {
     let mut known: std::collections::BTreeMap<String, Option<[Point; 4]>> = Default::default();
+    let mut lines = std::collections::BTreeSet::new();
     for part in parts.iter() {
         if let Some(name) = part.name() {
             if matches!(part, Part::Shape(s) if s.tag == "line") {
+                lines.insert(name.to_owned());
                 continue;
             }
             // Two of a name cannot be told apart.
@@ -1916,6 +2077,10 @@ fn join(parts: &mut [Part], cx: &mut Cx) {
         }
     }
     for (i, part) in parts.iter_mut().enumerate() {
+        // More problems are not shown, and each costs a look at all names.
+        if cx.full() || cx.check_time() {
+            return;
+        }
         let Part::Shape(line) = part else { continue };
         if line.tag != "line" {
             continue;
@@ -1938,10 +2103,15 @@ fn join(parts: &mut [Part], cx: &mut Cx) {
                             Some((Some(*sides), middle, at.side))
                         }
                         other => {
-                            let names: Vec<&str> = known.keys().map(String::as_str).collect();
-                            let hint = suggest(&at.shape, &names).or_else(|| {
-                                Some("give the element a \"name\" in the same group".into())
-                            });
+                            let names: Vec<&str> =
+                                known.keys().take(1000).map(String::as_str).collect();
+                            let hint = if lines.contains(&at.shape) {
+                                Some("a line cannot lead to another line".into())
+                            } else {
+                                suggest(&at.shape, &names).or_else(|| {
+                                    Some("give the element a \"name\" in the same group".into())
+                                })
+                            };
                             let twice = other.is_some();
                             cx.index(i, |cx| {
                                 cx.key(key, |cx| {

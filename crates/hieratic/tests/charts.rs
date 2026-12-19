@@ -557,6 +557,38 @@ fn a_workbook_that_is_more_than_numbers_is_refused() {
             );
         }
     }
+    // Brackets in attributes, names that promise something else, and
+    // encodings in which formulas could not be seen.
+    let hidden = "<x><f y=\">\">WEBSERVICE(A1)</f></x>";
+    for (name, text, piece) in [
+        ("xl/worksheets/sheet1.xml", hidden, "calculates with"),
+        (
+            "xl/worksheets/sheet1.xml",
+            "<x><f y='/>'>WEBSERVICE(A1)</f></x>",
+            "calculates with",
+        ),
+        (
+            "xl/worksheets/my-sharedstrings.xml",
+            hidden,
+            "calculates with",
+        ),
+        ("xl/worksheets/sheet1.png", hidden, "calculates with"),
+        ("xl/worksheets/sheet1.bin", hidden, "calculates with"),
+        (
+            "xl/worksheets/sheet1.xml",
+            "<!DOCTYPE x [<!ENTITY a \"<f>WEBSERVICE(A1)</f>\">]><x>&a;</x>",
+            "calculates with",
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-7\"?><x>+ADw-f+AD4-WEBSERVICE(A1)+ADw-/f+AD4-</x>",
+            "UTF-8",
+        ),
+        ("xl/worksheets/sheet1.xml", "<\0x\0>\0<\0f\0>\0W\0", "UTF-8"),
+        ("xl/worksheets/sheet1.xml", "<x><f y=\"", "calculates with"),
+    ] {
+        check("t", &own(), BOOK, &workbook(&[(name, text)]), piece);
+    }
     let panes = rels("webextensiontaskpanes", "t.xml", "");
     check(
         "t",
