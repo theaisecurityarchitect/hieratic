@@ -549,6 +549,20 @@ fn words(x: Xml, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// The parts of a date: a year, a month and a day, each once.
+fn date_parts(x: Xml) -> Vec<DatePart> {
+    let mut out: Vec<DatePart> = Vec::with_capacity(3);
+    for part in children(x).filter_map(date_part) {
+        if !out.iter().any(|p| p.part == part.part) {
+            out.push(part);
+        }
+        if out.len() == 3 {
+            break;
+        }
+    }
+    out
+}
+
 fn date_part(x: Xml) -> Option<DatePart> {
     let part = match x.attribute("name")? {
         "year" => 'y',
@@ -617,7 +631,7 @@ impl<'a> Reader<'a> {
                 ),
                 "names" => Node::Names(Box::new(self.names(c, depth)?), format(c)),
                 "date" => {
-                    let parts: Vec<DatePart> = children(c).filter_map(date_part).collect();
+                    let parts = date_parts(c);
                     let shown = match c.attribute("date-parts") {
                         Some("year") => 1,
                         Some("year-month") => 2,
@@ -815,7 +829,7 @@ fn own(x: Xml) -> Own {
             }
             "date" => {
                 if let Some(form) = c.attribute("form") {
-                    let parts = children(c).filter_map(date_part).collect();
+                    let parts = date_parts(c);
                     out.dates
                         .insert(form.to_owned(), (parts, text(c, "delimiter")));
                 }

@@ -298,18 +298,60 @@ fn genre_of(kind: &str, german: bool) -> Option<&'static str> {
 
 /// Makes works from the entries of a BibTeX file. `german` is about the few
 /// words that are added.
-pub fn from_bibtex(entries: Vec<RawEntry>, german: bool, notes: &mut Vec<String>) -> Vec<Work> {
+pub fn from_bibtex(
+    entries: Vec<RawEntry>,
+    german: bool,
+    notes: &mut Vec<String>,
+    budget: &mut Budget,
+) -> Result<Vec<Work>, String> {
     // Entries may take what they lack from other ones.
     let mut by_key: BTreeMap<String, usize> = BTreeMap::new();
     for (i, e) in entries.iter().enumerate() {
         by_key.entry(e.key.to_lowercase()).or_insert(i);
     }
-    (0..entries.len())
-        .filter_map(|i| {
-            let from = parents(i, &entries, &by_key);
-            work(&entries[i], &from, german, notes)
-        })
-        .collect()
+    let mut out = Vec::new();
+    for (i, entry) in entries.iter().enumerate() {
+        let from = parents(i, &entries, &by_key);
+        if let Some(work) = work(entry, &from, german, notes) {
+            budget.take(&work)?;
+            out.push(work);
+        }
+    }
+    Ok(out)
+}
+
+/// What the works of a document may take together. Entries can take fields
+/// from others, so a small file can make much text.
+#[derive(Debug, Clone, Copy)]
+pub struct Budget {
+    text: usize,
+    names: usize,
+    until: Option<std::time::Instant>,
+}
+
+impl Budget {
+    /// For one document, until a point in time if there is one.
+    pub fn new(until: Option<std::time::Instant>) -> Self {
+        Self {
+            text: 48 << 20,
+            names: 500_000,
+            until,
+        }
+    }
+
+    /// Counts a work.
+    fn take(&mut self, work: &Work) -> Result<(), String> {
+        let text: usize = work.texts.values().map(String::len).sum();
+        let names: usize = work.names.values().map(Vec::len).sum();
+        match (self.text.checked_sub(text), self.names.checked_sub(names)) {
+            (Some(text), Some(names)) => (self.text, self.names) = (text, names),
+            _ => return Err("the works hold more text or names than a document may have".into()),
+        }
+        if self.until.is_some_and(|u| std::time::Instant::now() > u) {
+            return Err("reading the literature takes too long".into());
+        }
+        Ok(())
+    }
 }
 
 /// How an entry is related to another one it takes fields from.
@@ -1026,7 +1068,7 @@ impl Work {
             match key.as_str() {
                 "id" | "key" | "citation-key" => {
                     let id = match v {
-                        Value::String(s) => Some(s.clone()),
+                        Value::String(s) => Some(s.trim().to_owned()),
                         Value::Number(n) => Some(n.to_string()),
                         _ => None,
                     };
@@ -1187,7 +1229,12 @@ pub const MAX_WORKS: usize = 20_000;
 ///
 /// What could not be read in a list of works is told in `notes`, and the
 /// rest is used: such files are made by other programs.
-pub fn file(data: &[u8], german: bool, notes: &mut Vec<String>) -> Result<Vec<Work>, String> {
+pub fn file(
+    data: &[u8],
+    german: bool,
+    notes: &mut Vec<String>,
+    budget: &mut Budget,
+) -> Result<Vec<Work>, String> {
     let text = std::str::from_utf8(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data))
         .map_err(|_| "the file is not UTF-8 text".to_owned())?;
     if !text.trim_start().starts_with(['[', '{']) {
@@ -1195,7 +1242,7 @@ pub fn file(data: &[u8], german: bool, notes: &mut Vec<String>) -> Result<Vec<Wo
         if !start.is_empty() && !start.starts_with('%') && !text.contains('@') {
             return Err("this is neither BibTeX nor a list of works as JSON".into());
         }
-        return bibtex(text, german, notes);
+        return bibtex(text, german, notes, budget);
     }
     let value: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
     let items = match &value {
@@ -1214,12 +1261,23 @@ pub fn file(data: &[u8], german: bool, notes: &mut Vec<String>) -> Result<Vec<Wo
     }
     let mut out = Vec::with_capacity(items.len());
     let mut first = None;
+    let mut full = None;
     for (i, v) in items.iter().enumerate() {
         let mut cx = Cx::new(16, 100_000);
         cx.index(i, |cx| match v {
-            Value::Object(m) => out.extend(Work::read(m, false, cx)),
+            Value::Object(m) => {
+                if let Some(work) = Work::read(m, false, cx) {
+                    match budget.take(&work) {
+                        Ok(()) => out.push(work),
+                        Err(e) => full = Some(e),
+                    }
+                }
+            }
             _ => cx.expected("a work as an object", v),
         });
+        if let Some(e) = full {
+            return Err(e);
+        }
         for problem in cx.finish() {
             let text = problem.to_string();
             first.get_or_insert_with(|| text.clone());
@@ -1234,6 +1292,11 @@ pub fn file(data: &[u8], german: bool, notes: &mut Vec<String>) -> Result<Vec<Wo
 }
 
 /// Reads literature written as BibTeX.
-pub fn bibtex(text: &str, german: bool, notes: &mut Vec<String>) -> Result<Vec<Work>, String> {
-    Ok(from_bibtex(super::bibtex::parse(text)?, german, notes))
+pub fn bibtex(
+    text: &str,
+    german: bool,
+    notes: &mut Vec<String>,
+    budget: &mut Budget,
+) -> Result<Vec<Work>, String> {
+    from_bibtex(super::bibtex::parse(text)?, german, notes, budget)
 }

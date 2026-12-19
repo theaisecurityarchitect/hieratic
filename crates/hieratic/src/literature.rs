@@ -31,20 +31,28 @@ pub enum Source {
 
 /// The sources of a document.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Sources(pub Vec<Source>);
+pub struct Sources {
+    /// The sources in their order.
+    pub all: Vec<Source>,
+    /// Whether there is one, written without a list around it.
+    pub single: bool,
+}
 
 impl Sources {
     fn read(&mut self, v: &Value, cx: &mut Cx) {
         match v {
-            Value::String(s) if s.trim_start().starts_with(['@', '%']) => {
-                self.0.push(Source::Text(s.clone()));
+            // A file handed over under such a name is meant before text.
+            Value::String(s)
+                if s.trim_start().starts_with(['@', '%']) && cx.pictures.files.get(s).is_none() =>
+            {
+                self.all.push(Source::Text(s.clone()));
             }
-            Value::String(s) => self.0.push(Source::File(s.clone())),
+            Value::String(s) => self.all.push(Source::File(s.clone())),
             Value::Object(_) => {
                 if cx.count_element()
                     && let Some(work) = Work::decode(v, cx)
                 {
-                    self.0.push(Source::Work(Box::new(work)));
+                    self.all.push(Source::Work(Box::new(work)));
                 }
             }
             _ => cx.expected("the name of a file, a work or text in BibTeX", v),
@@ -68,7 +76,10 @@ impl Decode for Sources {
                     cx.index(i, |cx| out.read(item, cx));
                 }
             }
-            v => out.read(v, cx),
+            v => {
+                out.single = true;
+                out.read(v, cx);
+            }
         }
         Some(out)
     }
@@ -298,9 +309,9 @@ pub struct Cited {
 /// What happens in the text that counts for the numbers of notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
-    /// A footnote begins.
-    Note,
-    /// A citation, in the text or in a note.
+    /// A footnote begins, or an endnote if `true`.
+    Note(bool),
+    /// A citation, in the text or in the note that began last.
     Cite(usize, bool),
 }
 
@@ -333,6 +344,19 @@ impl Cite {
                 cx.key("to", |cx| cx.error("the citation names no work", None));
             }
             _ => {}
+        }
+        if !matches!(cite.show, CiteShow::Normal | CiteShow::Prose)
+            && cite.to.0.iter().any(|i| i.locator.is_some())
+        {
+            cx.key("show", |cx| {
+                cx.error_hint(
+                    format!(
+                        "a citation that shows \"{}\" does not show a place in the work",
+                        cite.show.word()
+                    ),
+                    "remove \"locator\", or write the place into \"suffix\"",
+                );
+            });
         }
         for item in &cite.to.0 {
             for (key, text) in [
@@ -428,6 +452,7 @@ impl Bibliography {
         block: &mut BibliographyBlock,
         path: &str,
         lang: Option<&str>,
+        starts: [u32; 2],
         cx: &mut Cx,
     ) -> Option<Literature> {
         let before = cx.problem_count();
@@ -468,10 +493,17 @@ impl Bibliography {
         // Every citation names a work that is there.
         for (path, key) in std::mem::take(&mut cx.cited) {
             if !keys.contains_key(&key) {
-                let names = works.iter().take(2000).map(|w| w.key.as_str());
-                let hint = crate::decode::closest(&key, names)
-                    .map(|n| format!("did you mean \"{n}\"?"))
-                    .or_else(|| Some("add the work to the \"sources\" of the bibliography".into()));
+                // Hints are worked out only for problems that are shown.
+                let hint = if cx.full() {
+                    None
+                } else {
+                    let names = works.iter().take(2000).map(|w| w.key.as_str());
+                    crate::decode::closest(&key, names)
+                        .map(|n| format!("did you mean \"{n}\"?"))
+                        .or_else(|| {
+                            Some("add the work to the \"sources\" of the bibliography".into())
+                        })
+                };
                 cx.error_at(
                     path,
                     format!("no source has the key \"{}\"", shorten(&key)),
@@ -495,23 +527,37 @@ impl Bibliography {
         let cites = std::mem::take(&mut cx.cites);
         let mut note_of = vec![None; cites.len()];
         let mut inside = vec![false; cites.len()];
-        let mut count = 0;
+        let mut at_end = vec![false; cites.len()];
+        // The number of the last footnote, and of the last endnote.
+        let mut counts = starts.map(|s| (s as usize).saturating_sub(1));
+        let mut end = false;
+        // The order of the citations in the text. They may have been read
+        // in another one.
+        let mut order = Vec::with_capacity(cites.len());
         for event in std::mem::take(&mut cx.note_events) {
             match event {
-                Event::Note => count += 1,
+                Event::Note(is_end) => {
+                    end = is_end;
+                    counts[usize::from(end)] += 1;
+                }
                 Event::Cite(i, in_note) => {
                     let Some(cite) = cites.get(i) else { continue };
+                    order.push(i);
                     inside[i] = in_note;
-                    if !in_note && style.notes && cite.makes_note() {
-                        count += 1;
+                    if in_note {
+                        at_end[i] = end;
+                        note_of[i] = Some(counts[usize::from(end)]);
+                    } else if style.notes && cite.makes_note() {
+                        counts[0] += 1;
+                        note_of[i] = Some(counts[0]);
                     }
-                    note_of[i] = (in_note || style.notes && cite.makes_note()).then_some(count);
                 }
             }
         }
         let mut list: Vec<Citation> = Vec::with_capacity(cites.len());
         let mut owners = Vec::with_capacity(cites.len());
-        for (i, cite) in cites.iter().enumerate() {
+        for i in order {
+            let cite = &cites[i];
             let items: Vec<Item> = cite
                 .to
                 .0
@@ -537,9 +583,18 @@ impl Bibliography {
                 CiteShow::None => Show::Nothing,
             };
             let mut add = |show, names| {
+                let mut items = items.clone();
+                // What stands around the names belongs to the note.
+                if names {
+                    for item in &mut items {
+                        item.prefix.clear();
+                        item.suffix.clear();
+                    }
+                }
                 list.push(Citation {
-                    items: items.clone(),
+                    items,
                     note: note_of[i],
+                    at_end: at_end[i],
                     show,
                 });
                 owners.push((i, names));
@@ -629,7 +684,17 @@ fn read_works(
     until: Option<Instant>,
     cx: &mut Cx,
 ) {
-    for (i, source) in sources.0.iter().enumerate() {
+    let mut budget = import::Budget::new(until);
+    // Reports a problem at one of the sources.
+    let single = sources.single;
+    let at = |cx: &mut Cx, i: usize, f: &mut dyn FnMut(&mut Cx)| {
+        if single {
+            f(cx);
+        } else {
+            cx.index(i, |cx| f(cx));
+        }
+    };
+    for (i, source) in sources.all.iter().enumerate() {
         if until.is_some_and(|u| Instant::now() > u) {
             cx.error("reading the literature takes too long", None);
             return;
@@ -639,11 +704,17 @@ fn read_works(
         let mut left_out = Vec::new();
         let found = match source {
             Source::Work(work) => Ok(vec![(**work).clone()]),
-            Source::Text(text) => import::bibtex(text, german, &mut left_out),
+            Source::Text(text) => match import::bibtex(text, german, &mut left_out, &mut budget) {
+                Ok(found) if found.is_empty() => Err(
+                    "this text holds no entry of BibTeX, and no file of this name was handed over"
+                        .into(),
+                ),
+                found => found,
+            },
             Source::File(name) => match cx.pictures.files.get(name) {
-                Some(data) => import::file(&data.clone(), german, &mut left_out),
+                Some(data) => import::file(&data.clone(), german, &mut left_out, &mut budget),
                 None => {
-                    cx.index(i, |cx| {
+                    at(cx, i, &mut |cx| {
                         cx.error_hint(
                             format!("no file named \"{}\" was handed over", shorten(name)),
                             "hand it over under this name: --file on the command line, Files in the library",
@@ -657,7 +728,7 @@ fn read_works(
             Ok(found) => {
                 for work in found {
                     if keys.contains_key(&work.key) {
-                        cx.index(i, |cx| {
+                        at(cx, i, &mut |cx| {
                             cx.error(
                                 format!(
                                     "the key \"{}\" is there for more than one work",
@@ -672,7 +743,7 @@ fn read_works(
                     works.push(work);
                 }
             }
-            Err(e) => cx.index(i, |cx| cx.error(e, None)),
+            Err(e) => at(cx, i, &mut |cx| cx.error(e.clone(), None)),
         }
         if works.len() > import::MAX_WORKS {
             cx.error(

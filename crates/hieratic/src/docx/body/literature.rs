@@ -87,8 +87,8 @@ impl Body<'_> {
         // of a note the text has its own.
         let mut shorter = None;
         if literature.in_notes
-            && let Some(Inl::Text(t)) = next
-            && t.starts_with(['.', ',', ';', ':'])
+            && let Some(next) = next
+            && goes_on(next)
             && let Some(cut) = runs.last().and_then(|r| r.text.strip_suffix('.'))
         {
             let mut runs = runs.clone();
@@ -232,6 +232,26 @@ impl Body<'_> {
     }
 }
 
+/// What a citation shows in the line it stands in, as plain text.
+pub(super) fn words(doc: &crate::model::Document, c: &Cited, out: &mut String) {
+    let Some(literature) = &doc.derived.literature else {
+        return;
+    };
+    let Some((runs, names)) = literature.cites.get(c.serial) else {
+        return;
+    };
+    let shown = if c.cite.show == CiteShow::None {
+        return;
+    } else if literature.notes.contains_key(&c.serial) {
+        names.as_deref().unwrap_or_default()
+    } else {
+        runs
+    };
+    for run in shown {
+        out.push_str(&run.text);
+    }
+}
+
 /// The works as Word keeps them: the part, and the one that names it.
 pub fn sources(works: &[Work]) -> (String, String) {
     let mut x = Xml::new();
@@ -334,7 +354,10 @@ fn source(x: &mut Xml, work: &Work, order: usize) {
         leaf(
             x,
             "Year",
-            Some(date.words.clone().unwrap_or_else(|| day.year.to_string())),
+            // Word takes a year for a number after Christ.
+            date.words
+                .clone()
+                .or_else(|| (day.year > 0).then(|| day.year.to_string())),
         );
         if date.words.is_none() && (1..=12).contains(&day.month) {
             leaf(x, "Month", Some(day.month.to_string()));
@@ -344,7 +367,8 @@ fn source(x: &mut Xml, work: &Work, order: usize) {
         }
     }
     if let Some(date) = work.dates.get("accessed").filter(|d| d.words.is_none()) {
-        leaf(x, "YearAccessed", Some(date.from.year.to_string()));
+        let year = date.from.year;
+        leaf(x, "YearAccessed", (year > 0).then(|| year.to_string()));
         if (1..=12).contains(&date.from.month) {
             leaf(x, "MonthAccessed", Some(date.from.month.to_string()));
             if date.from.day > 0 {
@@ -370,9 +394,23 @@ fn source(x: &mut Xml, work: &Work, order: usize) {
         ("URL", "URL"),
         ("DOI", "DOI"),
     ] {
-        leaf(x, name, text(variable));
+        let text = text(variable).filter(|t| {
+            // An address is one a link could have.
+            name != "URL" || link_address(t).is_ok()
+        });
+        leaf(x, name, text);
     }
     leaf(x, "StandardNumber", text("ISBN").or_else(|| text("ISSN")));
     leaf(x, "RefOrder", Some(order.to_string()));
     x.close("b:Source");
+}
+
+/// Whether a sentence goes on with this: with a small letter or a sign
+/// that does not begin one.
+fn goes_on(next: &Inl) -> bool {
+    let text = crate::model::Inline(vec![next.clone()]).plain();
+    text.trim_start()
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_lowercase() || ".,;:)]!?–—".contains(c))
 }

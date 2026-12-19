@@ -207,7 +207,7 @@ pub struct Cx<'a> {
 type Done<T> = Result<T, String>;
 
 /// How deep elements and macros may be nested while writing.
-const MAX_DEPTH: usize = 256;
+const MAX_DEPTH: usize = 100;
 
 /// What persons are told apart by.
 pub fn person_key(p: &Person) -> String {
@@ -267,15 +267,19 @@ impl<'a> Cx<'a> {
         run
     }
 
+    /// Counts a step into what is nested. The stack is not endless.
+    fn deeper(&self) -> Done<()> {
+        let mut state = self.state.borrow_mut();
+        state.depth += 1;
+        if state.depth > MAX_DEPTH {
+            return Err("the citation style is nested too deep".into());
+        }
+        Ok(())
+    }
+
     /// Writes elements one after the other.
     pub fn nodes(&self, nodes: &[Node], delimiter: &str) -> Done<Out> {
-        {
-            let mut state = self.state.borrow_mut();
-            state.depth += 1;
-            if state.depth > MAX_DEPTH {
-                return Err("the citation style is nested too deep".into());
-            }
-        }
+        self.deeper()?;
         let mut out = Out::default();
         for node in nodes {
             let one = self.node(node, delimiter)?;
@@ -1035,7 +1039,9 @@ impl<'a> Cx<'a> {
             let one = match node {
                 Node::Names(inner, format) => {
                     let look = if inner.bare { look } else { &**inner };
+                    self.deeper()?;
                     let mut one = self.names(inner, look, true)?;
+                    self.state.borrow_mut().depth -= 1;
                     one.runs = self.finish(one.runs, format);
                     one
                 }

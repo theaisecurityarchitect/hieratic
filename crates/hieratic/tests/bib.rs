@@ -25,7 +25,13 @@ fn style(name: &str) -> csl::Style {
 }
 
 fn works() -> Vec<Work> {
-    import::bibtex(SOURCES, false, &mut Vec::new()).unwrap()
+    import::bibtex(
+        SOURCES,
+        false,
+        &mut Vec::new(),
+        &mut import::Budget::new(None),
+    )
+    .unwrap()
 }
 
 /// Cites works by their keys, joined by spaces.
@@ -47,6 +53,7 @@ fn cited(style: &csl::Style, lang: &str, region: Option<&str>, cites: &[&str]) -
                 })
                 .collect(),
             note: style.notes.then_some(i + 1),
+            at_end: false,
             show: Show::Normal,
         })
         .collect();
@@ -75,7 +82,7 @@ fn bibtex_is_read() {
           year = 1999, note={50\% \& more --- {\ss} \'{e} \"o \c{c} \v{s} $x^2$})
         @misc{two, title={x}, date={2020-03/2021}, url={http://a.b/c_d~e}}"#,
         false,
-        &mut Vec::new(),
+        &mut Vec::new(), &mut import::Budget::new(None)
     )
     .unwrap();
     assert_eq!(works.len(), 2);
@@ -102,7 +109,7 @@ fn broken_bibtex_is_told_where() {
         "@book{a title={x}}",
         "@book{a, title={x} year=3}",
     ] {
-        match import::bibtex(text, false, &mut Vec::new()) {
+        match import::bibtex(text, false, &mut Vec::new(), &mut import::Budget::new(None)) {
             Err(e) => assert!(e.contains("line"), "{text}: {e}"),
             Ok(works) => assert!(works.len() <= 1, "{text}"),
         }
@@ -116,6 +123,7 @@ fn names_are_split() {
             &format!("@book{{a, author={{{s}}}}}"),
             false,
             &mut Vec::new(),
+            &mut import::Budget::new(None),
         )
         .unwrap();
         let p = w[0].names["author"][0].clone();
@@ -197,6 +205,7 @@ fn names_in_the_text_are_no_notes() {
             ..Item::default()
         }],
         note,
+        at_end: false,
         show,
     };
     let list = [
@@ -317,7 +326,13 @@ fn many_works_alike_are_told_apart_in_time() {
             "@book{{k{i}, author={{Ann Alike and Bea Alike and Cy Alike and Dee Alike}}, title={{T {i}}}, year=2000}}"
         );
     }
-    let works = import::bibtex(&text, false, &mut Vec::new()).unwrap();
+    let works = import::bibtex(
+        &text,
+        false,
+        &mut Vec::new(),
+        &mut import::Budget::new(None),
+    )
+    .unwrap();
     for (name, _) in STYLES {
         let style = style(name);
         let lang = Language::new(&style, "en", None);
@@ -328,6 +343,7 @@ fn many_works_alike_are_told_apart_in_time() {
                     ..Item::default()
                 }],
                 note: Some(work),
+                at_end: false,
                 show: Show::Normal,
             })
             .collect();
@@ -413,6 +429,7 @@ fn write_all(style: &csl::Style, works: &[Work], lang: &str) {
                 })
                 .collect(),
             note: Some(i),
+            at_end: false,
             show,
         })
         .collect();
@@ -460,7 +477,12 @@ fn odd_sources_do_no_harm() {
     let mut r = Random(0x1234_5678_9abc_def1);
     for i in 0..3000 {
         let text = changed(SOURCES, &bits, &mut r);
-        if let Ok(works) = import::bibtex(&text, i % 2 == 0, &mut Vec::new()) {
+        if let Ok(works) = import::bibtex(
+            &text,
+            i % 2 == 0,
+            &mut Vec::new(),
+            &mut import::Budget::new(None),
+        ) {
             write_all(
                 &styles[i % styles.len()],
                 &works,
@@ -539,7 +561,12 @@ fn odd_dates_names_and_numbers_do_no_harm() {
                 json!({ "key": "a", "type": import::KINDS[r.next(import::KINDS.len())] });
             work[*key] = v.clone();
             let text = json!([work]).to_string();
-            if let Ok(works) = import::file(text.as_bytes(), false, &mut Vec::new()) {
+            if let Ok(works) = import::file(
+                text.as_bytes(),
+                false,
+                &mut Vec::new(),
+                &mut import::Budget::new(None),
+            ) {
                 for (name, _) in STYLES {
                     write_all(&style(name), &works, "en");
                 }
@@ -551,7 +578,7 @@ fn odd_dates_names_and_numbers_do_no_harm() {
 // -- What a review found -----------------------------------------------------
 
 fn bib(text: &str) -> Vec<Work> {
-    import::bibtex(text, false, &mut Vec::new()).unwrap()
+    import::bibtex(text, false, &mut Vec::new(), &mut import::Budget::new(None)).unwrap()
 }
 
 /// All works cited together, and the list, in a style.
@@ -564,6 +591,7 @@ fn all_of(works: &[Work], style: &csl::Style, lang: &str, show: Show) -> (String
             })
             .collect(),
         note: None,
+        at_end: false,
         show,
     }];
     let lang = Language::new(style, lang, None);
@@ -782,6 +810,7 @@ fn particles_that_drop() {
             {"id":"b","type":"book","title":"U","issued":2000,"author":[{"family":"Gogh","given":"Vincent","non-dropping-particle":"van"}]}]"#,
         false,
         &mut notes,
+        &mut import::Budget::new(None),
     )
     .unwrap();
     let (cited, list) = all_of(&works, &style("author-date"), "en", Show::Normal);
@@ -888,7 +917,8 @@ fn messages_name_the_entry() {
         ),
         ("@book{title={x}}", "has no key"),
     ] {
-        let e = import::bibtex(text, false, &mut Vec::new()).unwrap_err();
+        let e = import::bibtex(text, false, &mut Vec::new(), &mut import::Budget::new(None))
+            .unwrap_err();
         assert!(e.contains(says), "{e}");
     }
     // One odd value does not take away the rest of a file.
@@ -897,6 +927,7 @@ fn messages_name_the_entry() {
         br#"[{"id":"a","title":"T","issued":{"date-parts":[["soon"]]}},{"id":"b","title":"U"}]"#,
         false,
         &mut notes,
+        &mut import::Budget::new(None),
     )
     .unwrap();
     assert_eq!(works.len(), 2);
@@ -906,7 +937,7 @@ fn messages_name_the_entry() {
     );
     let long = format!("@misc{{a, title={{T}}, note={{{}}}}}", "x".repeat(70_000));
     let mut notes = Vec::new();
-    let works = import::bibtex(&long, false, &mut notes).unwrap();
+    let works = import::bibtex(&long, false, &mut notes, &mut import::Budget::new(None)).unwrap();
     assert!(works[0].text("note").is_none());
     assert!(notes[0].contains("\"note\""), "{notes:?}");
 }

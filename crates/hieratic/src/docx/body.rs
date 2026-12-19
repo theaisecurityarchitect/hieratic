@@ -448,6 +448,9 @@ impl<'a> Body<'a> {
         let mut figures: Vec<FigureEntry> = Vec::new();
         let mut figure_counts: BTreeMap<String, u32> = BTreeMap::new();
         let lang = doc.props.lang.as_ref().map(|l| l.0.as_str());
+        let cite_words = |c: &crate::literature::Cited, out: &mut String| {
+            literature::words(doc, c, out);
+        };
         walk(&doc.content.0, &mut |block| {
             let label = match block {
                 Block::Par(p) => p.label.as_ref(),
@@ -471,7 +474,7 @@ impl<'a> Body<'a> {
                 let name = names.name(&label.0);
                 bookmarks.insert(label.0.clone(), name);
                 let target = match block {
-                    Block::Par(p) => Target::Text(brief(&p.text.plain())),
+                    Block::Par(p) => Target::Text(brief(&p.text.plain_with(&cite_words))),
                     _ => Target::Other,
                 };
                 targets.insert(label.0.clone(), target);
@@ -497,7 +500,10 @@ impl<'a> Body<'a> {
                     Some((n, _)) => format!("{supplement} {n}"),
                     None => supplement.clone(),
                 };
-                let caption = g.caption.as_ref().map(|c| brief(&c.plain()));
+                let caption = g
+                    .caption
+                    .as_ref()
+                    .map(|c| brief(&c.plain_with(&cite_words)));
                 // Word builds its lists from the numbers of the captions:
                 // a caption without one is in no list.
                 let bookmark = number.is_some().then(|| {
@@ -566,7 +572,7 @@ impl<'a> Body<'a> {
                 if let Some(label) = &h.label {
                     targets.insert(
                         label.0.clone(),
-                        Target::Heading(number.clone(), brief(&h.text.plain())),
+                        Target::Heading(number.clone(), brief(&h.text.plain_with(&cite_words))),
                     );
                 }
                 if h.outlined {
@@ -575,7 +581,7 @@ impl<'a> Body<'a> {
                     toc.push(TocEntry {
                         level: h.level,
                         number,
-                        title: brief(&h.text.plain()),
+                        title: brief(&h.text.plain_with(&cite_words)),
                         bookmark,
                     });
                 }

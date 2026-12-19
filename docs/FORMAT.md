@@ -298,13 +298,17 @@ In BibTeX, macros, accents, names with "von" and "Jr", "and others", `\url` and
 lacks from the entries named in `xdata` and `crossref`. Other commands of LaTeX
 are not run, and their arguments stay as text; formulas in titles are plain
 text. A field longer than 64 KB, and a value in a CSL-JSON file that cannot be
-read, are left out without a message.
+read, are left out without a message. In a document with `data`, two braces in
+a text of `sources` begin a placeholder: write `title={The TeXbook}` instead of
+`title={{The TeXbook}}`, or `\\{{`, or hand the BibTeX over as a file, where
+nothing is filled in.
 
 **Citations.** `to` is a key or a list of keys; works cited at one place belong
 into one list, because only then can the style sort and shorten them. In the
 list an entry may be an object with `key`, `locator`, `locator_kind`, `prefix`
 and `suffix`; for a single work these stand on the `cite` itself. Text
-properties may be added.
+properties may be added. `locator` goes with `show` `"normal"` and `"prose"`;
+the others do not show a place in the work.
 
 | `show` | Result with `"author-date"` |
 | --- | --- |
@@ -323,7 +327,9 @@ language.
 `"alphanumeric"`, `"notes"`, or the name of a file in CSL, the Citation Style
 Language, handed over like a picture. With `"notes"`, and other styles for
 notes, `"normal"` and `"prose"` become footnotes that are numbered together
-with the others; the space in front of the mark is taken away. The public CSL
+with the others; the space in front of the mark is taken away. Styles that
+refer to an earlier note by its number ("see n. 5") count the footnotes of the
+whole document, so do not let them begin anew with `restart`. The public CSL
 styles have a licence of their own (CC BY-SA) and do not come with Hieratic. Of
 CSL 1.0.2 these parts are missing: a style that only refers to another one is
 refused, so hand over that one; `line-spacing` and `entry-spacing` are not

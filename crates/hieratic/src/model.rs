@@ -869,16 +869,26 @@ pub struct Inline(pub Vec<Inl>);
 impl Inline {
     /// The text without any formatting, for tables of contents and titles.
     pub fn plain(&self) -> String {
-        fn walk(items: &[Inl], out: &mut String) {
+        self.plain_with(&|_, _| {})
+    }
+
+    /// The same, with what `cite` writes for citations.
+    pub fn plain_with(&self, cite: &dyn Fn(&crate::literature::Cited, &mut String)) -> String {
+        fn walk(
+            items: &[Inl],
+            out: &mut String,
+            cite: &dyn Fn(&crate::literature::Cited, &mut String),
+        ) {
             for item in items {
                 match item {
                     Inl::Text(t) => out.push_str(t),
-                    Inl::Span(s) => walk(&s.text.0, out),
-                    Inl::Link(l) => walk(&l.text.0, out),
-                    Inl::Comment(c) => walk(&c.text.0, out),
+                    Inl::Cite(c) => cite(c, out),
+                    Inl::Span(s) => walk(&s.text.0, out, cite),
+                    Inl::Link(l) => walk(&l.text.0, out, cite),
+                    Inl::Comment(c) => walk(&c.text.0, out, cite),
                     // What was taken out is no longer part of the text.
                     Inl::Change(c) if c.deleted => {}
-                    Inl::Change(c) => walk(&c.text.0, out),
+                    Inl::Change(c) => walk(&c.text.0, out, cite),
                     Inl::Control(c) => out.push_str(&c.shown()),
                     Inl::Math(_, formula) => out.push_str(&formula.words),
                     Inl::IndexEntry(e) => out.push_str(e.text.as_deref().unwrap_or_default()),
@@ -893,13 +903,12 @@ impl Inline {
                     | Inl::Chart(_)
                     | Inl::Shape(_)
                     | Inl::Group(_)
-                    | Inl::Cite(_)
                     | Inl::Ref(_) => {}
                 }
             }
         }
         let mut out = String::new();
-        walk(&self.0, &mut out);
+        walk(&self.0, &mut out, cite);
         out
     }
 }
@@ -2896,7 +2905,8 @@ fn decode_note(map: &Map<String, Value>, cx: &mut Cx) -> Option<Note> {
         );
         return None;
     }
-    cx.note_events.push(crate::literature::Event::Note);
+    let end = map.get("type").and_then(Value::as_str) == Some("endnote");
+    cx.note_events.push(crate::literature::Event::Note(end));
     cx.in_note = true;
     let mut note: Note = decode_map(map, cx, &["type", "text"]);
     if let Some(text) = map.get("text") {
@@ -5301,7 +5311,15 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             }
             Block::Toc(t)
         }
-        "quote" => Block::Quote(decode_map(map, cx, skip)),
+        "quote" => {
+            // Read in the order it is written in: notes and citations are
+            // counted.
+            let mut q: Quote = decode_map(map, cx, &["type", "attribution"]);
+            if let Some(v) = map.get("attribution") {
+                cx.key("attribution", |cx| q.set_field("attribution", v, cx));
+            }
+            Block::Quote(q)
+        }
         "code" => {
             let c: Code = decode_map(map, cx, skip);
             check_par_props(&c.par, cx);
@@ -5318,7 +5336,17 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                 return None;
             }
             cx.in_figure = true;
-            let f: Figure = decode_map(map, cx, skip);
+            // Read in the order it is written in: notes and citations are
+            // counted.
+            let start = cx.note_events.len();
+            let mut f: Figure = decode_map(map, cx, &["type", "caption"]);
+            let middle = cx.note_events.len();
+            if let Some(v) = map.get("caption") {
+                cx.key("caption", |cx| f.set_field("caption", v, cx));
+            }
+            if f.caption_above() {
+                cx.note_events[start..].rotate_left(middle - start);
+            }
             cx.in_figure = false;
             f.check(cx);
             if f.number_format().is_some() {
@@ -7035,9 +7063,10 @@ impl Document {
             return;
         }
         let lang = self.props.lang.as_ref().map(|l| l.0.clone());
+        let starts = [&self.footnotes, &self.endnotes].map(|n| n.start.unwrap_or(1));
         if let Some(block) = find(&mut self.content.0) {
             self.derived.literature =
-                crate::literature::Bibliography::settle(block, &path, lang.as_deref(), cx)
+                crate::literature::Bibliography::settle(block, &path, lang.as_deref(), starts, cx)
                     .map(std::sync::Arc::new);
         }
     }

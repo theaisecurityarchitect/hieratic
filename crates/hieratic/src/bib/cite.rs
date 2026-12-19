@@ -50,6 +50,8 @@ pub struct Citation {
     pub items: Vec<Item>,
     /// The number of the footnote it stands in.
     pub note: Option<usize>,
+    /// Whether that is an endnote.
+    pub at_end: bool,
     /// What is shown.
     pub show: Show,
 }
@@ -567,10 +569,20 @@ impl Writer<'_> {
     fn citations(&self, list: &[Citation]) -> Done<Vec<Vec<Run>>> {
         let mut out = Vec::with_capacity(list.len());
         // Where each work was cited last, and in which note first.
-        let mut last: HashMap<usize, Option<usize>> = HashMap::new();
-        let mut first: HashMap<usize, usize> = HashMap::new();
-        let mut before: Option<&Item> = None;
+        // The endnotes are read by themselves, and count by themselves.
+        #[derive(Default)]
+        struct Seen<'i> {
+            last: HashMap<usize, Option<usize>>,
+            first: HashMap<usize, usize>,
+            before: Option<&'i Item>,
+        }
+        let mut streams = [Seen::default(), Seen::default()];
         for c in list {
+            let Seen {
+                last,
+                first,
+                before,
+            } = &mut streams[usize::from(c.at_end)];
             let alone = c.items.len() == 1;
             let seen = c.show != Show::Nothing && (!self.style.notes || c.note.is_some());
             let mut items: Vec<(&Item, Place)> = Vec::with_capacity(c.items.len());
@@ -581,7 +593,7 @@ impl Writer<'_> {
                 let mut place = place.clone();
                 place.locator.clone_from(&item.locator);
                 if let Some(note) = last.get(&item.work) {
-                    place.position = match before {
+                    place.position = match *before {
                         Some(b) if b.work == item.work => match (&b.locator, &item.locator) {
                             (a, b) if a == b => Position::Again,
                             (_, Some(_)) => Position::AgainElsewhere,
@@ -602,12 +614,12 @@ impl Writer<'_> {
                 // A name in the text is not a note that "ibid." could mean.
                 if seen {
                     last.insert(item.work, c.note);
-                    before = Some(item);
+                    *before = Some(item);
                 }
             }
             if !alone && seen {
                 // "Ibid." after several works would not say which.
-                before = None;
+                *before = None;
             }
             out.push(self.citation(c.show, items)?);
         }

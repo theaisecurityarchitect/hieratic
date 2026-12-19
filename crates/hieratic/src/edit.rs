@@ -2612,6 +2612,22 @@ fn odd_formula(text: &str) -> Option<String> {
             .next()
             .unwrap_or_default();
         let local = name.rsplit(':').next().unwrap_or(name);
+        // Some formulas stand in attributes: limits of colour scales and
+        // the fields of pivot tables.
+        if !tag.starts_with('/') && (local == "cfvo" || tag.contains("ormula")) {
+            let whole = format!("<{}/>", tag.trim_end_matches('/'));
+            let Ok(element) = xml::parse(&whole, limits()) else {
+                return broken();
+            };
+            for (key, value) in &element.attrs {
+                let key = key.rsplit(':').next().unwrap_or(key);
+                if (key.to_ascii_lowercase().contains("formula") || local == "cfvo" && key == "val")
+                    && let Some(odd) = odd_call(value)
+                {
+                    return Some(odd);
+                }
+            }
+        }
         if tag.starts_with('/') || tag.ends_with('/') || !FORMULA_ELEMENTS.contains(&local) {
             continue;
         }
@@ -2680,10 +2696,24 @@ fn odd_call(formula: &str) -> Option<String> {
         match c {
             // Texts and names of sheets.
             '"' | '\'' => {
-                let quote = c;
-                for inner in chars.by_ref() {
-                    if inner == quote {
-                        break;
+                if !chars.by_ref().any(|inner| inner == c) {
+                    return Some("a text without an end".into());
+                }
+                word.clear();
+            }
+            // The columns of a table: any signs, some of them behind an
+            // apostrophe.
+            '[' => {
+                let mut open = 1usize;
+                while open > 0 {
+                    match chars.next() {
+                        Some('\'') => {
+                            chars.next();
+                        }
+                        Some('[') => open += 1,
+                        Some(']') => open -= 1,
+                        Some(_) => {}
+                        None => return Some("a name without an end".into()),
                     }
                 }
                 word.clear();
