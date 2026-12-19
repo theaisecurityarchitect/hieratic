@@ -219,8 +219,9 @@ is the next level, up to nine levels; bulleted and numbered lists can be mixed.
 `numbering` is a pattern as for headings: `"1."`, `"a)"`, `"(i)"`, `"A."`.
 `start` sets the first number. Every `enum` starts counting again. `spacing`
 sets the space between the entries; text properties such as `size` reach all
-entries, also those of lists inside. Lists are
-real Word lists: pressing Enter in Word continues them.
+entries, also those of lists inside. `style` names a [list
+style](#list-styles). Lists are real Word lists: pressing Enter in Word
+continues them.
 
 ### Table of contents
 
@@ -933,7 +934,8 @@ except by its page.
 | `grid` | `true` makes a layout grid: no lines and no bold header. |
 | `above`, `below` | The space above and below the table. Word has no such property: the space above is a paragraph of that height, the space below is carried by the paragraph that follows. |
 | `breakable` | `false` keeps every row on one page. |
-| `style`, `label` | A table style, and a name for links. |
+| `style`, `label` | A [table style](#table-styles), and a name for links. |
+| `parts` | Which parts of the style are shown, see there. |
 
 A cell is content, or an object with `content`, `colspan`, `rowspan`, `align`,
 `valign`, `fill`, `stroke`, `inset` and text properties. Cells that a row
@@ -1072,10 +1074,67 @@ real Word style, so it shows up in the style gallery and can be changed there.
 - `heading` and `toc` set all levels at once; `paragraph` is another word for
   `normal`.
 - Any other name makes a new style. `kind` is `"paragraph"` (default),
-  `"character"` or `"table"`. `extends` names the style it is based on; `next`
-  names the style of the paragraph that follows in Word.
-- A style is used with `"style": "note"` on a paragraph, a span or a table. A
-  style of the wrong kind, or one that does not exist, is an error.
+  `"character"`, `"table"` or `"list"`. `extends` names the style it is based
+  on; `next` names the style of the paragraph that follows in Word.
+- A style is used with `"style": "note"` on a paragraph, a span, a table or a
+  list. A style of the wrong kind, or one that does not exist, is an error.
+
+### Table styles
+
+```json
+"styles": {
+  "figures": {"kind": "table", "size": 9.5, "table": {
+    "stroke": {"all": "none", "bottom": "1pt accent1"},
+    "inset": "4pt",
+    "header": {"fill": "accent1", "color": "white"},
+    "even": {"fill": "#eef3f8"},
+    "last_row": {"bold": true, "stroke": {"top": "1pt accent1"}},
+    "last_column": {"align": "right"}
+  }}
+}
+```
+
+In `table` stand the `stroke`, `fill` and `inset` of the whole table and the
+looks of its parts: `header`, `last_row`, `first_column`, `last_column`, the
+stripes `odd` and `even` (as many rows as `stripe` says, one by default), and
+`odd_columns` and `even_columns`. A part takes `fill`, `stroke` (its edges),
+`align`, `valign` and text properties. The text properties of the style itself
+hold for all cells. A table style builds on `table`, the thin grey lines and
+the bold header, unless `extends` names another one.
+
+These are conditional formats of Word: they move along when a row is added or
+sorted there, and they can be switched in "Table Design". A table shows every
+part its style describes; `parts` switches them, as in `"parts": {"last_row":
+false}` for a table without a total, with the names `header`, `last_row`,
+`first_column`, `last_column`, `rows` and `columns` (the stripes). For a style
+from a template say `true` for the last row, the outer columns and the stripes
+of columns, if they are wanted. With a first column that stands out, Word
+counts the stripes of columns from the second one. What a table or a cell says
+itself wins over its style.
+
+### List styles
+
+```json
+"styles": {
+  "steps": {"kind": "list", "levels": [
+    {"numbering": "1.", "color": "accent1", "bold": true},
+    {"numbering": "a)"},
+    {"marker": "–"}
+  ]}
+}
+```
+
+```json
+{"type": "enum", "style": "steps", "items": ["First", ["Second", {"type": "enum", "items": ["part a", "part b"]}]]}
+```
+
+A level has a `marker` or a `numbering`, with `start` and `full`, the indents
+`indent` and `body_indent` as in a list, and text properties for the look of
+the mark. The last level is repeated for those below it. With a style it makes
+no difference whether the element is a `list` or an `enum`. A list inside is
+the next level of the style, unless it has a `marker`, a `numbering` or an
+`indent` of its own. `start` sets another first number for one list. List styles
+of a template cannot be named yet.
 
 ## Templates
 

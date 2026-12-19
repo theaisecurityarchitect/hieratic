@@ -486,7 +486,7 @@ pub fn write(
         zip.add(
             "word/numbering.xml",
             body.numbering
-                .write(template.and_then(|t| t.numbering.as_ref()))
+                .write(template.and_then(|t| t.numbering.as_ref()), &doc.theme)
                 .as_bytes(),
         )?;
     }

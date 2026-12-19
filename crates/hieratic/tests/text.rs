@@ -221,21 +221,14 @@ fn styles_become_word_styles() {
             .find(|s| val(s, "w:name") == Some(name))
             .unwrap_or_else(|| panic!("no style named {name}"))
     };
-    // Document-level properties land in Normal.
+    // What the document says lands in Normal, and what a table style may
+    // change in the defaults below all styles.
     let normal = style("Normal");
-    assert_eq!(
-        normal
-            .child("w:rPr")
-            .unwrap()
-            .child("w:rFonts")
-            .unwrap()
-            .attr("w:ascii"),
-        Some("Georgia")
-    );
-    assert_eq!(val(normal.child("w:rPr").unwrap(), "w:sz"), Some("24"));
     assert_eq!(val(normal.child("w:pPr").unwrap(), "w:jc"), Some("both"));
-    // Its spacing lands in the defaults, where table styles can change it.
+    assert!(normal.descendants("w:sz").is_empty());
     let defaults = styles.child("w:docDefaults").unwrap();
+    assert_eq!(first(defaults, "w:rFonts").attr("w:ascii"), Some("Georgia"));
+    assert_eq!(first(defaults, "w:sz").attr("w:val"), Some("24"));
     assert_eq!(first(defaults, "w:spacing").attr("w:after"), Some("200"));
     // "heading" changes every level, "heading2" only its own.
     let h1 = style("Heading1").child("w:rPr").unwrap();

@@ -255,6 +255,8 @@ pub struct Body<'a> {
     section: SectionRoom,
     /// Whether the paragraph written next keeps no space below it.
     no_gap: bool,
+    /// The levels of the list styles.
+    list_styles: BTreeMap<String, Abstract>,
     /// Which headers and footers a section had so far: usual, first and
     /// even, headers before footers.
     margins_seen: [bool; 6],
@@ -393,7 +395,7 @@ impl<'a> Body<'a> {
     /// Prepares the writer: styles, bookmarks and the entries of tables of
     /// contents.
     pub fn new(doc: &'a Document, deadline: Option<std::time::Instant>) -> Self {
-        let styles = Styles::new(doc);
+        let mut styles = Styles::new(doc);
         let heading_pattern = doc
             .styles
             .get("heading")
@@ -413,10 +415,21 @@ impl<'a> Body<'a> {
                     body: 0,
                     style: Some(format!("Heading{}", l + 1)),
                     space_after: true,
+                    look: TextProps::default(),
                 });
             }
             let id = numbering.add(def);
             debug_assert!(id == HEADING_NUM_ID || doc.template().is_some());
+        }
+        // Every list style stands for a list of its own.
+        let mut list_styles = BTreeMap::new();
+        for (name, style) in &doc.styles {
+            if style.kind == Some(crate::model::StyleKind::List) {
+                let def = styled_list(style, styles.id(name));
+                let id = numbering.add(def.clone());
+                styles.set_list(name, id);
+                list_styles.insert(name.clone(), def);
+            }
         }
         let mut bookmarks = BTreeMap::new();
         let mut names = BookmarkNames::default();
@@ -626,6 +639,7 @@ impl<'a> Body<'a> {
             no_gap: false,
             in_link: false,
             margins_seen: [false; 6],
+            list_styles,
             lists_works: true,
             frame: None,
             media_by_place: BTreeMap::new(),
@@ -1740,6 +1754,7 @@ impl<'a> Body<'a> {
                     body: l.body_indent.map_or(360, |s| s.0.twips()).max(60),
                     style: None,
                     space_after: false,
+                    look: TextProps::default(),
                 })
             }
             Block::Enum(e) => {
@@ -1756,6 +1771,7 @@ impl<'a> Body<'a> {
                     body: e.body_indent.map_or(room, |s| s.0.twips()).max(60),
                     style: None,
                     space_after: false,
+                    look: TextProps::default(),
                 })
             }
             _ => None,
@@ -1785,7 +1801,45 @@ impl<'a> Body<'a> {
         // A list inside an item of another list is its next level. It
         // shares the numbering definition if its level is still free or
         // has the same shape; otherwise it gets a definition of its own.
+        let (own, start, silent) = match block {
+            Block::List(l) => (&l.style, 1, l.marker.0.is_empty() && l.indent.is_none()),
+            Block::Enum(e) => (
+                &e.style,
+                e.start,
+                e.numbering == "1." && !e.full && e.indent.is_none(),
+            ),
+            _ => return,
+        };
+        // A list that says nothing about its marks is the next level of
+        // the list style around it.
+        let around = cx.list.and_then(|(parent, level)| {
+            let def = self.numbering.get(parent)?;
+            let depth = usize::from(level) + 1;
+            let same = match own {
+                Some(s) => {
+                    self.list_styles.get(&s.0).and_then(|d| d.style.as_ref()) == def.style.as_ref()
+                }
+                None => silent && def.style.is_some(),
+            };
+            (same && depth < crate::model::MAX_LIST_LEVELS).then_some((parent, depth))
+        });
         let (num_id, depth) = match cx.list {
+            _ if around.is_some() => {
+                let (parent, depth) = around.unwrap_or_default();
+                if start != 1
+                    && let Some(def) = self.numbering.get_mut(parent)
+                {
+                    def.starts[depth].get_or_insert(start);
+                }
+                (parent, depth)
+            }
+            _ if let Some(def) = own.as_ref().and_then(|s| self.list_styles.get(&s.0)) => {
+                let mut def = def.clone();
+                if start != 1 {
+                    def.starts[0] = Some(start);
+                }
+                (self.numbering.add(def), 0)
+            }
             Some((parent, level)) if usize::from(level) + 1 < crate::model::MAX_LIST_LEVELS => {
                 let depth = usize::from(level) + 1;
                 let base = self
@@ -1805,6 +1859,7 @@ impl<'a> Body<'a> {
                     Some(def) if def.levels[depth].as_ref() == Some(&wanted) => (parent, depth),
                     _ => {
                         let mut own = self.numbering.get(parent).cloned().unwrap_or_default();
+                        own.style = None;
                         for l in &mut own.levels[depth + 1..] {
                             *l = None;
                         }
@@ -3094,17 +3149,42 @@ impl<'a> Body<'a> {
             cell_margins(x, inset);
             x.close("w:tblCellMar");
         }
-        let first_row = if header_rows > 0 && !t.grid { "1" } else { "0" };
+        let parts = t.parts.clone().unwrap_or_default();
+        let there = t
+            .style
+            .as_ref()
+            .map_or([false; 4], |s| self.doc.table_parts(&s.0));
+        let shown = [
+            (
+                0x20,
+                header_rows > 0 && !t.grid && parts.header != Some(false),
+            ),
+            (0x40, parts.last_row.unwrap_or(there[0])),
+            (0x80, parts.first_column.unwrap_or(there[1])),
+            (0x100, parts.last_column.unwrap_or(there[2])),
+            (0x200, parts.rows == Some(false)),
+            (0x400, !parts.columns.unwrap_or(there[3])),
+        ];
+        let sum: u32 = shown.iter().filter(|(_, on)| *on).map(|(bit, _)| bit).sum();
+        let sum = format!("{sum:04X}");
+        let [
+            first_row,
+            last_row,
+            first_column,
+            last_column,
+            no_rows,
+            no_columns,
+        ] = shown.map(|(_, on)| if on { "1" } else { "0" });
         x.empty(
             "w:tblLook",
             &[
-                ("w:val", if first_row == "1" { "0420" } else { "0400" }),
+                ("w:val", &sum),
                 ("w:firstRow", first_row),
-                ("w:lastRow", "0"),
-                ("w:firstColumn", "0"),
-                ("w:lastColumn", "0"),
-                ("w:noHBand", "0"),
-                ("w:noVBand", "1"),
+                ("w:lastRow", last_row),
+                ("w:firstColumn", first_column),
+                ("w:lastColumn", last_column),
+                ("w:noHBand", no_rows),
+                ("w:noVBand", no_columns),
             ],
         );
         x.close("w:tblPr");
@@ -3354,7 +3434,7 @@ fn tiny_par(x: &mut Xml) {
     x.close("w:pPr").close("w:p");
 }
 
-fn cell_margins(x: &mut Xml, inset: Sides<Size>) {
+pub(super) fn cell_margins(x: &mut Xml, inset: Sides<Size>) {
     for (name, v) in [
         ("w:top", inset.top),
         ("w:left", inset.left),
@@ -3893,6 +3973,42 @@ fn section_room(setup: &PageSetup) -> SectionRoom {
         height: (paper.1 - m.top - m.bottom).max(720),
         paper,
     }
+}
+
+/// The levels of a list style.
+fn styled_list(style: &crate::model::Style, id: &str) -> Abstract {
+    let mut def = Abstract {
+        style: Some(id.to_owned()),
+        ..Abstract::default()
+    };
+    let mut base = 0;
+    for (depth, place) in def.levels.iter_mut().enumerate() {
+        let Some(l) = style.levels.get(depth).or(style.levels.last()) else {
+            break;
+        };
+        let pattern = l.numbering.as_deref().and_then(|n| Pattern::parse(n).ok());
+        // Numbers with the levels above them need more room.
+        let room = if l.full {
+            360 + 180 * depth as i32
+        } else {
+            360
+        };
+        let marker = match pattern {
+            Some(p) => Marker::Number(p, l.full, l.start),
+            None => Marker::Bullet(l.marker.clone().unwrap_or_default()),
+        };
+        let level = Level {
+            marker,
+            at: base + l.indent.map_or(360, |s| s.0.twips()),
+            body: l.body_indent.map_or(room, |s| s.0.twips()).max(60),
+            style: None,
+            space_after: false,
+            look: l.props.clone(),
+        };
+        base = level.text_at() - 360;
+        *place = Some(level);
+    }
+    def
 }
 
 /// Whether a paragraph is nothing but the anchor of a floating picture.

@@ -1,6 +1,7 @@
 //! Builds `word/styles.xml`: the built-in styles with Hieratic's defaults,
 //! changed by what the document says, and the document's own styles.
 
+use crate::docx::props::{border, shading};
 use std::collections::BTreeMap;
 
 use crate::docx::props::{ParExtra, RunExtra, par_props, run_props};
@@ -37,6 +38,10 @@ struct Def {
     default: bool,
     numbered_level: Option<u8>,
     unnumbered: bool,
+    /// What a table style says about tables.
+    table: Option<crate::model::TableLook>,
+    /// The list a list style stands for.
+    list: Option<u32>,
 }
 
 fn size(pt: f64) -> Option<Size> {
@@ -97,6 +102,9 @@ impl Styles {
                 if let Some(style) = doc.styles.get(*source) {
                     def.text = def.text.merged(&style.props);
                     def.par = def.par.merged(&style.par);
+                    if style.table.is_some() {
+                        def.table.clone_from(&style.table);
+                    }
                     if source == key {
                         if let Some(next) = &style.next {
                             def.next = Some(next.clone());
@@ -174,6 +182,14 @@ impl Styles {
     /// The identifier of the style with this name in JSON.
     pub fn id(&self, name: &str) -> &str {
         self.ids.get(name).map_or("Normal", String::as_str)
+    }
+
+    /// Says which list the list style with this name stands for.
+    pub fn set_list(&mut self, name: &str, list: u32) {
+        let id = self.id(name).to_owned();
+        if let Some(def) = self.defs.iter_mut().find(|d| d.id == id) {
+            def.list = Some(list);
+        }
     }
 
     /// What kind of style the name stands for.
@@ -335,8 +351,11 @@ impl Styles {
                 continue;
             }
             if def.default && template.is_none() {
-                // Its spacing stands in the defaults of the document.
+                // This stands in the defaults of the document.
                 let mut def = def.clone();
+                def.text.size = None;
+                def.text.color = None;
+                def.text.font = None;
                 def.par.above = None;
                 def.par.below = None;
                 def.par.line_spacing = None;
@@ -416,16 +435,20 @@ impl Styles {
         x.open("w:docDefaults", &[])
             .open("w:rPrDefault", &[])
             .open("w:rPr", &[]);
-        x.empty(
-            "w:rFonts",
-            &[
-                ("w:asciiTheme", "minorHAnsi"),
-                ("w:eastAsiaTheme", "minorEastAsia"),
-                ("w:hAnsiTheme", "minorHAnsi"),
-                ("w:cstheme", "minorBidi"),
-            ],
-        );
-        x.val("w:sz", 22).val("w:szCs", 22);
+        // Like its spacing, the size, the colour and the font of "normal"
+        // would win over those of a table style.
+        let text = self.defs.iter().find(|d| d.default).map(|d| &d.text);
+        let props = TextProps {
+            size: text.and_then(|t| t.size).or(size(11.0)),
+            color: text.and_then(|t| t.color),
+            font: text.and_then(|t| t.font.clone()),
+            ..TextProps::default()
+        };
+        let extra = RunExtra {
+            minor_font: true,
+            ..RunExtra::default()
+        };
+        run_props(x, &props, extra, &doc.theme);
         let lang = doc.props.lang.as_ref().map_or("en-US", |l| l.0.as_str());
         x.empty(
             "w:lang",
@@ -492,6 +515,7 @@ fn write_def(x: &mut Xml, def: &Def, doc: &Document, may_be_default: bool) {
         StyleKind::Paragraph => "paragraph",
         StyleKind::Character => "character",
         StyleKind::Table => "table",
+        StyleKind::List => "numbering",
     };
     let builtin = BUILTIN_STYLES.iter().any(|(_, id, ..)| *id == def.id);
     let mut attrs = vec![("w:type", kind)];
@@ -542,8 +566,14 @@ fn write_def(x: &mut Xml, def: &Def, doc: &Document, may_be_default: bool) {
                 x.open("w:pPr", &[]).raw(&inner.finish()).close("w:pPr");
             }
         }
-        StyleKind::Table => {}
-        StyleKind::Character => {}
+        StyleKind::List => {
+            if let Some(id) = def.list {
+                x.open("w:pPr", &[]).open("w:numPr", &[]);
+                x.val("w:numId", id);
+                x.close("w:numPr").close("w:pPr");
+            }
+        }
+        StyleKind::Table | StyleKind::Character => {}
     }
     let mut inner = Xml::fragment();
     let extra = RunExtra {
@@ -554,56 +584,28 @@ fn write_def(x: &mut Xml, def: &Def, doc: &Document, may_be_default: bool) {
     run_props(&mut inner, &def.text, extra, theme);
     if def.kind == StyleKind::Table {
         // Paragraphs in a table stand closer together than in the text.
-        x.open("w:pPr", &[]);
-        x.empty(
-            "w:spacing",
-            &[
-                ("w:before", "0"),
-                ("w:after", "0"),
-                ("w:line", "240"),
-                ("w:lineRule", "auto"),
-            ],
-        );
-        x.close("w:pPr");
+        let close = ParProps {
+            above: Some(Size(Length::ZERO)),
+            below: Some(Size(Length::ZERO)),
+            line_spacing: Some(LineSpacing::Multiple(1.0)),
+            ..ParProps::default()
+        };
+        let par = if def.id == "TableGrid" {
+            close.merged(&def.par)
+        } else {
+            def.par.clone()
+        };
+        let mut inner = Xml::fragment();
+        par_props(&mut inner, &par, None, &ParExtra::default(), theme);
+        if !inner.is_empty() {
+            x.open("w:pPr", &[]).raw(&inner.finish()).close("w:pPr");
+        }
     }
     if !inner.is_empty() {
         x.open("w:rPr", &[]).raw(&inner.finish()).close("w:rPr");
     }
     if def.kind == StyleKind::Table {
-        x.open("w:tblPr", &[]);
-        x.empty("w:tblInd", &[("w:w", "0"), ("w:type", "dxa")]);
-        x.open("w:tblBorders", &[]);
-        for side in [
-            "w:top",
-            "w:left",
-            "w:bottom",
-            "w:right",
-            "w:insideH",
-            "w:insideV",
-        ] {
-            x.empty(
-                side,
-                &[
-                    ("w:val", "single"),
-                    ("w:sz", "4"),
-                    ("w:space", "0"),
-                    ("w:color", "BFBFBF"),
-                ],
-            );
-        }
-        x.close("w:tblBorders");
-        x.open("w:tblCellMar", &[]);
-        x.empty("w:top", &[("w:w", "40"), ("w:type", "dxa")]);
-        x.empty("w:left", &[("w:w", "108"), ("w:type", "dxa")]);
-        x.empty("w:bottom", &[("w:w", "40"), ("w:type", "dxa")]);
-        x.empty("w:right", &[("w:w", "108"), ("w:type", "dxa")]);
-        x.close("w:tblCellMar").close("w:tblPr");
-        x.open("w:tblStylePr", &[("w:type", "firstRow")]);
-        x.open("w:rPr", &[])
-            .empty("w:b", &[])
-            .empty("w:bCs", &[])
-            .close("w:rPr");
-        x.close("w:tblStylePr");
+        table_look(x, def, theme);
     }
     x.close("w:style");
 }
@@ -630,6 +632,143 @@ fn custom(key: &str, id: String, style: &Style) -> Def {
         default: false,
         numbered_level: None,
         unnumbered: false,
+        table: style.table.clone(),
+        list: None,
+    }
+}
+
+/// Writes what a table style says about the table and its parts.
+fn table_look(x: &mut Xml, def: &Def, theme: &crate::model::Theme) {
+    use crate::values::Stroke;
+    let none = crate::model::TableLook::default();
+    let look = def.table.as_ref().unwrap_or(&none);
+    let plain = def.id == "TableGrid";
+    let pick = |a: &Stroke, b: &Stroke| if a.is_unset() { b.clone() } else { a.clone() };
+    let mut props = Xml::fragment();
+    if def
+        .table
+        .as_ref()
+        .is_some_and(|t| t.odd.is_some() || t.even.is_some() || t.stripe > 1)
+    {
+        // Without it Word draws no stripes, though one is the default.
+        props.val("w:tblStyleRowBandSize", look.stripe);
+    }
+    if look.odd_columns.is_some() || look.even_columns.is_some() {
+        props.val("w:tblStyleColBandSize", 1);
+    }
+    if plain {
+        props.empty("w:tblInd", &[("w:w", "0"), ("w:type", "dxa")]);
+    }
+    let grey = Stroke::Line(crate::values::Line {
+        paint: Some(Color::hex(0xBFBFBF)),
+        ..crate::values::Line::default()
+    });
+    let strokes = look.stroke.clone().unwrap_or_default();
+    let all = match (&strokes.all, plain) {
+        (Stroke::Unset, true) => &grey,
+        (s, _) => s,
+    };
+    let outer = pick(&strokes.lines.outer, all);
+    let mut borders = Xml::fragment();
+    for (name, stroke) in [
+        ("w:top", pick(&strokes.lines.top, &outer)),
+        ("w:left", outer.clone()),
+        ("w:bottom", pick(&strokes.lines.bottom, &outer)),
+        ("w:right", outer.clone()),
+        ("w:insideH", pick(&strokes.lines.rows, all)),
+        ("w:insideV", pick(&strokes.lines.columns, all)),
+    ] {
+        border(&mut borders, name, &stroke, 0, theme);
+    }
+    if !borders.is_empty() {
+        props
+            .open("w:tblBorders", &[])
+            .raw(&borders.finish())
+            .close("w:tblBorders");
+    }
+    let usual = plain.then(|| {
+        let (up, side) = (Size(Length::pt(2.0)), Size(Length::pt(5.4)));
+        crate::values::Sides {
+            left: side,
+            top: up,
+            right: side,
+            bottom: up,
+        }
+    });
+    if let Some(inset) = look.inset.or(usual) {
+        props.open("w:tblCellMar", &[]);
+        crate::docx::body::cell_margins(&mut props, inset);
+        props.close("w:tblCellMar");
+    }
+    if !props.is_empty() {
+        x.open("w:tblPr", &[]).raw(&props.finish()).close("w:tblPr");
+    }
+    if let Some(fill) = look.fill {
+        x.open("w:tcPr", &[]);
+        shading(x, fill, theme);
+        x.close("w:tcPr");
+    }
+    // The header is bold, and the line below it belongs to its look.
+    let mut header = look.header.clone().unwrap_or_default();
+    if plain && header.props.bold.is_none() && header.props.weight.is_none() {
+        header.props.bold = Some(true);
+    }
+    if !strokes.lines.header.is_unset() {
+        let edges = header.stroke.get_or_insert_with(Default::default);
+        if edges.bottom.is_unset() {
+            edges.bottom = strokes.lines.header.clone();
+        }
+    }
+    let header = (header != crate::model::TablePart::default()).then_some(header);
+    for (name, part) in [
+        ("firstRow", &header),
+        ("lastRow", &look.last_row),
+        ("firstCol", &look.first_column),
+        ("lastCol", &look.last_column),
+        ("band1Vert", &look.odd_columns),
+        ("band2Vert", &look.even_columns),
+        ("band1Horz", &look.odd),
+        ("band2Horz", &look.even),
+    ] {
+        let Some(part) = part else { continue };
+        x.open("w:tblStylePr", &[("w:type", name)]);
+        let par = ParProps {
+            align: part.align,
+            ..ParProps::default()
+        };
+        let mut inner = Xml::fragment();
+        par_props(&mut inner, &par, None, &ParExtra::default(), theme);
+        if !inner.is_empty() {
+            x.open("w:pPr", &[]).raw(&inner.finish()).close("w:pPr");
+        }
+        let mut inner = Xml::fragment();
+        run_props(&mut inner, &part.props, RunExtra::default(), theme);
+        if !inner.is_empty() {
+            x.open("w:rPr", &[]).raw(&inner.finish()).close("w:rPr");
+        }
+        let mut cell = Xml::fragment();
+        if let Some(s) = &part.stroke {
+            let mut edges = Xml::fragment();
+            border(&mut edges, "w:top", &s.top, 0, theme);
+            border(&mut edges, "w:left", &s.left, 0, theme);
+            border(&mut edges, "w:bottom", &s.bottom, 0, theme);
+            border(&mut edges, "w:right", &s.right, 0, theme);
+            if !edges.is_empty() {
+                cell.open("w:tcBorders", &[])
+                    .raw(&edges.finish())
+                    .close("w:tcBorders");
+            }
+        }
+        if let Some(fill) = part.fill {
+            shading(&mut cell, fill, theme);
+        }
+        if let Some(v) = part.valign {
+            cell.val("w:vAlign", v.valign());
+        }
+        if !cell.is_empty() {
+            x.open("w:tcPr", &[]).raw(&cell.finish()).close("w:tcPr");
+        }
+        x.close("w:tblStylePr");
     }
 }
 
@@ -651,6 +790,8 @@ fn builtin(key: &str, id: &str, name: &str, kind: StyleKind, text_width: i32) ->
         default: false,
         numbered_level: None,
         unnumbered: false,
+        table: None,
+        list: None,
     };
     let grey = Some(Color::hex(0x595959));
     match key {

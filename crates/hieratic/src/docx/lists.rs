@@ -26,6 +26,8 @@ pub struct Level {
     pub style: Option<String>,
     /// Whether a space follows the marker in place of a tab, for headings.
     pub space_after: bool,
+    /// The look of the marker.
+    pub look: crate::model::TextProps,
 }
 
 impl Level {
@@ -41,6 +43,10 @@ impl Level {
 pub struct Abstract {
     /// The levels. `None` until a list uses the level.
     pub levels: [Option<Level>; 9],
+    /// The identifier of the list style it belongs to.
+    pub style: Option<String>,
+    /// Where a level begins to count, if not where its style says.
+    pub starts: [Option<u32>; 9],
 }
 
 /// All numbering definitions of a document.
@@ -99,7 +105,11 @@ impl Numbering {
     ///
     /// The definitions and lists of a template come first, each kind in
     /// its place: Word wants all definitions before all lists.
-    pub fn write(&self, template: Option<&crate::xml::Element>) -> String {
+    pub fn write(
+        &self,
+        template: Option<&crate::xml::Element>,
+        theme: &crate::model::Theme,
+    ) -> String {
         let mut x = Xml::new();
         let own = |part: &dyn Fn(&crate::xml::Element) -> bool, x: &mut Xml| {
             for child in template.iter().flat_map(|t| t.elements()) {
@@ -136,25 +146,28 @@ impl Numbering {
             .base
             .map_or((0, 0), |b| (b.0 as usize + 1, b.1 as usize));
         let filled: Vec<Vec<Level>> = self.abstracts.iter().map(fill).collect();
-        let mut unique: Vec<&Vec<Level>> = Vec::new();
+        let mut unique: Vec<(&Vec<Level>, &Option<String>)> = Vec::new();
         let mut uses: Vec<usize> = Vec::new();
         let mut index: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
         let mut shape_of: Vec<usize> = Vec::with_capacity(filled.len());
-        for levels in &filled {
-            let key = format!("{levels:?}");
+        for (levels, def) in filled.iter().zip(&self.abstracts) {
+            let key = format!("{:?}{levels:?}", def.style);
             let i = *index.entry(key).or_insert_with(|| {
-                unique.push(levels);
+                unique.push((levels, &def.style));
                 uses.push(0);
                 unique.len() - 1
             });
             uses[i] += 1;
             shape_of.push(i);
         }
-        for (i, levels) in unique.iter().enumerate() {
+        for (i, (levels, style)) in unique.iter().enumerate() {
             let id = (i + first_shape).to_string();
             x.open("w:abstractNum", &[("w:abstractNumId", &id)]);
             x.val("w:multiLevelType", "multilevel");
+            if let Some(style) = style {
+                x.val("w:styleLink", style);
+            }
             for (l, level) in levels.iter().enumerate() {
                 let ilvl = l.to_string();
                 x.open("w:lvl", &[("w:ilvl", &ilvl)]);
@@ -180,7 +193,14 @@ impl Numbering {
                 let left = (level.at + level.body).to_string();
                 let hanging = level.body.to_string();
                 x.empty("w:ind", &[("w:left", &left), ("w:hanging", &hanging)]);
-                x.close("w:pPr").close("w:lvl");
+                x.close("w:pPr");
+                let mut look = Xml::fragment();
+                let extra = crate::docx::props::RunExtra::default();
+                crate::docx::props::run_props(&mut look, &level.look, extra, theme);
+                if !look.is_empty() {
+                    x.open("w:rPr", &[]).raw(&look.finish()).close("w:rPr");
+                }
+                x.close("w:lvl");
             }
             x.close("w:abstractNum");
         }
@@ -192,14 +212,17 @@ impl Numbering {
             // Lists that share a definition would count on from each
             // other; each one starts its numbered levels afresh.
             if uses[*shape] > 1 {
-                for (l, level) in unique[*shape].iter().enumerate() {
+                for (l, level) in unique[*shape].0.iter().enumerate() {
                     // Only levels the list really uses.
                     if self.abstracts[i].levels[l].is_none() {
                         continue;
                     }
                     if let Marker::Number(_, _, start) = &level.marker {
                         x.open("w:lvlOverride", &[("w:ilvl", &l.to_string())]);
-                        x.val("w:startOverride", start);
+                        x.val(
+                            "w:startOverride",
+                            self.abstracts[i].starts[l].unwrap_or(*start),
+                        );
                         x.close("w:lvlOverride");
                     }
                 }
@@ -225,6 +248,7 @@ fn fill(def: &Abstract) -> Vec<Level> {
                 body: prev.body,
                 style: None,
                 space_after: prev.space_after,
+                look: prev.look.clone(),
             },
             (None, None) => Level {
                 marker: Marker::Bullet(DEFAULT_BULLETS[0].into()),
@@ -232,6 +256,7 @@ fn fill(def: &Abstract) -> Vec<Level> {
                 body: 360,
                 style: None,
                 space_after: false,
+                look: Default::default(),
             },
         };
         out.push(level);

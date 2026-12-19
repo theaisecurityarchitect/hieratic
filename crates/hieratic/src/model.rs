@@ -205,6 +205,102 @@ fn style_kind_of(name: &str, cx: &Cx) -> Option<StyleKind> {
         .and_then(|k| StyleKind::from_word(k))
 }
 
+impl Style {
+    /// Checks what belongs to one kind of style only.
+    fn check_kind(&self, kind: StyleKind, cx: &mut Cx) {
+        if kind != StyleKind::Table && self.table.is_some() {
+            cx.key("table", |cx| {
+                cx.error_hint(
+                    format!("a {} style says nothing about tables", kind.word()),
+                    "add \"kind\": \"table\", or remove \"table\"",
+                );
+            });
+        }
+        if kind != StyleKind::List && !self.levels.is_empty() {
+            cx.key("levels", |cx| {
+                cx.error_hint(
+                    format!("a {} style has no levels", kind.word()),
+                    "add \"kind\": \"list\", or remove \"levels\"",
+                );
+            });
+        }
+        if kind == StyleKind::Table {
+            for (key, given, place) in [
+                ("stroke", self.par.stroke.is_some(), "stroke"),
+                ("fill", self.par.fill.is_some(), "fill"),
+                ("inset", self.par.inset.is_some(), "inset"),
+            ] {
+                if given {
+                    cx.key(key, |cx| {
+                        cx.error_hint(
+                            "in a table style this belongs to the table",
+                            &format!("write \"table\": {{\"{place}\": …}}"),
+                        );
+                    });
+                }
+            }
+            if let Some(t) = &self.table
+                && !(1..=100).contains(&t.stripe)
+            {
+                cx.key("table", |cx| {
+                    cx.key("stripe", |cx| cx.error("a stripe has 1 to 100 rows", None));
+                });
+            }
+        }
+        if kind != StyleKind::List {
+            return;
+        }
+        if self.extends.is_some()
+            || self.props != TextProps::default()
+            || self.par != ParProps::default()
+        {
+            cx.error_hint(
+                "a list style consists of its levels only",
+                "write the look of the marks into \"levels\", and that of the text into the list",
+            );
+        }
+        if !(1..=MAX_LIST_LEVELS).contains(&self.levels.len()) {
+            cx.key("levels", |cx| {
+                cx.error_hint(
+                    format!("a list style has 1 to {MAX_LIST_LEVELS} levels"),
+                    "write for example \"levels\": [{\"numbering\": \"1.\"}, {\"marker\": \"–\"}]",
+                );
+            });
+            return;
+        }
+        for (i, level) in self.levels.iter().enumerate() {
+            cx.key("levels", |cx| {
+                cx.index(i, |cx| match (&level.marker, &level.numbering) {
+                    (Some(m), None) => {
+                        if m.trim().is_empty()
+                            || m.chars().count() > 8
+                            || m.chars().any(|c| c.is_control() || c == '%')
+                        {
+                            cx.key("marker", |cx| {
+                                cx.error("a bullet has 1 to 8 characters, without \"%\"", None);
+                            });
+                        }
+                    }
+                    (None, Some(n)) => {
+                        if let Err(message) = crate::numbering::Pattern::parse(n) {
+                            cx.key("numbering", |cx| cx.error(message, None));
+                        }
+                        if level.start > 32_767 {
+                            cx.key("start", |cx| {
+                                cx.error("the first number is at most 32767", None);
+                            });
+                        }
+                    }
+                    _ => cx.error_hint(
+                        "a level has either a \"marker\" or a \"numbering\"",
+                        "write {\"marker\": \"•\"} or {\"numbering\": \"1.\"}",
+                    ),
+                });
+            });
+        }
+    }
+}
+
 /// Decodes the name of a style that must be of one kind.
 fn decode_style(v: &Value, want: StyleKind, cx: &mut Cx) -> Option<String> {
     let Value::String(s) = v else {
@@ -311,6 +407,13 @@ style_ref!(
     TableStyleRef,
     StyleKind::Table,
     "The name of a table style: one from \"styles\" with \"kind\": \"table\", or the built-in \"table\"."
+);
+
+style_ref!(
+    /// The name of a list style to use on a list.
+    ListStyleRef,
+    StyleKind::List,
+    "The name of a list style: one from \"styles\" with \"kind\": \"list\"."
 );
 
 /// A name by which an element can be referred to.
@@ -3200,6 +3303,8 @@ object! {
         pub items: Vec<Item>,
         /// The bullet, or one for each level.
         pub marker: OneOrMany<String>,
+        /// A list style, which gives the marks and indents of all levels.
+        pub style: Option<ListStyleRef>,
         /// How far the bullets are indented.
         pub indent: Option<Size>,
         /// The distance from the bullet to the text.
@@ -3219,6 +3324,8 @@ object! {
         pub items: Vec<Item>,
         /// How the entries are numbered, for example "1.", "a)", "(i)" or "1.1". The signs 1, a, A, i and I count; everything else is written as it is.
         pub numbering: String = "1.".to_owned(),
+        /// A list style, which gives the marks and indents of all levels.
+        pub style: Option<ListStyleRef>,
         /// The number of the first entry.
         pub start: u32 = 1,
         /// Whether an entry shows the numbers of the levels above it, as in 2.1.
@@ -3978,6 +4085,8 @@ object! {
         pub below: Option<Size>,
         /// A table style.
         pub style: Option<TableStyleRef>,
+        /// Which parts of the style are shown: an object with "header", "last_row", "first_column", "last_column", "rows" and "columns".
+        pub parts: Option<TableParts>,
         /// A name by which the table can be referred to.
         pub label: Option<Label>,
     }
@@ -5401,7 +5510,91 @@ keyword! {
         Character = "character" | "text",
         /// Tables.
         Table = "table",
+        /// Lists: the marks of up to nine levels.
+        List = "list" | "numbering",
     }
+}
+
+object! {
+    /// How one part of a table looks in a table style.
+    pub struct TablePart {
+        /// The background.
+        pub fill: Option<Color>,
+        /// The lines around the part.
+        pub stroke: Option<Sides<Stroke>>,
+        /// Where text stands in the height of its cell.
+        pub valign: Option<VAlign>,
+        /// The alignment of the text.
+        pub align: Option<HAlign>,
+    }
+    flatten(props: TextProps)
+}
+
+object! {
+    /// What a table style says about tables.
+    pub struct TableLook {
+        /// The lines: one for all, or lines by place. Those of the style it extends by default.
+        pub stroke: Option<TableStroke>,
+        /// The background of all cells.
+        pub fill: Option<Color>,
+        /// The distance from the edge of a cell to its content.
+        pub inset: Option<Sides<Size>>,
+        /// The header rows.
+        pub header: Option<TablePart>,
+        /// The last row, such as a total.
+        pub last_row: Option<TablePart>,
+        /// The first column.
+        pub first_column: Option<TablePart>,
+        /// The last column.
+        pub last_column: Option<TablePart>,
+        /// Rows 1, 3, 5 and so on of the body.
+        pub odd: Option<TablePart>,
+        /// Rows 2, 4, 6 and so on of the body.
+        pub even: Option<TablePart>,
+        /// Columns 1, 3, 5 and so on.
+        pub odd_columns: Option<TablePart>,
+        /// Columns 2, 4, 6 and so on.
+        pub even_columns: Option<TablePart>,
+        /// How many rows make a stripe.
+        pub stripe: u32 = 1,
+    }
+}
+
+object! {
+    /// Which parts of its style a table shows. All that the style describes by default.
+    pub struct TableParts {
+        /// The look of the header rows.
+        pub header: Option<bool>,
+        /// The look of the last row.
+        pub last_row: Option<bool>,
+        /// The look of the first column.
+        pub first_column: Option<bool>,
+        /// The look of the last column.
+        pub last_column: Option<bool>,
+        /// The stripes of rows.
+        pub rows: Option<bool>,
+        /// The stripes of columns.
+        pub columns: Option<bool>,
+    }
+}
+
+object! {
+    /// The mark of one level of a list style. Text properties give the look of the mark, not of the text after it.
+    pub struct ListLevel {
+        /// A bullet.
+        pub marker: Option<String>,
+        /// Or a number, for example "1.", "a)" or "1.1".
+        pub numbering: Option<String>,
+        /// The first number.
+        pub start: u32 = 1,
+        /// Whether the numbers of the levels above are shown, as in 2.1.
+        pub full: bool,
+        /// How far the mark is indented from the text of the level above.
+        pub indent: Option<Size>,
+        /// The distance from the start of the mark to the text.
+        pub body_indent: Option<Size>,
+    }
+    flatten(props: TextProps)
 }
 
 object! {
@@ -5423,6 +5616,10 @@ object! {
         pub next: Option<String>,
         /// For the style "heading": how headings are numbered, for example "1.1" or "1.a)".
         pub numbering: Option<String>,
+        /// For a table style: lines, backgrounds, stripes and the looks of the header, the last row and the outer columns.
+        pub table: Option<TableLook>,
+        /// For a list style: the marks of its levels, from the outside in. Levels that are not named repeat the last one.
+        pub levels: Vec<ListLevel>,
     }
     flatten(props: TextProps, par: ParProps)
 }
@@ -7119,6 +7316,7 @@ impl Document {
                     });
                 }
                 check_par_props(&style.par, cx);
+                style.check_kind(own_kind, cx);
                 // A chain of "extends" must end. The styles Word builds on
                 // without being told count as well: every paragraph style
                 // builds on "normal".
@@ -7167,6 +7365,26 @@ impl Document {
             (_, StyleKind::Table) if builtin.is_none() => Some("table"),
             _ => None,
         }
+    }
+
+    /// Which parts of a table the style describes, with those it extends:
+    /// the last row, the first and the last column, stripes of columns.
+    pub fn table_parts(&self, name: &str) -> [bool; 4] {
+        let mut found = [false; 4];
+        let mut at = Some(name);
+        for _ in 0..=self.styles.len() {
+            let Some(style) = at.and_then(|n| self.styles.get(n)) else {
+                break;
+            };
+            if let Some(t) = &style.table {
+                found[0] |= t.last_row.is_some();
+                found[1] |= t.first_column.is_some();
+                found[2] |= t.last_column.is_some();
+                found[3] |= t.odd_columns.is_some() || t.even_columns.is_some();
+            }
+            at = style.extends.as_deref();
+        }
+        found
     }
 
     fn check_sections(&self, cx: &mut Cx) {

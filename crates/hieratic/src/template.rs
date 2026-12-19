@@ -1536,6 +1536,7 @@ impl Template {
                         StyleKind::Paragraph => "paragraph",
                         StyleKind::Character => "character",
                         StyleKind::Table => "table",
+                        StyleKind::List => "numbering",
                     };
                     ((*id).to_owned(), (*name).to_owned(), kind)
                 })
