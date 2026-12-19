@@ -92,6 +92,9 @@ exported to PDF by Word, and the pages looked at.
 - [x] Good own templates with sample data: letter, offer, contract, report, minutes, CV, invoice (`examples/templates`, in German)
 
 ## 7. Quality
+- [x] The format in pieces, for models that cannot take in the whole schema (425,000 characters): `schema table` (at most 29,000 characters a part), `example table`; an unknown name brings the list
+- [x] Ten tasks in plain words with fixed checks (`evals/tasks.json`, `evals/check.py`), tried with solutions and with empty files of our own
+- [ ] A model has worked on these tasks
 - [x] Accessibility: headings, repeated table headers, alternative text and language are written; `accessibility` reports what is missing in any Word file: title, language, headings, descriptions, table headers, names of links, contrast
 - [x] Encryption with a password, writing and reading (`--password-file`; AES-256 through the crate `office-lock` of Heseb)
 - [x] A picture test: the pages of the examples and templates, made by Word for Mac, compared with the pictures kept in `tools/pages` (`tools/picture-check.sh`, run by hand; it needs Word)

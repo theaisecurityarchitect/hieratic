@@ -1,0 +1,280 @@
+# document
+{"hieratic": 1,
+ "lang": "en-GB",
+ "info": {"title": "Annual report", "author": "Nordlicht Ltd"},
+ "theme": {"body_font": "Georgia", "accent1": "#0b5c7a"},
+ "page": {"paper": "a4", "footer": [["Page ", {"type": "page_number"}]]},
+ "content": [
+   {"type": "heading", "level": 1, "text": "Annual report"},
+   "A text is a paragraph.",
+   ["A list is one paragraph with ", {"type": "strong", "text": "pieces"}, " of its own."]
+ ]}
+
+# page section
+{"hieratic": 1,
+ "page": {"paper": "a4", "margin": {"x": "25mm", "y": "20mm"},
+   "header": "Nordlicht Ltd",
+   "footer": [["Page ", {"type": "page_number"}, " of ", {"type": "page_count"}]]},
+ "content": [
+   "Upright pages.",
+   {"type": "section", "page": {"landscape": true, "columns": 2}, "content": ["Pages on their side, in two columns."]}
+ ]}
+
+# style
+{"hieratic": 1,
+ "styles": {
+   "Hint": {"color": "accent1", "italic": true, "indent": "1cm"},
+   "heading1": {"size": 20, "color": "accent2"}
+ },
+ "content": [
+   {"type": "heading", "level": 1, "text": "Styles"},
+   {"type": "paragraph", "style": "Hint", "text": "In a style of one's own."}
+ ]}
+
+# theme
+{"hieratic": 1,
+ "theme": {"heading_font": "Arial", "body_font": "Georgia", "accent1": "#0b5c7a", "accent2": "#bf5518"},
+ "content": [
+   {"type": "heading", "text": "In Arial"},
+   {"type": "paragraph", "color": "accent2", "text": "In Georgia, in a colour of the theme."}
+ ]}
+
+# info
+{"hieratic": 1,
+ "info": {"title": "Offer 12", "author": "Ada Lind", "keywords": ["offer"], "custom": {"Project": "Harbour"}},
+ "content": ["The title is shown by programs that read the file out."]}
+
+# source bibliography cite
+{"hieratic": 1,
+ "content": [
+   ["Lines of about 66 signs read best ", {"type": "cite", "to": "bringhurst", "locator": "26"}, "."],
+   {"type": "bibliography", "title": "Sources", "sources": [
+     {"id": "bringhurst", "type": "book", "title": "The Elements of Typographic Style",
+      "author": [{"family": "Bringhurst", "given": "Robert"}], "publisher": "Hartley & Marks",
+      "issued": {"date-parts": [[2004]]}}
+   ]}
+ ]}
+
+# changes
+{"hieratic": 1,
+ "edit": "letter.docx",
+ "data": {"name": "Ada"},
+ "changes": [
+   {"fill": true},
+   {"replace": {"Kind regards": "Yours sincerely"}},
+   {"after": 1, "content": [{"type": "heading", "text": "New part"}, "New text."]}
+ ]}
+
+# paragraph
+{"hieratic": 1,
+ "content": [
+   "The short form of a paragraph.",
+   {"type": "paragraph", "align": "justify", "below": "12pt", "size": 11,
+    "text": ["With ", {"type": "strong", "text": "bold"}, " and ", {"type": "emph", "text": "italic"}, " words."]}
+ ]}
+
+# heading toc
+{"hieratic": 1,
+ "styles": {"heading": {"numbering": "1.1"}},
+ "content": [
+   {"type": "toc", "title": "Contents", "depth": 2},
+   {"type": "heading", "level": 1, "text": "Results"},
+   {"type": "heading", "level": 2, "text": "Sales"},
+   "They grew."
+ ]}
+
+# list
+{"hieratic": 1,
+ "content": [
+   {"type": "list", "items": ["Tea", "Coffee", ["Cake", {"type": "list", "items": ["Plum", "Apple"]}]]}
+ ]}
+
+# enum
+{"hieratic": 1,
+ "content": [
+   {"type": "enum", "numbering": "1.", "items": ["Open the box", "Read the note", ["Build it", {"type": "enum", "numbering": "a)", "items": ["Legs", "Top"]}]]}
+ ]}
+
+# table
+{"hieratic": 1,
+ "content": [
+   {"type": "table", "columns": ["auto", "1fr", "3cm"], "column_align": ["left", "left", "right"],
+    "header": [["No.", "Item", "Price"]],
+    "rows": [["1", "Till", "£800.00"], ["2", {"content": "Training", "bold": true}, "£900.00"],
+      [{"content": "Total", "colspan": 2}, "£1,700.00"]]}
+ ]}
+
+# grid
+{"hieratic": 1,
+ "content": [
+   {"type": "grid", "columns": ["1fr", "1fr"], "rows": [["Left of the page", {"content": "Right of the page", "align": "right"}]]}
+ ]}
+
+# block
+{"hieratic": 1,
+ "content": [
+   {"type": "block", "fill": "#eef4f7", "inset": "8pt", "stroke": "1pt accent1", "content": [
+     {"type": "paragraph", "bold": true, "text": "Note"},
+     "A box around several paragraphs."
+   ]}
+ ]}
+
+# pad
+{"hieratic": 1,
+ "content": ["At the margin.", {"type": "pad", "padding": {"left": "2cm"}, "content": ["Moved in by two centimetres."]}]}
+
+# stack
+{"hieratic": 1,
+ "content": [{"type": "stack", "dir": "ltr", "spacing": "1cm", "items": ["Left", "Right"]}]}
+
+# terms
+{"hieratic": 1,
+ "content": [{"type": "terms", "items": [{"term": "Till", "description": "Takes the money."}, {"term": "Scale", "description": "Weighs the goods."}]}]}
+
+# pagebreak
+{"hieratic": 1, "content": ["First page.", {"type": "pagebreak"}, "Second page."]}
+
+# colbreak
+{"hieratic": 1, "page": {"columns": 2}, "content": ["First column.", {"type": "colbreak"}, "Second column."]}
+
+# index index_entry
+{"hieratic": 1,
+ "content": [
+   ["Every ", {"type": "index_entry", "text": "till"}, " is tested."],
+   {"type": "index", "title": "Index"}
+ ]}
+
+# quote
+{"hieratic": 1, "content": [{"type": "quote", "content": "Less is more.", "attribution": "Mies van der Rohe"}]}
+
+# code
+{"hieratic": 1,
+ "content": [
+   ["Call ", {"type": "code", "text": "main()"}, " first:"],
+   {"type": "code", "text": "fn main() {\n    println!(\"Hello\");\n}"}
+ ]}
+
+# divider space
+{"hieratic": 1,
+ "content": ["Above.", {"type": "divider", "stroke": "1pt accent1"}, {"type": "space", "amount": "1cm"}, "Below."]}
+
+# figure ref
+{"hieratic": 1,
+ "content": [
+   ["See ", {"type": "ref", "to": "box"}, "."],
+   {"type": "figure", "label": "box", "caption": "A box", "content": {"type": "rect", "width": "4cm", "height": "2cm", "fill": "accent1", "alt": "A blue box"}}
+ ]}
+
+# image
+{"hieratic": 1,
+ "content": [
+   {"type": "image", "width": "3cm", "align": "center", "alt": "A blue dot",
+    "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="}
+ ]}
+
+# chart
+{"hieratic": 1,
+ "content": [
+   {"type": "chart", "kind": "column", "title": "Sales", "alt": "Sales grew from 12 to 18.",
+    "categories": ["2025", "2026"], "series": [{"name": "Tills", "values": [12, 18]}, {"name": "Scales", "values": [5, 7]}]}
+ ]}
+
+# diagram
+{"hieratic": 1,
+ "content": [
+   {"type": "diagram", "alt": "An order is shipped if the goods are in stock.",
+    "source": "flowchart LR\n  A[Order] --> B{In stock?}\n  B -->|yes| C[Ship]\n  B -->|no| D[Refund]"}
+ ]}
+
+# equation math
+{"hieratic": 1,
+ "content": [
+   ["With ", {"type": "math", "tex": "a \\neq 0"}, " it follows:"],
+   {"type": "equation", "tex": "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"}
+ ]}
+
+# control
+{"hieratic": 1,
+ "content": [
+   ["Name: ", {"type": "control", "title": "Name", "placeholder": "Your name"}],
+   ["Size: ", {"type": "control", "kind": "dropdown", "title": "Size", "options": ["S", "M", "L"]}],
+   [{"type": "control", "kind": "checkbox", "title": "Agreed"}, " I agree."]
+ ]}
+
+# inserted deleted
+{"hieratic": 1,
+ "content": [
+   ["Delivery in ", {"type": "deleted", "author": "Ada", "text": "two"}, {"type": "inserted", "author": "Ada", "text": "three"}, " weeks."],
+   {"type": "inserted", "author": "Ada", "content": ["A whole new paragraph."]}
+ ]}
+
+# rect ellipse circle textbox
+{"hieratic": 1,
+ "content": [
+   {"type": "rect", "width": "5cm", "height": "2cm", "radius": "3mm", "fill": "accent1", "color": "white", "content": "Text in a box"},
+   {"type": "ellipse", "width": "4cm", "height": "2cm", "stroke": "1pt accent2", "alt": "An ellipse"},
+   {"type": "circle", "radius": "1cm", "fill": "accent2", "alt": "A disc"},
+   {"type": "textbox", "width": "5cm", "content": "A box of text"}
+ ]}
+
+# shape
+{"hieratic": 1,
+ "content": [{"type": "shape", "shape": "arrow_right", "width": "4cm", "height": "2cm", "fill": "accent1", "color": "white", "content": "Next"}]}
+
+# line
+{"hieratic": 1, "content": [{"type": "line", "length": "6cm", "stroke": "2pt accent1", "alt": "A line"}]}
+
+# polygon
+{"hieratic": 1,
+ "content": [{"type": "polygon", "points": [["0cm", "2cm"], ["2cm", "2cm"], ["1cm", "0cm"]], "fill": "accent1", "alt": "A triangle"}]}
+
+# curve
+{"hieratic": 1,
+ "content": [{"type": "curve", "stroke": "2pt accent1", "alt": "A wave",
+   "path": "M 0 40 C 40 0 80 80 120 40"}]}
+
+# group
+{"hieratic": 1,
+ "content": [{"type": "group", "width": "6cm", "height": "2cm", "alt": "Two boxes joined by a line", "elements": [
+   {"type": "rect", "x": 0, "y": 0, "width": "2cm", "height": "2cm", "fill": "accent1"},
+   {"type": "line", "from": ["2cm", "1cm"], "to": ["4cm", "1cm"], "stroke": "1pt black"},
+   {"type": "rect", "x": "4cm", "y": 0, "width": "2cm", "height": "2cm", "fill": "accent2"}
+ ]}]}
+
+# span strong emph underline strike highlight sub super smallcaps upper
+{"hieratic": 1,
+ "content": [
+   [{"type": "strong", "text": "bold"}, " ", {"type": "emph", "text": "italic"}, " ", {"type": "underline", "text": "underlined"}, " ",
+    {"type": "strike", "text": "struck out"}, " ", {"type": "highlight", "text": "marked"}, " ", {"type": "smallcaps", "text": "small capitals"}, " ",
+    {"type": "upper", "text": "capitals"}, " H", {"type": "sub", "text": "2"}, "O, m", {"type": "super", "text": "2"}, ", ",
+    {"type": "span", "color": "accent1", "size": 14, "text": "with a look of its own"}]
+ ]}
+
+# link
+{"hieratic": 1, "content": [["Read more at ", {"type": "link", "to": "https://example.org", "text": "example.org"}, "."]]}
+
+# linebreak tab
+{"hieratic": 1, "content": [["One line", {"type": "linebreak"}, "and the next", {"type": "tab"}, "behind a tab stop"]]}
+
+# page_number page_count repeat
+{"hieratic": 1,
+ "page": {"footer": [["Page ", {"type": "page_number"}, " of ", {"type": "page_count"}]]},
+ "content": [["Total ", {"type": "repeat", "content": "."}, " 12"]]}
+
+# footnote endnote
+{"hieratic": 1,
+ "content": [["Measured in May", {"type": "footnote", "text": "Before the move."}, " and June", {"type": "endnote", "text": "After it."}, "."]]}
+
+# field
+{"hieratic": 1,
+ "info": {"title": "Offer 12"},
+ "content": [["Title: ", {"type": "field", "name": "title"}]]}
+
+# running_heading
+{"hieratic": 1,
+ "page": {"header": [[{"type": "running_heading", "level": 1}]]},
+ "content": [{"type": "heading", "level": 1, "text": "Shown at the top"}, "Text."]}
+
+# comment
+{"hieratic": 1,
+ "content": [["The price is ", {"type": "comment", "author": "Ada", "text": "£800", "comment": "Is this still right?"}, "."]]}

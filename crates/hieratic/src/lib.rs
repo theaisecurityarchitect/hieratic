@@ -46,6 +46,7 @@ mod merge;
 pub mod model;
 mod notes;
 pub mod numbering;
+mod parts;
 pub mod picture;
 pub mod places;
 pub mod revision;
@@ -400,4 +401,20 @@ fn looked_at(
 /// The JSON Schema of the document format.
 pub fn schema() -> serde_json::Value {
     Document::json_schema()
+}
+
+/// The parts of the format that have a schema and an example of their own,
+/// each with what it is: every element, and things such as "page".
+pub fn parts() -> Vec<(String, String)> {
+    parts::names()
+}
+
+/// The JSON Schema of one part, short enough to be read at once.
+pub fn schema_of(part: &str) -> Option<serde_json::Value> {
+    parts::schema_of(part)
+}
+
+/// A small document that shows a part of the format.
+pub fn example_of(part: &str) -> Option<&'static str> {
+    parts::example_of(part)
 }

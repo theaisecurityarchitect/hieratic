@@ -539,3 +539,38 @@ fn messages_add_no_lines_and_hide_nothing() {
     let out = String::from_utf8(out).unwrap();
     assert!(out.contains("a\\u202eb") && !hidden(&out), "{out}");
 }
+
+#[test]
+fn the_format_is_told_in_pieces() {
+    let (code, all, _) = run(&["example"], b"");
+    let all = String::from_utf8(all).unwrap();
+    assert_eq!(code, 0);
+    assert!(
+        all.lines().count() > 60 && all.contains("\ntable "),
+        "{all}"
+    );
+    let (code, out, _) = run(&["schema", "table"], b"");
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(code, 0);
+    assert!(
+        out.len() < 30_000 && out.contains("\"column_align\""),
+        "{}",
+        out.len()
+    );
+    let (code, out, _) = run(&["example", "table"], b"");
+    assert_eq!(code, 0);
+    let (code, _, err) = run(&["check", "-"], &out);
+    assert_eq!(code, 0, "{err}");
+    // A name that is wrong brings the ones there are.
+    for command in ["schema", "example"] {
+        let (code, out, err) = run(&[command, "tabel"], b"");
+        assert!(code == 2 && out.is_empty());
+        assert!(
+            err.contains("Did you mean \"table\"?") && err.contains("running_heading"),
+            "{err}"
+        );
+    }
+    let (code, _, err) = run(&["example", "table", "--data", "x"], b"");
+    assert_eq!(code, 2);
+    assert!(err.contains("example takes no data"), "{err}");
+}

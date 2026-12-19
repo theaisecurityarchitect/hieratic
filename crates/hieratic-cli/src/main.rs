@@ -16,7 +16,10 @@ Usage:
   hieratic inspect <file.docx>                    print what a Word file holds that changes can name
   hieratic accessibility <file.docx>              print what keeps people from reading a Word file
                                                   who do not see well
-  hieratic schema                                 print the JSON Schema of the format
+  hieratic schema [part]                          print the JSON Schema of the format, or the
+                                                  short one of a part, such as table or page
+  hieratic example [part]                         print a small document that shows a part;
+                                                  without a name, list all parts
 
 Use \"-\" as the input to read from standard input, and as the output to
 write to standard output. After \"--\" every argument is a file name, also
@@ -220,6 +223,21 @@ fn read_password(path: &str) -> Result<String, String> {
         ));
     }
     Ok(text.to_owned())
+}
+
+/// What to say when there is no part of this name.
+fn no_part(name: &str) -> String {
+    let parts = hieratic::parts();
+    let names: Vec<&str> = parts.iter().map(|(name, _)| name.as_str()).collect();
+    let name: String = name.chars().take(40).collect();
+    let near = match hieratic::decode::closest(&name, names.iter().copied()) {
+        Some(near) => format!(" Did you mean \"{near}\"?"),
+        None => String::new(),
+    };
+    format!(
+        "there is no part \"{name}\".{near} The parts are: {}",
+        names.join(", ")
+    )
 }
 
 /// Opens a file that is encrypted; any other stays as it is.
@@ -481,18 +499,17 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     }
     let args = parse_args(args)?;
     let mut options = Options::default();
-    if args.command == "schema" && !args.files.is_empty() {
-        return Err("schema takes no files".into());
+    let tells = matches!(args.command.as_str(), "schema" | "example");
+    if tells && !args.files.is_empty() {
+        return Err(format!("{} takes no files", args.command));
     }
-    if args.command == "schema"
-        && (args.data.is_some() || !args.tables.is_empty() || args.decimal.is_some())
-    {
-        return Err("schema takes no data".into());
+    if tells && (args.data.is_some() || !args.tables.is_empty() || args.decimal.is_some()) {
+        return Err(format!("{} takes no data", args.command));
     }
     if args.decimal.is_some() && args.tables.is_empty() {
         return Err("--decimal goes with --csv".into());
     }
-    if args.password.is_some() && matches!(args.command.as_str(), "schema" | "expand") {
+    if args.password.is_some() && matches!(args.command.as_str(), "schema" | "example" | "expand") {
         return Err(format!("{} takes no password", args.command));
     }
     let password = args.password.as_deref().map(read_password).transpose()?;
@@ -502,10 +519,29 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     let limits: &Limits = &options.limits;
     match args.command.as_str() {
         "schema" => {
-            if args.input.is_some() {
-                return Err("schema takes no input".into());
+            match args.input {
+                None => print(&format!("{:#}\n", hieratic::schema()))?,
+                Some(part) => {
+                    let schema = hieratic::schema_of(&part).ok_or_else(|| no_part(&part))?;
+                    print(&format!("{schema}\n"))?;
+                }
             }
-            print(&format!("{:#}\n", hieratic::schema()))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        "example" => {
+            match args.input {
+                None => {
+                    let parts = hieratic::parts();
+                    let lines = parts
+                        .iter()
+                        .map(|(name, what)| format!("{name:16} {what}\n"));
+                    print(&lines.collect::<String>())?;
+                }
+                Some(part) => {
+                    let example = hieratic::example_of(&part).ok_or_else(|| no_part(&part))?;
+                    print(&format!("{example}\n"))?;
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         "check" => {

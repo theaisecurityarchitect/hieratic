@@ -26,6 +26,9 @@ target/debug/hieratic render examples/datasheet.json -o datasheet.docx \
     --file examples/assets/logo.svg --file examples/assets/logo.png \
     --file examples/assets/server-room.jpg
 target/debug/hieratic schema > hieratic.schema.json
+target/debug/hieratic example                   # the parts of the format, each with its name
+target/debug/hieratic example table             # a small document that shows one
+target/debug/hieratic schema table              # the schema of that part alone
 target/debug/hieratic inspect offer.docx        # what a Word file holds
 target/debug/hieratic accessibility offer.docx  # what a screen reader misses in it
 ```
