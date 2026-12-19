@@ -994,3 +994,20 @@ fn ends_in_paragraph(e: &Element) -> bool {
         last => last.is_some_and(|l| l.name == "w:p"),
     }
 }
+
+/// A file with one part changed.
+pub fn in_part(archive: &[u8], part: &str, change: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut zip = hieratic::zip::ZipWriter::new();
+    for entry in hieratic::zip::read(archive, hieratic::zip::ZipLimits::default()).unwrap() {
+        let data = if entry.name == part {
+            let text = String::from_utf8(entry.data).unwrap();
+            let new = change(&text);
+            assert_ne!(new, text, "{part} was not changed");
+            new.into_bytes()
+        } else {
+            entry.data
+        };
+        zip.add(&entry.name, &data).unwrap();
+    }
+    zip.finish().unwrap()
+}

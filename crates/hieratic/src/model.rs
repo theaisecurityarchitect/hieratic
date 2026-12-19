@@ -2159,8 +2159,25 @@ pub(crate) fn place_picture(
 
 /// Finds the bytes a `src` names and looks at them.
 fn find_picture(src: &str, cx: &mut Cx) -> Option<(std::sync::Arc<[u8]>, crate::picture::Info)> {
+    let wanted = !cx.full();
+    match look_up_picture(src, &mut cx.pictures, wanted) {
+        Ok(found) => Some(found),
+        Err((message, hint)) => {
+            cx.error(message, hint);
+            None
+        }
+    }
+}
+
+/// The same for a name that does not stand in the request. Without `help`
+/// no hint is worked out.
+pub(crate) fn look_up_picture(
+    src: &str,
+    pictures: &mut crate::decode::Pictures,
+    help: bool,
+) -> Result<crate::decode::Found, (String, Option<String>)> {
     use crate::picture;
-    let (max_bytes, max_side) = (cx.pictures.max_bytes, cx.pictures.max_side);
+    let (max_bytes, max_side) = (pictures.max_bytes, pictures.max_side);
     let too_large = |n: usize| format!("the picture has {n} bytes; the limit is {max_bytes}");
     if src
         .get(..5)
@@ -2168,12 +2185,11 @@ fn find_picture(src: &str, cx: &mut Cx) -> Option<(std::sync::Arc<[u8]>, crate::
     {
         // Four characters of base64 make three bytes.
         if src.len() / 4 * 3 > max_bytes.saturating_add(1024) {
-            cx.error(too_large(src.len() / 4 * 3), None);
-            return None;
+            return Err((too_large(src.len() / 4 * 3), None));
         }
         // The same address used again is not read again.
-        if let Some(Ok(found)) = cx.pictures.known.get(src) {
-            return Some(found.clone());
+        if let Some(Ok(found)) = pictures.known.get(src) {
+            return Ok(found.clone());
         }
         let found = picture::data_address(src).and_then(|data| {
             if data.len() > max_bytes {
@@ -2182,56 +2198,43 @@ fn find_picture(src: &str, cx: &mut Cx) -> Option<(std::sync::Arc<[u8]>, crate::
             let info = picture::probe(&data, max_side)?;
             Ok((std::sync::Arc::<[u8]>::from(data), info))
         });
-        if found.is_ok() && cx.pictures.known.len() < picture::MAX_FILES {
-            cx.pictures.known.insert(src.to_owned(), found.clone());
+        if found.is_ok() && pictures.known.len() < picture::MAX_FILES {
+            pictures.known.insert(src.to_owned(), found.clone());
         }
-        return match found {
-            Ok(found) => Some(found),
-            Err(e) => {
-                cx.error(e, None);
-                None
-            }
-        };
+        return found.map_err(|e| (e, None));
     }
     let lower = src.trim().to_ascii_lowercase();
     if ["http:", "https:", "ftp:", "file:", "//"]
         .iter()
         .any(|p| lower.starts_with(p))
     {
-        cx.error_hint(
-            "Hieratic opens no web addresses and no files by itself",
-            "hand the picture over under a name (--file on the command line, Files in the library) and write that name here, or use a \"data:\" address",
-        );
-        return None;
+        return Err((
+            "Hieratic opens no web addresses and no files by itself".into(),
+            Some("hand the picture over under a name (--file on the command line, Files in the library) and write that name here, or use a \"data:\" address".into()),
+        ));
     }
-    if !cx.pictures.known.contains_key(src) {
-        let found = match cx.pictures.files.get(src) {
-            None => Err(String::new()),
-            Some(data) if data.len() > max_bytes => Err(too_large(data.len())),
-            Some(data) => picture::probe(data, max_side).map(|info| (data.clone(), info)),
-        };
-        // Names come from the document: remember only as many as there
-        // can be files, so that a flood of wrong names stores nothing.
-        if found.is_ok() || cx.pictures.known.len() < picture::MAX_FILES {
-            cx.pictures.known.insert(src.to_owned(), found.clone());
+    let found = match pictures.known.get(src) {
+        Some(found) => found.clone(),
+        None => {
+            let found = match pictures.files.get(src) {
+                None => Err(String::new()),
+                Some(data) if data.len() > max_bytes => Err(too_large(data.len())),
+                Some(data) => picture::probe(data, max_side).map(|info| (data.clone(), info)),
+            };
+            // Names come from the document: remember only as many as there
+            // can be files, so that a flood of wrong names stores nothing.
+            if found.is_ok() || pictures.known.len() < picture::MAX_FILES {
+                pictures.known.insert(src.to_owned(), found.clone());
+            }
+            found
         }
-        if let Err(e) = &found {
-            return picture_problem(src, e, cx);
+    };
+    found.map_err(|why| {
+        if !why.is_empty() {
+            return (format!("\"{}\": {why}", shorten(src)), None);
         }
-    }
-    match cx.pictures.known.get(src).cloned() {
-        Some(Ok(found)) => Some(found),
-        Some(Err(e)) => picture_problem(src, &e, cx),
-        None => None,
-    }
-}
-
-fn picture_problem<T>(src: &str, why: &str, cx: &mut Cx) -> Option<T> {
-    if why.is_empty() {
-        let hint = if cx.full() {
-            String::new()
-        } else {
-            let names: Vec<&str> = cx.pictures.files.names().take(2000).collect();
+        let hint = help.then(|| {
+            let names: Vec<&str> = pictures.files.names().take(2000).collect();
             match crate::decode::closest(src, names.iter().copied()) {
                 Some(near) => format!("did you mean \"{}\"?", shorten(near)),
                 None if names.is_empty() => "hand the picture over under this name: --file on the command line, Files in the library".into(),
@@ -2241,15 +2244,12 @@ fn picture_problem<T>(src: &str, why: &str, cx: &mut Cx) -> Option<T> {
                     if names.len() > 8 { ", …" } else { "" }
                 ),
             }
-        };
-        cx.error(
+        });
+        (
             format!("no file named \"{}\" was handed over", shorten(src)),
-            (!hint.is_empty()).then_some(hint),
-        );
-    } else {
-        cx.error(format!("\"{}\": {why}", shorten(src)), None);
-    }
-    None
+            hint,
+        )
+    })
 }
 
 /// Reads an `image` element. As a block it also gives the properties of
@@ -6550,6 +6550,8 @@ pub struct FileChange {
     pub place: Option<crate::places::Step>,
     /// New content for the place, written as in a new document.
     pub content: Option<Content>,
+    /// The file for a picture that gets another one.
+    pub image: Option<(crate::decode::Found, Option<crate::decode::Found>)>,
 }
 
 object! {
@@ -6622,9 +6624,14 @@ const CHANGE_KEYS: &[&str] = &[
     "author",
     "in",
     "cell",
+    "image",
+    "src",
+    "alt",
+    "fit",
+    "fallback",
 ];
 
-const CHANGE_FORMS: &str = "a change is one of: {\"fill\": true}, {\"replace\": {\"old\": \"new\"}}, {\"bookmark\": \"name\", \"text\": \"…\"}, {\"control\": \"tag\", \"text\": \"…\"}, {\"control\": \"tag\", \"checked\": true}, {\"table\": 1, \"row\": 2, \"cells\": [\"…\"]}, {\"table\": 1, \"row\": 2, \"remove\": true}, {\"table\": 1, \"after_row\": 2, \"add\": [[\"…\"]]}, {\"block\": 3, \"text\": \"…\"}, {\"block\": 3, \"remove\": true}, {\"after\": 3, \"add\": [\"…\"]}, {\"accept\": true} and {\"reject\": true} for the tracked changes of the file, with \"author\" or \"block\" for some of them, and {\"after\": 3, \"content\": […]} with \"block\", \"bookmark\" or \"control\" in place of \"after\" as well, or with \"table\", \"row\" and \"cell\"; \"in\": \"header 1\" beside a block, a table or \"after\" names a place in a header or a footer";
+const CHANGE_FORMS: &str = "a change is one of: {\"fill\": true}, {\"replace\": {\"old\": \"new\"}}, {\"bookmark\": \"name\", \"text\": \"…\"}, {\"control\": \"tag\", \"text\": \"…\"}, {\"control\": \"tag\", \"checked\": true}, {\"table\": 1, \"row\": 2, \"cells\": [\"…\"]}, {\"table\": 1, \"row\": 2, \"remove\": true}, {\"table\": 1, \"after_row\": 2, \"add\": [[\"…\"]]}, {\"block\": 3, \"text\": \"…\"}, {\"block\": 3, \"remove\": true}, {\"after\": 3, \"add\": [\"…\"]}, {\"accept\": true} and {\"reject\": true} for the tracked changes of the file, with \"author\" or \"block\" for some of them, and {\"after\": 3, \"content\": […]} with \"block\", \"bookmark\" or \"control\" in place of \"after\" as well, or with \"table\", \"row\" and \"cell\"; \"in\": \"header 1\" beside a block, a table or \"after\" names a place in a header or a footer; {\"image\": \"Logo\", \"src\": \"new.png\"} puts another file into a picture";
 
 /// A text that a change puts into the file: a line end in it is a line
 /// break, a tab a tab.
@@ -6719,10 +6726,73 @@ fn change_cells(v: &Value, cx: &mut Cx) -> Option<Vec<Option<String>>> {
     sound.then_some(out)
 }
 
+/// Another file for a picture of the file that is changed.
+#[allow(clippy::type_complexity)]
+fn decode_exchange(
+    map: &serde_json::Map<String, Value>,
+    number: usize,
+    cx: &mut Cx,
+) -> (
+    Option<crate::places::Step>,
+    Option<(crate::decode::Found, Option<crate::decode::Found>)>,
+) {
+    use crate::imagery::{Fit, Which};
+    let which = map.get("image").and_then(|v| {
+        cx.key("image", |cx| match v {
+            Value::Number(_) => change_number(v, 1, cx).map(Which::Number),
+            _ => change_name(
+                v,
+                "the number of a picture, or its alternative text or name",
+                cx,
+            )
+            .map(Which::Name),
+        })
+    });
+    if !map.contains_key("src") {
+        cx.error_hint(
+            "the change names a picture and no file for it",
+            "write {\"image\": 1, \"src\": \"new.png\"}",
+        );
+        return (None, None);
+    }
+    let fit = match map.get("fit") {
+        None => Some(Fit::Contain),
+        Some(v) => cx
+            .key("fit", |cx| ImageFit::decode(v, cx))
+            .map(|fit| match fit {
+                ImageFit::Contain => Fit::Contain,
+                ImageFit::Cover => Fit::Cover,
+                ImageFit::Stretch => Fit::Stretch,
+            }),
+    };
+    let alt = match map.get("alt") {
+        None => Some(None),
+        Some(v) => cx.key("alt", |cx| change_text(v, cx)).map(Some),
+    };
+    let mut picture = serde_json::Map::new();
+    for key in ["src", "fallback"] {
+        if let Some(v) = map.get(key) {
+            picture.insert(key.into(), v.clone());
+        }
+    }
+    let file = decode_image(&picture, cx, false).map(|(p, _)| ((p.data, p.info), p.fallback));
+    let step = match (which, fit, alt) {
+        (Some(which), Some(fit), Some(alt)) if file.is_some() => Some(crate::places::Step::Image {
+            which,
+            file: number,
+            fit,
+            alt: alt.map(|a| a.replace(['\n', '\t'], " ")),
+        }),
+        _ => None,
+    };
+    (step, file)
+}
+
 impl Decode for Changes {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         use crate::places::{Anchor, Step};
         let mut pieces = 0usize;
+        let mut images = 0usize;
         let Value::Array(items) = v else {
             cx.expected("a list of changes", v);
             return None;
@@ -6876,7 +6946,9 @@ impl Decode for Changes {
                 // Which of the forms it is, by the place it names, and
                 // the keys that go with it.
                 let has = |key: &str| map.contains_key(key);
-                let form: Option<(&str, &[&str])> = if has("accept") {
+                let form: Option<(&str, &[&str])> = if has("image") {
+                    Some(("image", &["src", "alt", "fit", "fallback", "in"]))
+                } else if has("accept") {
                     Some(("accept", &["author", "block", "in"]))
                 } else if has("reject") {
                     Some(("reject", &["author", "block", "in"]))
@@ -6986,6 +7058,14 @@ impl Decode for Changes {
                     pieces += 1;
                 } else if fits && sound && cx.is_ok() {
                     match form {
+                        Some(("image", _)) => {
+                            let (step, file) = decode_exchange(map, images, cx);
+                            if file.is_some() {
+                                images += 1;
+                            }
+                            change.place = step;
+                            change.image = file;
+                        }
                         Some((way @ ("accept" | "reject"), _)) => {
                             change.place = Some(Step::Settle(crate::revision::Settle {
                                 accept: way == "accept",
@@ -7235,6 +7315,29 @@ impl Decode for Changes {
                         "type": "integer", "minimum": 0, "maximum": MAX_PLACE
                     },
                     "cells": cells,
+                    "image": {
+                        "description": "A picture of the file that is to show another file: its number in the text (or in the header or footer named by `in`), or its alternative text or name. Place, frame and effects stay. With `src`.",
+                        "anyOf": [
+                            { "type": "integer", "minimum": 1, "maximum": MAX_PLACE },
+                            { "type": "string", "minLength": 1, "maxLength": 255 }
+                        ]
+                    },
+                    "src": {
+                        "description": "With `image`: the name of a file handed over by the caller, or a `data:` address.",
+                        "type": "string"
+                    },
+                    "alt": {
+                        "description": "With `image`: the new alternative text. Without it the old one stays.",
+                        "type": "string"
+                    },
+                    "fit": {
+                        "description": "With `image`: \"contain\" (the default) shows all of it inside the old frame, \"cover\" fills the frame and cuts off the rest, \"stretch\" distorts.",
+                        "enum": ["contain", "cover", "stretch"]
+                    },
+                    "fallback": {
+                        "description": "With `image`, for an SVG: a PNG or JPEG for programs that cannot show SVG.",
+                        "type": "string"
+                    },
                     "cell": {
                         "description": "The number of a cell of the row; with `text`, or with `content` for anything a document can hold, in place of what stands in the cell.",
                         "type": "integer", "minimum": 1, "maximum": MAX_PLACE
@@ -7693,6 +7796,12 @@ impl Document {
                 }
                 job.steps.push((step.clone(), path));
             }
+            if let Some((file, fallback)) = &change.image {
+                job.images.push(crate::imagery::New {
+                    file: file.clone(),
+                    fallback: fallback.clone(),
+                });
+            }
         }
         job.new = package.as_deref();
         if let Some(track) = self.track_changes.as_ref().filter(|t| t.on) {
@@ -7718,7 +7827,9 @@ impl Document {
             deadline: cx.deadline(),
         };
         // What is wrong with the file itself is told first.
-        let done = crate::edit::edit(&file, &job, &bounds);
+        let done = crate::edit::edit(&file, &job, &bounds, &mut |name| {
+            look_up_picture(name, &mut cx.pictures, true)
+        });
         if let (Some(Err(message)), Ok(_)) = (&ground, &done) {
             cx.key("edit", |cx| cx.error(message.clone(), None));
             return;

@@ -104,7 +104,14 @@ pub struct Job<'a> {
     /// The new content, as the document it was written as, every piece in
     /// an element of its own.
     pub new: Option<&'a [u8]>,
+    /// The files for pictures that are exchanged.
+    pub images: Vec<crate::imagery::New>,
 }
+
+/// Finds the file for a picture that the data names, or says why it cannot
+/// be used and what to do about it.
+pub type Finder<'a> =
+    dyn FnMut(&str) -> Result<crate::decode::Found, (String, Option<String>)> + 'a;
 
 /// Something that keeps a file from being changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -697,6 +704,35 @@ struct Filler<'d> {
     /// The next number for a bookmark or a drawing in a part that is
     /// written a second time.
     next_id: u32,
+    /// The files that placeholders in the alternative texts of pictures
+    /// named.
+    images: Vec<String>,
+}
+
+/// The name of a drawing that goes, because the data has no picture for
+/// it.
+const NONE: &str = "\u{1}none";
+
+/// Whether an element below a drawing says on itself what is seen.
+fn about_itself(e: &Element) -> bool {
+    e.name.starts_with("v:") || e.name.ends_with(":docPr") || e.name.ends_with(":cNvPr")
+}
+
+/// Whether there are placeholders in a part: in its text, or in what is
+/// said about its pictures.
+fn holds_tags(root: &Element) -> bool {
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        if e.name == "w:t" && text_of(e).contains("{{")
+            || e.attrs
+                .iter()
+                .any(|(k, v)| matches!(k.as_str(), "descr" | "title" | "alt") && v.contains("{{"))
+        {
+            return true;
+        }
+        stack.extend(e.elements());
+    }
+    false
 }
 
 impl<'d> Filler<'d> {
@@ -755,8 +791,97 @@ impl<'d> Filler<'d> {
         });
     }
 
+    /// Fills the placeholders in what is said about a drawing. Gives the
+    /// name of a file if one of them asks for a picture: empty if the data
+    /// has none.
+    fn described(&mut self, about: &mut Element) -> Option<String> {
+        let mut file = None;
+        for (key, value) in &mut about.attrs {
+            if !matches!(key.as_str(), "descr" | "title" | "alt") || !value.contains("{{") {
+                continue;
+            }
+            let text = std::mem::take(value);
+            let mut done = 0;
+            for (range, tag) in find_tags(&text) {
+                value.push_str(&text[done..range.start]);
+                done = range.end;
+                match tag {
+                    Some(tag) if tag.kind == Kind::Value => {
+                        match crate::imagery::asked(&tag.name) {
+                            Some(name) => {
+                                let tag = Tag {
+                                    name: name.to_owned(),
+                                    ..tag.clone()
+                                };
+                                let found = self.value_text(&tag);
+                                file = Some(found.trim().to_owned());
+                            }
+                            None => value.push_str(&self.value_text(&tag)),
+                        }
+                    }
+                    Some(tag) if tag.kind == Kind::Braces => value.push_str("{{"),
+                    Some(tag) => self.trouble(Trouble::hint(
+                        format!(
+                            "the alternative text of a picture holds {}{}",
+                            tag.shown(),
+                            self.place
+                        ),
+                        "parts that repeat or are left out stand in the text; an alternative text holds values only",
+                    )),
+                    None => value.push_str(&text[range.clone()]),
+                }
+            }
+            value.push_str(&text[done..]);
+            let clean: String = value
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .filter(|c| xml::is_xml_char(*c))
+                .collect();
+            *value = clean.trim().to_owned();
+        }
+        file
+    }
+
+    /// Takes what a placeholder names as the file of a picture.
+    fn show(&mut self, drawing: &mut Element, file: Option<String>) {
+        let Some(file) = file else { return };
+        // A shape or a chart has none to exchange.
+        let other = drawing.name.ends_with("Pr");
+        if file.is_empty() && !other {
+            drawing.name = NONE.into();
+            return;
+        }
+        let index = match self.images.iter().position(|f| *f == file) {
+            Some(i) => i,
+            None => {
+                self.images.push(file);
+                self.images.len() - 1
+            }
+        };
+        if !crate::imagery::name_file(drawing, index) {
+            self.trouble(Trouble::hint(
+                format!(
+                    "a placeholder for a picture stands in the alternative text of something else{}",
+                    self.place
+                ),
+                "put a picture there in Word, of the size it is to have, and write the placeholder into its alternative text",
+            ));
+        }
+    }
+
     /// The text a value stands for.
     fn value_text(&mut self, tag: &Tag) -> String {
+        if crate::imagery::asked(&tag.name).is_some() {
+            self.trouble(Trouble::hint(
+                format!(
+                    "the placeholder {} for a picture stands in the text{}",
+                    tag.shown(),
+                    self.place
+                ),
+                "put any picture there in Word, of the size it is to have, and write the placeholder into its alternative text",
+            ));
+            return String::new();
+        }
         match self.scope.text(&tag.name) {
             Ok(text) => {
                 self.filled += 1;
@@ -1220,6 +1345,16 @@ impl<'d> Filler<'d> {
                         i += 1;
                         continue;
                     }
+                    // Rows that held the start or the end and nothing else go
+                    // with them.
+                    let blank =
+                        |n: Option<&Node>| matches!(n, Some(Node::Element(e)) if is_blank(e));
+                    if rows.len() > 1 && blank(rows.last()) {
+                        rows.pop();
+                    }
+                    if rows.len() > 1 && blank(rows.first()) {
+                        rows.remove(0);
+                    }
                     let size = weigh(&rows);
                     // The rows of a part may hold parts of rows again.
                     out.extend(self.each_round(&tag, &rows, size, Self::rows));
@@ -1439,7 +1574,12 @@ impl<'d> Filler<'d> {
                     }
                     flush(&mut piece, &mut out);
                 }
-                Node::Element(other) => out.push(Node::Element(self.boxes(other))),
+                Node::Element(other) => {
+                    let filled = self.boxes(other);
+                    if filled.name != NONE {
+                        out.push(Node::Element(filled));
+                    }
+                }
                 text => out.push(text),
             }
         }
@@ -1455,6 +1595,28 @@ impl<'d> Filler<'d> {
         ) {
             return e;
         }
+        // What is said about a drawing stands in a child of it, or on it.
+        let way: &[&str] = match e.name.as_str() {
+            "wp:inline" | "wp:anchor" => &["wp:docPr"],
+            "pic:pic" => &["pic:nvPicPr", "pic:cNvPr"],
+            _ => &[],
+        };
+        let about = way
+            .iter()
+            .try_fold(&mut e, |e, name| crate::places::child_mut(e, name));
+        let file = match about {
+            Some(about) => self.described(about),
+            None => None,
+        };
+        let file = if about_itself(&e) {
+            self.described(&mut e)
+        } else {
+            file
+        };
+        self.show(&mut e, file);
+        if e.name == NONE {
+            return e;
+        }
         let children = std::mem::take(&mut e.children);
         e.children = if e.name == "w:txbxContent" {
             self.blocks(children)
@@ -1462,11 +1624,23 @@ impl<'d> Filler<'d> {
             children
                 .into_iter()
                 .map(|n| match n {
+                    // Filled already.
+                    Node::Element(c) if way.first() == Some(&c.name.as_str()) => Node::Element(c),
                     Node::Element(c) => Node::Element(self.boxes(c)),
                     text => text,
                 })
                 .collect()
         };
+        let goes = |n: &Node| matches!(n, Node::Element(c) if c.name == NONE);
+        if e.children.iter().any(goes) {
+            if matches!(
+                e.name.as_str(),
+                "w:drawing" | "w:pict" | "mc:AlternateContent" | "mc:Choice"
+            ) {
+                e.name = NONE.into();
+            }
+            e.children.retain(|n| !goes(n));
+        }
         e
     }
 }
@@ -1526,6 +1700,21 @@ fn row_start(row: &Element) -> Option<Tag> {
         }
     }
     Some(first.clone())
+}
+
+/// Whether a row of a table holds nothing at all, and is joined with none.
+fn is_blank(row: &Element) -> bool {
+    let mut stack = vec![row];
+    while let Some(e) = stack.pop() {
+        match e.name.as_str() {
+            "w:trPr" | "w:pPr" | "w:rPr" | "w:tblPrEx" | "w:proofErr" => {}
+            "w:tcPr" if e.child("w:vMerge").is_none() => {}
+            "w:t" if text_of(e).trim().is_empty() => {}
+            "w:tr" | "w:tc" | "w:p" | "w:r" => stack.extend(e.elements()),
+            _ => return false,
+        }
+    }
+    row.name == "w:tr"
 }
 
 /// Cuts a run at the starts and ends of parts, so that each stands
@@ -3606,8 +3795,14 @@ pub fn inspect(archive: &[u8], bounds: &EditLimits) -> Result<Value, Vec<Trouble
 }
 
 /// Changes a Word file as `job` says and gives back the new file.
-pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, Vec<Trouble>> {
+pub fn edit(
+    archive: &[u8],
+    job: &Job,
+    bounds: &EditLimits,
+    finder: &mut Finder,
+) -> Result<Vec<u8>, Vec<Trouble>> {
     let one = |trouble: Trouble| vec![trouble];
+    let mut filled_images = Vec::new();
     let Opened {
         mut order,
         files,
@@ -3646,6 +3841,7 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
             filled: 0,
             // Far above the numbers Word gives.
             next_id: 0x4000_0000,
+            images: Vec::new(),
         };
         let mut seen = false;
         for story in stories.iter_mut().take(live) {
@@ -3653,11 +3849,7 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
                 continue;
             }
             join_everywhere(&mut story.root);
-            let any = story
-                .root
-                .descendants("w:t")
-                .iter()
-                .any(|t| text_of(t).contains("{{"));
+            let any = holds_tags(&story.root);
             if let Some(trouble) = left_over(&story.root) {
                 filler.trouble(trouble);
             }
@@ -3683,7 +3875,40 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
                 .at(&filler.path),
             );
         }
+        for name in &filler.images {
+            match finder(name) {
+                Ok(file) => filled_images.push(crate::imagery::New {
+                    file,
+                    fallback: None,
+                }),
+                Err((message, hint)) => filler.troubles.push(Trouble {
+                    path: path.clone(),
+                    message: format!("a picture of the file cannot be filled: {message}"),
+                    hint,
+                }),
+            }
+        }
         troubles.extend(filler.troubles);
+    }
+    let mut work = crate::graft::Work::default();
+    /// Everything of the file that a change can add to.
+    macro_rules! graft {
+        () => {
+            crate::graft::Graft {
+                files: &files,
+                order: &mut order,
+                changed: &mut changed,
+                stories: &mut stories,
+                live: &mut live,
+                work: std::mem::take(&mut work),
+                deadline: bounds.deadline,
+            }
+        };
+    }
+    if troubles.is_empty() && !filled_images.is_empty() {
+        let mut graft = graft!();
+        crate::imagery::fill(&mut graft, &filled_images).map_err(one)?;
+        work = std::mem::take(&mut graft.work);
     }
     // New content gets its styles, lists, pictures and notes before it is
     // put in its place.
@@ -3697,15 +3922,7 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     if let Some(new) = job.new
         && troubles.is_empty()
     {
-        let mut graft = crate::graft::Graft {
-            files: &files,
-            order: &mut order,
-            changed: &mut changed,
-            stories: &mut stories,
-            live: &mut live,
-            work: crate::graft::Work::default(),
-            deadline: bounds.deadline,
-        };
+        let mut graft = graft!();
         // Pictures and links belong to the part they stand in.
         let mut targets = Vec::new();
         let mut asked = Vec::new();
@@ -3723,6 +3940,7 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
             let path = piece.and_then(|i| asked.get(i)).copied();
             one(trouble.at(path.unwrap_or_default()))
         })?;
+        work = std::mem::take(&mut graft.work);
         places.targets = targets;
         brings_marks = taken.pieces.iter().flatten().any(|n| {
             matches!(n, Node::Element(e) if !e.descendants("w:ins").is_empty()
@@ -3767,6 +3985,21 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
                     story.touched |= replacer.story(&mut story.root);
                 }
             }
+            other if other.image().is_some() => {
+                let mut graft = graft!();
+                if let Some((part, which, file, how)) = other.image()
+                    && let Some(new) = job.images.get(file)
+                {
+                    let done = part
+                        .map(|p| p.find(&graft.stories[..*graft.live]))
+                        .transpose()
+                        .and_then(|at| crate::imagery::exchange(&mut graft, which, at, new, how));
+                    if let Err(trouble) = done {
+                        troubles.push(trouble.at(path));
+                    }
+                }
+                work = std::mem::take(&mut graft.work);
+            }
             other => {
                 if let Err(trouble) = places.apply(other, &mut stories[..live]) {
                     troubles.push(trouble.at(path));
@@ -3778,6 +4011,10 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     if !troubles.is_empty() {
         troubles.truncate(MAX_TROUBLES);
         return Err(troubles);
+    }
+    {
+        let mut graft = graft!();
+        graft.finish();
     }
     if counts {
         places.tidy(&mut stories[..live]);

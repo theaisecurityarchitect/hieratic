@@ -1500,7 +1500,8 @@ becomes a document (`.docx`).
 | `table`, with `row` and `cells`, `row` and `remove`, or `add` | New texts for the cells of a row, a row taken out, or new rows. |
 | `block`, with `text` or `remove` | New text for a paragraph, or a paragraph or table taken out. |
 | `add`, `after` | New paragraphs. |
-| `content`, with `after`, `block`, `bookmark` or `control` | [New content](#new-content): headings, lists, tables, pictures, charts and so on, as in a new document. |
+| `image`, `src` | [Another file](#other-pictures) for a picture. |
+| `content`, with `after`, `block`, `bookmark`, `control` or a cell | [New content](#new-content): headings, lists, tables, pictures, charts and so on, as in a new document. |
 | `accept`, `reject` | `true` [accepts or rejects](#accepting-and-rejecting) the tracked changes of the file. |
 
 A change says one thing: it names one place and what to do there. After the
@@ -1529,7 +1530,8 @@ Where a part starts and ends decides what it holds:
 - **In a table:** whole rows. The start is the first placeholder of the
   first row and the end the last placeholder of the last row, usually in
   one row: `{{#each items as it}}{{it.name}}` in its first cell and
-  `{{it.price}}{{/each}}` in its last.
+  `{{it.price}}{{/each}}` in its last. The start and the end may also have
+  rows of their own, which go with them if they hold nothing else.
 - **Each in a paragraph of its own:** everything between the two
   paragraphs, tables and headings included. The two paragraphs themselves
   go.
@@ -1545,6 +1547,14 @@ starts in. A value is always text: braces or anything else in it are not
 read again. Placeholders are filled in the text of the document, its
 headers, footers, footnotes, endnotes and text boxes. A file in which
 `fill` finds no placeholder at all is an error.
+
+**Pictures** come from the data as well. Put any picture where it is to be, as
+large as it may get, and write the placeholder into its alternative text:
+`{{ person.photo | picture }}Portrait of {{ person.name }}`. The value is the
+name of a file handed over with the request, or a `data:` address. The picture
+is shown whole inside the old frame, and the rest of the text becomes its
+alternative text. If the value is empty, the picture goes. This works in parts
+that repeat too, so every row of a table can have a picture of its own.
 
 A paragraph that is the start or the end of a part goes with it, so it must
 hold nothing else: no picture, no bookmark, no field, no end of a section.
@@ -1673,9 +1683,31 @@ show it. Where that cannot be done, as with a new text for a stored date, or
 with copies in a repeated part that now show different texts, the control
 goes on without the stored value, and keeps its text.
 
-Not yet: other pictures in place of those of the file; changing the numbers
-or the text of charts (a placeholder in a chart or a diagram is an error,
+Not yet: changing the numbers or the text of charts (a placeholder in a chart or a diagram is an error,
 since it would stay visible).
+
+### Other pictures
+
+```json
+{"hieratic": 1, "edit": "offer.docx", "changes": [
+  {"image": "Logo", "src": "new-logo.svg"},
+  {"image": 2, "src": "desk.jpg", "alt": "An oak desk", "fit": "cover"},
+  {"in": "header 1", "image": 1, "src": "new-logo.svg"}
+]}
+```
+
+A picture of the file shows another file and keeps its place, its frame, its
+border and its effects. `image` says which one: by its number, counted in the
+text or, with `in`, in a header or a footer, or by its alternative text, its
+title or its name; every picture that is called so is exchanged, wherever it
+stands. `hieratic inspect` lists them. `src` and `fallback` are those of an
+[picture](#pictures) in a new document.
+
+`fit` says what happens if the new picture has another shape: `contain` (the
+default) shows all of it, as large as fits into the old frame; `cover` fills the
+frame and cuts off the rest; `stretch` distorts. What was cut off from the old
+picture does not count. `alt` gives a new alternative text; without it the old
+one stays. If nothing shows the old file any more, it is taken out.
 
 ### New content
 

@@ -31,6 +31,7 @@ pub mod edit;
 pub mod format;
 mod formfield;
 mod graft;
+mod imagery;
 pub mod index;
 pub mod literature;
 pub mod math;

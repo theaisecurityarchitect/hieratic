@@ -103,6 +103,17 @@ pub enum Step {
         /// Which of the pieces of new content it is.
         piece: usize,
     },
+    /// Another file for a picture.
+    Image {
+        /// Which picture.
+        which: crate::imagery::Which,
+        /// Which of the files of the request.
+        file: usize,
+        /// How it is fitted into the frame.
+        fit: crate::imagery::Fit,
+        /// The new alternative text.
+        alt: Option<String>,
+    },
     /// Accepts or rejects tracked changes.
     Settle(crate::revision::Settle),
     /// A step in a header or a footer, whose blocks are counted on their
@@ -206,6 +217,10 @@ impl Step {
             self,
             Self::Replace(_)
                 | Self::Settle(crate::revision::Settle { block: None, .. })
+                | Self::Image {
+                    which: crate::imagery::Which::Name(_),
+                    ..
+                }
                 | Self::Bookmark { .. }
                 | Self::Control { .. }
                 | Self::Insert {
@@ -224,11 +239,38 @@ impl Step {
         !matches!(
             self,
             Self::Replace(_)
+                | Self::Image { .. }
                 | Self::Bookmark { .. }
                 | Self::Control { .. }
                 | Self::Cells { .. }
                 | Self::BlockText { .. }
         )
+    }
+
+    /// What a step says about another file for a picture: the part it
+    /// names, which picture, which file, and how it is shown.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn image(
+        &self,
+    ) -> Option<(
+        Option<Part>,
+        &crate::imagery::Which,
+        usize,
+        (crate::imagery::Fit, Option<&str>),
+    )> {
+        match self {
+            Self::In(part, step) => {
+                let (_, which, file, how) = step.image()?;
+                Some((Some(*part), which, file, how))
+            }
+            Self::Image {
+                which,
+                file,
+                fit,
+                alt,
+            } => Some((None, which, *file, (*fit, alt.as_deref()))),
+            _ => None,
+        }
     }
 
     /// Whether the step puts new content into the file.
@@ -431,7 +473,7 @@ fn find(e: &Element, key: &str, value: &str, path: &mut Vec<usize>, out: &mut Ve
 }
 
 /// The element at the end of a way down.
-fn at<'a>(root: &'a Element, path: &[usize]) -> Option<&'a Element> {
+pub(crate) fn at<'a>(root: &'a Element, path: &[usize]) -> Option<&'a Element> {
     let mut e = root;
     for &i in path {
         e = el(e.children.get(i)?)?;
@@ -439,7 +481,7 @@ fn at<'a>(root: &'a Element, path: &[usize]) -> Option<&'a Element> {
     Some(e)
 }
 
-fn at_mut<'a>(root: &'a mut Element, path: &[usize]) -> Option<&'a mut Element> {
+pub(crate) fn at_mut<'a>(root: &'a mut Element, path: &[usize]) -> Option<&'a mut Element> {
     let mut e = root;
     for &i in path {
         e = el_mut(e.children.get_mut(i)?)?;
@@ -1090,6 +1132,7 @@ impl Places {
                 let (mut blocks, mut tables) = (0, 0);
                 mark_blocks(list, &mut blocks, &mut tables, &mut 0);
                 self.counts.insert(at, (blocks, tables));
+                crate::imagery::mark(&mut story.root);
                 story.touched = true;
             }
         }
@@ -1284,7 +1327,8 @@ impl Places {
         let at_story = part.unwrap_or(0);
         (self.blocks, self.tables) = self.counts.get(&at_story).copied().unwrap_or_default();
         match step {
-            Step::Replace(_) | Step::In(..) => Ok(()),
+            // Made where the parts of the file are at hand.
+            Step::Replace(_) | Step::In(..) | Step::Image { .. } => Ok(()),
             Step::Settle(how) => {
                 self.removed = true;
                 let mut part = part;
@@ -1739,6 +1783,7 @@ impl Places {
             | Step::Bookmark { .. }
             | Step::Control { .. }
             | Step::Settle(_)
+            | Step::Image { .. }
             | Step::In(..) => Ok(()),
         }
     }
@@ -2706,7 +2751,7 @@ fn was_removed(what: &str) -> Trouble {
 }
 
 /// Some names, for a message.
-fn listed(names: &[String]) -> String {
+pub(crate) fn listed(names: &[String]) -> String {
     let mut out: Vec<String> = names
         .iter()
         .take(10)
@@ -3274,6 +3319,33 @@ fn story_kind(root: &Element) -> &'static str {
     }
 }
 
+/// The blocks of a part with the way to each, for what stands in them.
+fn block_ways(root: &Element) -> std::collections::BTreeMap<Vec<usize>, usize> {
+    fn walk(
+        e: &Element,
+        path: &mut Vec<usize>,
+        number: &mut usize,
+        out: &mut std::collections::BTreeMap<Vec<usize>, usize>,
+    ) {
+        for (i, child) in e.children.iter().enumerate() {
+            let Some(child) = el(child) else { continue };
+            path.push(i);
+            if matches!(child.name.as_str(), "w:p" | "w:tbl") {
+                *number += 1;
+                out.insert(path.clone(), *number);
+            } else if wrapper(&child.name) || child.name == "w:body" {
+                walk(child, path, number, out);
+            }
+            path.pop();
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    if blocks_of(root).is_some() {
+        walk(root, &mut Vec::new(), &mut 0, &mut out);
+    }
+    out
+}
+
 /// What each part with text is called where a place is named: "document",
 /// "header 1", "header 2", "footer 1" and so on, in their order.
 pub(crate) fn story_names(stories: &[Story]) -> Vec<String> {
@@ -3473,6 +3545,7 @@ pub(crate) fn describe(
     let mut placeholders: Vec<String> = Vec::new();
     let mut parts = std::collections::BTreeMap::new();
     let (mut headers, mut footers) = (Vec::new(), Vec::new());
+    let mut images = Vec::new();
     let mut listed_there = 0usize;
     let names = story_names(stories);
     for (story, name_of_part) in stories.iter().zip(&names) {
@@ -3537,6 +3610,13 @@ pub(crate) fn describe(
         if kind == "comments" {
             continue;
         }
+        if story.root.descendants("a:blip").len() + story.root.descendants("v:imagedata").len() > 0
+        {
+            let ways = block_ways(&story.root);
+            let block_of =
+                |path: &[usize]| (1..=path.len()).find_map(|n| ways.get(&path[..n]).copied());
+            crate::imagery::describe(&story.root, name_of_part, &block_of, &mut images, LISTED);
+        }
         let mut stack = vec![(&story.root, false)];
         while let Some((e, inside)) = stack.pop() {
             seen += 1;
@@ -3576,6 +3656,25 @@ pub(crate) fn describe(
                 bookmarks.push(Value::Object(entry));
             }
             crate::formfield::describe(e, name_of_part, &mut controls, LISTED);
+            for key in ["descr", "title", "alt"] {
+                for (range, tag) in e
+                    .attr(key)
+                    .filter(|text| text.contains("{{"))
+                    .map(|text| (text, find_tags(text)))
+                    .into_iter()
+                    .flat_map(|(text, tags)| {
+                        tags.into_iter()
+                            .map(move |(range, tag)| (text[range].to_owned(), tag))
+                    })
+                {
+                    if tag.is_some()
+                        && placeholders.len() < LISTED
+                        && !placeholders.contains(&range)
+                    {
+                        placeholders.push(range);
+                    }
+                }
+            }
             match e.name.as_str() {
                 "w:p" => {
                     let mut text = String::new();
@@ -3658,6 +3757,7 @@ pub(crate) fn describe(
     out.insert("tables".into(), Value::Array(tables));
     out.insert("headers".into(), Value::Array(headers));
     out.insert("footers".into(), Value::Array(footers));
+    out.insert("images".into(), Value::Array(images));
     out.insert("bookmarks".into(), Value::Array(bookmarks));
     out.insert("controls".into(), Value::Array(controls));
     out.insert("placeholders".into(), json!(placeholders));

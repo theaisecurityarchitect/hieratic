@@ -50,6 +50,10 @@ pub(crate) struct Work {
     names: BTreeSet<String>,
     /// The number tried last for each kind of name.
     next: BTreeMap<String, usize>,
+    /// The pictures that were added, by what they hold.
+    pictures: BTreeMap<std::sync::Arc<[u8]>, String>,
+    /// The relationships to them: by part and picture.
+    shown: BTreeMap<(String, String), String>,
     /// The bookmarks that got other names.
     bookmarks: BTreeMap<String, String>,
 }
@@ -410,13 +414,71 @@ impl Graft<'_> {
                 story.touched = true;
             }
         }
-        for (name, open) in std::mem::take(&mut self.work.open) {
-            self.store(&name, written(&open.root));
-        }
+        self.finish();
         Ok(Taken {
             pieces: pieces.into_iter().map(|p| p.children).collect(),
             captions,
         })
+    }
+
+    /// Writes the parts that grew.
+    pub fn finish(&mut self) {
+        for (name, open) in std::mem::take(&mut self.work.open) {
+            self.store(&name, written(&open.root));
+        }
+    }
+
+    /// Adds a picture to the file, once, and gives its relationship in one
+    /// of the parts with text.
+    pub fn picture(
+        &mut self,
+        story: usize,
+        data: &std::sync::Arc<[u8]>,
+        format: crate::picture::Format,
+    ) -> Result<String, Trouble> {
+        self.in_time()?;
+        let name = match self.work.pictures.get(data) {
+            Some(name) => name.clone(),
+            None => {
+                let name = self.add_part(
+                    "media/image",
+                    format.extension(),
+                    format.content_type(),
+                    data.to_vec(),
+                )?;
+                self.work.pictures.insert(data.clone(), name.clone());
+                name
+            }
+        };
+        let part = self
+            .stories
+            .get(story)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        let key = (part.clone(), name.clone());
+        if let Some(id) = self.work.shown.get(&key) {
+            return Ok(id.clone());
+        }
+        let id = self.relate(&part, rel::IMAGE, &target(&part, &name), false)?;
+        self.work.shown.insert(key, id.clone());
+        Ok(id)
+    }
+
+    /// The part a relationship of one of the parts with text leads to.
+    pub fn leads_to(&mut self, story: usize, id: &str) -> Result<Option<String>, Trouble> {
+        let Some(part) = self.stories.get(story).map(|s| s.name.clone()) else {
+            return Ok(None);
+        };
+        let open = self.opened(&rels_name(&part))?;
+        Ok(open
+            .root
+            .elements()
+            .find(|e| e.attr("Id") == Some(id))
+            .filter(|e| {
+                !e.attr("TargetMode")
+                    .is_some_and(|m| m.eq_ignore_ascii_case("external"))
+            })
+            .and_then(|e| resolve(&part, e.attr("Target")?)))
     }
 
     /// Fits the content into the file, but for what it refers to.
