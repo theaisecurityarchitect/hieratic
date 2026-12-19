@@ -21,3 +21,7 @@ Decisions that hold until there is a good reason to change them.
    So are the reading of sources and the citation styles (`src/bib`), with
    their tests: the same works give the same texts in both.
 5. **Never execute or write macros.**
+6. **New content in an old file is a document first.** It is written by the
+   same code as any document, with the file as its template, and then taken
+   over: what the file lacks is added under names and numbers it does not
+   have, and nothing it has is changed but the numbers of captions.

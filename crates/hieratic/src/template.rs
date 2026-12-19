@@ -847,7 +847,7 @@ fn each<'e>(
 }
 
 /// Changes every element below `root`, `root` included.
-fn each_mut(root: &mut Element, f: &mut impl FnMut(&mut Element)) {
+pub(crate) fn each_mut(root: &mut Element, f: &mut impl FnMut(&mut Element)) {
     let mut stack = vec![root];
     while let Some(e) = stack.pop() {
         f(e);
@@ -873,7 +873,7 @@ const STYLE_REFERENCES: &[&str] = &[
     "w:defaultTableStyle",
 ];
 
-fn rename_styles(root: &mut Element, names: &BTreeMap<String, String>) {
+pub(crate) fn rename_styles(root: &mut Element, names: &BTreeMap<String, String>) {
     if names.is_empty() {
         return;
     }
@@ -1358,6 +1358,105 @@ fn renumber(root: &mut Element, next: &mut u32) {
     });
 }
 
+/// What a file says about itself, for fields that show it.
+fn info_of(files: &BTreeMap<String, Vec<u8>>) -> crate::model::Info {
+    let mut info = crate::model::Info::default();
+    let Some(Ok(root)) = files
+        .get("docProps/core.xml")
+        .map(|data| xml::parse_bytes(data, limits()))
+    else {
+        return info;
+    };
+    let text = |name: &str| {
+        root.child(name)
+            .map(Element::text)
+            .filter(|t| !t.is_empty() && t.len() <= 4000)
+    };
+    info.title = text("dc:title");
+    info.subject = text("dc:subject");
+    info.author.0.extend(text("dc:creator"));
+    info.keywords.0.extend(text("cp:keywords"));
+    info
+}
+
+/// Where in a file new content can stand: the page around each place.
+pub(crate) struct Ground {
+    /// The number of the last block of each section, and its page.
+    sections: Vec<(usize, PageSetup)>,
+    /// The block each bookmark and each content control stands in, by
+    /// name, tag or title.
+    bookmarks: BTreeMap<String, usize>,
+    controls: BTreeMap<String, usize>,
+    /// What the file says about itself.
+    pub info: crate::model::Info,
+}
+
+impl Ground {
+    fn of(mut document: Element, info: crate::model::Info) -> Self {
+        let mut out = Self {
+            sections: Vec::new(),
+            bookmarks: BTreeMap::new(),
+            controls: BTreeMap::new(),
+            info,
+        };
+        crate::places::mark(&mut document);
+        let mut block = 0usize;
+        // A content control around blocks starts before the first of them.
+        let mut stack: Vec<&Element> = vec![&document];
+        while let Some(e) = stack.pop() {
+            if let Some(n) = crate::places::number_of(e) {
+                block = n;
+            }
+            match e.name.as_str() {
+                "w:sectPr" => {
+                    let page = page_setup(e);
+                    out.sections.push((block, page));
+                    continue;
+                }
+                "w:bookmarkStart" => {
+                    if let Some(name) = e.attr("w:name") {
+                        out.bookmarks.entry(name.to_owned()).or_insert(block);
+                    }
+                }
+                "w:sdtPr" => {
+                    for key in ["w:tag", "w:alias"] {
+                        if let Some(name) = e.child(key).and_then(|c| c.attr("w:val")) {
+                            out.controls.entry(name.to_owned()).or_insert(block + 1);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let kids: Vec<&Element> = e.elements().collect();
+            stack.extend(kids.into_iter().rev());
+        }
+        // The last section holds everything behind the others.
+        if let Some(last) = out.sections.last_mut() {
+            last.0 = usize::MAX;
+        }
+        out
+    }
+
+    /// The page at a place.
+    pub fn page(&self, anchor: &crate::places::Anchor) -> PageSetup {
+        use crate::places::Anchor as A;
+        let block = match anchor {
+            A::After(None) => usize::MAX,
+            // Behind the last block of a section the next one begins.
+            A::After(Some(n)) => n.saturating_add(1),
+            A::Block(n) => *n,
+            A::Bookmark(name) => self.bookmarks.get(name).copied().unwrap_or(usize::MAX),
+            A::Control(name) => self.controls.get(name).copied().unwrap_or(usize::MAX),
+        };
+        self.sections
+            .iter()
+            .find(|(last, _)| block <= *last)
+            .map(|(_, page)| page.clone())
+            .filter(PageSetup::has_room)
+            .unwrap_or_default()
+    }
+}
+
 fn twips(e: &Element, key: &str) -> Option<i32> {
     let v: f64 = e.attr(key)?.trim().parse().ok()?;
     (v.is_finite() && v.abs() <= 40_000.0).then_some(v.round() as i32)
@@ -1416,7 +1515,20 @@ fn page_setup(sect: &Element) -> PageSetup {
 impl Template {
     /// Reads a template from the bytes of a DOCX or DOTX file.
     pub fn open(data: &[u8]) -> Result<Self, String> {
-        if data.len() > MAX_TEMPLATE_BYTES {
+        Ok(Self::read(data, true)?.0)
+    }
+
+    /// Reads a file that new content is to be written into: what the
+    /// content can name, and where in the file it will stand.
+    pub(crate) fn of_file(data: &[u8]) -> Result<(Self, Ground), String> {
+        let (template, document, info) = Self::read(data, false)?;
+        Ok((template, Ground::of(document, info)))
+    }
+
+    /// Reads a template. Without `margins` its headers, footers and the
+    /// pictures of its theme are left out, and its settings.
+    fn read(data: &[u8], margins: bool) -> Result<(Self, Element, crate::model::Info), String> {
+        if margins && data.len() > MAX_TEMPLATE_BYTES {
             return Err(format!(
                 "the template has {} bytes; the limit is {MAX_TEMPLATE_BYTES}",
                 data.len()
@@ -1722,11 +1834,18 @@ impl Template {
         {
             expect_root(&theme, "a:theme", "the colours and fonts")?;
             out.theme_model = theme_model(&theme);
+            if !margins {
+                return Ok((out, document, info_of(&files)));
+            }
             let links = out.links(&files, &name, "the theme", false, &mut seen)?;
             check_uses(&theme, &links, "the theme")?;
             let mut text = String::from(xml::DECLARATION);
             theme.write(&mut text);
             out.theme = Some((text, links));
+        }
+
+        if !margins {
+            return Ok((out, document, info_of(&files)));
         }
 
         // The page: that of the last section, which is the one new text
@@ -1824,7 +1943,7 @@ impl Template {
                 });
             }
         }
-        Ok(out)
+        Ok((out, document, crate::model::Info::default()))
     }
 
     /// One of the settings that are taken over, as XML, if the template
@@ -1851,6 +1970,20 @@ impl Template {
             e.write(&mut out);
             out
         })
+    }
+
+    /// The language the text of the template is in, if it says one.
+    pub fn language(&self) -> Option<String> {
+        let lang = self
+            .styles
+            .as_ref()?
+            .child("w:docDefaults")?
+            .child("w:rPrDefault")?
+            .child("w:rPr")?
+            .child("w:lang")?
+            .attr("w:val")?;
+        (lang.len() <= 35 && lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+            .then(|| lang.to_owned())
     }
 
     /// Whether the template says which version of Word its layout is

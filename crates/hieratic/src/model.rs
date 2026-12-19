@@ -5087,6 +5087,16 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         cx.error_hint(format!("a note cannot hold the element \"{tag}\""), hint);
         return None;
     }
+    if cx.in_change && matches!(tag.as_str(), "section" | "toc" | "index" | "bibliography") {
+        cx.error_hint(
+            format!("new content for a file cannot hold the element \"{tag}\""),
+            match tag.as_str() {
+                "section" => "it would change the pages around it; set up the pages in Word",
+                _ => "it is about the whole file: insert it in Word once, and Word keeps it up to date",
+            },
+        );
+        return None;
+    }
     if cx.in_shape && matches!(tag.as_str(), "toc" | "index" | "pagebreak" | "colbreak") {
         cx.error_hint(
             format!("the text of a shape cannot hold the element \"{tag}\""),
@@ -6156,6 +6166,9 @@ object! {
 pub struct Derived {
     /// The citations and the list of works.
     pub literature: Option<std::sync::Arc<crate::literature::Literature>>,
+    /// For content that goes into an existing file: where each piece ends
+    /// in the content, and the page around its place.
+    pub pieces: Vec<(usize, PageSetup)>,
 }
 
 impl Object for Derived {
@@ -6235,7 +6248,7 @@ pub const MAX_CHANGE_CELLS: usize = 63;
 pub const MAX_PLACE: u64 = 1_000_000;
 
 /// One change to a file.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct FileChange {
     /// Fill the placeholders of the file with the data.
     pub fill: bool,
@@ -6243,10 +6256,12 @@ pub struct FileChange {
     pub replace: Vec<(String, String)>,
     /// A change at a place the file names or counts.
     pub place: Option<crate::places::Step>,
+    /// New content for the place, written as in a new document.
+    pub content: Option<Content>,
 }
 
 /// The changes to a file, in order.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Changes(pub Vec<FileChange>);
 
 /// The keys of a change, for suggestions.
@@ -6265,9 +6280,10 @@ const CHANGE_KEYS: &[&str] = &[
     "text",
     "checked",
     "remove",
+    "content",
 ];
 
-const CHANGE_FORMS: &str = "a change is one of: {\"fill\": true}, {\"replace\": {\"old\": \"new\"}}, {\"bookmark\": \"name\", \"text\": \"…\"}, {\"control\": \"tag\", \"text\": \"…\"}, {\"control\": \"tag\", \"checked\": true}, {\"table\": 1, \"row\": 2, \"cells\": [\"…\"]}, {\"table\": 1, \"row\": 2, \"remove\": true}, {\"table\": 1, \"after_row\": 2, \"add\": [[\"…\"]]}, {\"block\": 3, \"text\": \"…\"}, {\"block\": 3, \"remove\": true}, {\"after\": 3, \"add\": [\"…\"]}";
+const CHANGE_FORMS: &str = "a change is one of: {\"fill\": true}, {\"replace\": {\"old\": \"new\"}}, {\"bookmark\": \"name\", \"text\": \"…\"}, {\"control\": \"tag\", \"text\": \"…\"}, {\"control\": \"tag\", \"checked\": true}, {\"table\": 1, \"row\": 2, \"cells\": [\"…\"]}, {\"table\": 1, \"row\": 2, \"remove\": true}, {\"table\": 1, \"after_row\": 2, \"add\": [[\"…\"]]}, {\"block\": 3, \"text\": \"…\"}, {\"block\": 3, \"remove\": true}, {\"after\": 3, \"add\": [\"…\"]}, and {\"after\": 3, \"content\": […]} with \"block\", \"bookmark\" or \"control\" in place of \"after\" as well";
 
 /// A text that a change puts into the file: a line end in it is a line
 /// break, a tab a tab.
@@ -6364,7 +6380,8 @@ fn change_cells(v: &Value, cx: &mut Cx) -> Option<Vec<Option<String>>> {
 
 impl Decode for Changes {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
-        use crate::places::Step;
+        use crate::places::{Anchor, Step};
+        let mut pieces = 0usize;
         let Value::Array(items) = v else {
             cx.expected("a list of changes", v);
             return None;
@@ -6496,13 +6513,15 @@ impl Decode for Changes {
                 // the keys that go with it.
                 let has = |key: &str| map.contains_key(key);
                 let form: Option<(&str, &[&str])> = if has("bookmark") {
-                    Some(("bookmark", &["text"]))
+                    Some(("bookmark", &["text", "content"]))
                 } else if has("control") {
-                    Some(("control", &["text", "checked"]))
+                    Some(("control", &["text", "checked", "content"]))
                 } else if has("table") {
                     Some(("table", &["row", "after_row", "cells", "remove", "add"]))
                 } else if has("block") {
-                    Some(("block", &["text", "remove"]))
+                    Some(("block", &["text", "remove", "content"]))
+                } else if has("content") {
+                    Some(("content", &["after"]))
                 } else if has("add") || has("after") {
                     Some(("add", &["after"]))
                 } else {
@@ -6539,7 +6558,43 @@ impl Decode for Changes {
                         cx.error_hint(message, hint);
                     }
                 };
-                if fits && sound && cx.is_ok() {
+                if fits && has("content") {
+                    // One change says one thing.
+                    for key in ["text", "checked", "remove"] {
+                        if has(key) {
+                            cx.key(key, |cx| {
+                                cx.error(
+                                    format!("\"{key}\" does not go with \"content\" in one change"),
+                                    Some("write two changes, or leave one of the two out".into()),
+                                );
+                            });
+                        }
+                    }
+                    // The content is read in any case: all of its
+                    // problems are named at once.
+                    read("content", cx, &mut |v, cx| {
+                        if v.is_null() {
+                            cx.error("the new content is missing", None);
+                            return;
+                        }
+                        let around = std::mem::replace(&mut cx.in_change, true);
+                        change.content = Content::decode(v, cx);
+                        cx.in_change = around;
+                    });
+                    let anchor = match form {
+                        Some(("bookmark", _)) => bookmark.take().map(Anchor::Bookmark),
+                        Some(("control", _)) => control.take().map(Anchor::Control),
+                        Some(("block", _)) => block.map(Anchor::Block),
+                        // A wrong number was reported already.
+                        _ if after.is_none() && has("after") => None,
+                        _ => Some(Anchor::After(after)),
+                    };
+                    change.place = anchor.map(|anchor| Step::Insert {
+                        anchor,
+                        piece: pieces,
+                    });
+                    pieces += 1;
+                } else if fits && sound && cx.is_ok() {
                     match form {
                         Some(("bookmark", _)) => match (bookmark, text) {
                             (Some(name), Some(text)) => {
@@ -6692,7 +6747,7 @@ impl Decode for Changes {
                                 None => wrong(
                                     cx,
                                     "\"after\" says where to add, and nothing is added",
-                                    "write {\"after\": 3, \"add\": [\"A new paragraph\"]}",
+                                    "write {\"after\": 3, \"add\": [\"A new paragraph\"]}, or \"content\" with elements as in a new document",
                                 ),
                             }
                             // The list may be empty: it can come from data.
@@ -6713,7 +6768,11 @@ impl Decode for Changes {
         Some(Self(out))
     }
 
-    fn schema(_: &mut Defs) -> Value {
+    fn schema(defs: &mut Defs) -> Value {
+        let content = crate::decode::described(
+            Content::schema(defs),
+            "New content, written as in a new document: headings, lists, tables, pictures, charts, formulas and so on. With `after` it goes behind that block (0: the start; without it the end), with `block` in place of that block, with `bookmark` in place of the paragraphs the bookmark is around, with `control` into a rich text content control. `styles` of the request adds styles for it.",
+        );
         let text = json!({ "type": "string", "maxLength": MAX_REPLACE_NEW });
         let number = json!({ "type": "integer", "minimum": 1, "maximum": MAX_PLACE });
         let behind = json!({ "type": "integer", "minimum": 0, "maximum": MAX_PLACE });
@@ -6781,7 +6840,8 @@ impl Decode for Changes {
                     },
                     "text": text,
                     "checked": { "type": "boolean" },
-                    "remove": { "const": true }
+                    "remove": { "const": true },
+                    "content": content
                 },
                 "additionalProperties": false
             }
@@ -6844,6 +6904,8 @@ impl Document {
                 }
             });
         }
+        // So does a file that new content is written into.
+        let ground = Self::open_ground(map, cx);
         // Style names are needed while the content is read.
         if let Some(Value::Object(styles)) = map.get("styles") {
             for (name, style) in styles.iter().take(MAX_STYLES) {
@@ -6857,7 +6919,7 @@ impl Document {
         }
         let mut doc: Self = decode_map(map, cx, &[]);
         if map.contains_key("edit") {
-            doc.edit_file(map, cx);
+            doc.edit_file(map, ground, cx);
             return Some(doc);
         }
         if map.contains_key("changes") {
@@ -6985,10 +7047,112 @@ impl Document {
         self.edit.as_ref()?.done.as_deref()
     }
 
+    /// Reads the file that new content is to be written into, if there is
+    /// any: its styles can be named in the content. `Err` says why it
+    /// cannot be read.
+    fn open_ground(
+        map: &serde_json::Map<String, Value>,
+        cx: &mut Cx,
+    ) -> Option<Result<crate::template::Ground, String>> {
+        let Some(Value::String(name)) = map.get("edit") else {
+            return None;
+        };
+        let wanted = map
+            .get("changes")
+            .and_then(Value::as_array)
+            .is_some_and(|all| all.iter().any(|c| c.get("content").is_some()));
+        let file = cx.pictures.files.get(name).filter(|_| wanted)?;
+        Some(match crate::template::Template::of_file(file) {
+            Ok((template, ground)) => {
+                for (name, (_, kind)) in &template.style_names {
+                    cx.style_names.insert(name.clone(), kind.word());
+                }
+                cx.template = Some(std::sync::Arc::new(template));
+                Ok(ground)
+            }
+            Err(message) => {
+                cx.template_failed = true;
+                Err(message.replace("the template", "the file"))
+            }
+        })
+    }
+
+    /// Writes the new content of the changes as a document of its own,
+    /// from which it is taken over into the file.
+    fn new_content(
+        &mut self,
+        map: &serde_json::Map<String, Value>,
+        ground: &crate::template::Ground,
+        cx: &mut Cx,
+    ) -> Option<Vec<u8>> {
+        use crate::places::Step;
+        let template = cx.template.clone()?;
+        let mut new = Self {
+            hieratic: FORMAT_VERSION,
+            styles: self.styles.clone(),
+            info: ground.info.clone(),
+            ..Self::default()
+        };
+        new.props.lang = self
+            .props
+            .lang
+            .clone()
+            .or_else(|| template.language().map(Lang));
+        new.template = Some(TemplateRef {
+            name: String::new(),
+            parts: Some(template.clone()),
+        });
+        new.with_template(&template, &serde_json::Map::new(), cx);
+        cx.key("styles", |cx| new.check_styles(cx));
+        cx.check_refs();
+        if let Some((path, _)) = cx.cited.first().cloned() {
+            cx.error_at(
+                path,
+                "new content for a file cannot hold a citation",
+                Some("write the source as text, or as a footnote".into()),
+            );
+        }
+        if let Some((path, _)) = cx.property_fields.first().cloned() {
+            cx.error_at(
+                path,
+                "new content for a file cannot show a property of the file",
+                Some("write its value as text".into()),
+            );
+        }
+        for change in self.changes.iter_mut().flat_map(|c| &mut c.0) {
+            let Some(Step::Insert { anchor, .. }) = &change.place else {
+                continue;
+            };
+            let content = change.content.take().unwrap_or_default();
+            new.content.0.extend(content.0);
+            let end = new.content.0.len();
+            new.derived.pieces.push((end, ground.page(anchor)));
+        }
+        if !map.contains_key("edit") || !cx.is_ok() {
+            return None;
+        }
+        match crate::docx::write(&new, cx.deadline(), cx.max_output) {
+            Ok(bytes) => Some(bytes),
+            Err(message) => {
+                cx.error(message, None);
+                None
+            }
+        }
+    }
+
     /// Changes the file named by "edit".
-    fn edit_file(&mut self, map: &serde_json::Map<String, Value>, cx: &mut Cx) {
+    fn edit_file(
+        &mut self,
+        map: &serde_json::Map<String, Value>,
+        ground: Option<Result<crate::template::Ground, String>>,
+        cx: &mut Cx,
+    ) {
         // The file stays as it is: nothing else can be said about it.
         for key in map.keys() {
+            // New content can bring styles along.
+            if key == "styles" && ground.is_some() {
+                continue;
+            }
             if !matches!(key.as_str(), "hieratic" | "edit" | "changes" | "lang") {
                 cx.key(key, |cx| {
                     cx.error_hint(
@@ -7018,6 +7182,10 @@ impl Document {
                 });
             }
         }
+        let package = match &ground {
+            Some(Ok(ground)) => self.new_content(map, ground, cx),
+            _ => None,
+        };
         let Some(edit) = &mut self.edit else {
             return;
         };
@@ -7080,16 +7248,27 @@ impl Document {
                 ));
             }
             if let Some(step) = &change.place {
+                // Without the content there is nothing to put in.
+                if package.is_none() && matches!(step, crate::places::Step::Insert { .. }) {
+                    continue;
+                }
                 job.steps.push((step.clone(), path));
             }
         }
+        job.new = package.as_deref();
         let bounds = crate::edit::EditLimits {
             max_nodes: 2_000_000,
             max_bytes: cx.max_output,
             max_replacements: 200_000,
             deadline: cx.deadline(),
         };
-        match crate::edit::edit(&file, &job, &bounds) {
+        // What is wrong with the file itself is told first.
+        let done = crate::edit::edit(&file, &job, &bounds);
+        if let (Some(Err(message)), Ok(_)) = (&ground, &done) {
+            cx.key("edit", |cx| cx.error(message.clone(), None));
+            return;
+        }
+        match done {
             Ok(bytes) => edit.done = Some(bytes.into()),
             Err(troubles) => {
                 for trouble in troubles {
@@ -7144,10 +7323,16 @@ impl Document {
                 Some((_, id, ..)) => template.style_ids.contains(*id),
                 None => template.lower_names.contains(&name.trim().to_lowercase()),
             };
+            // With "edit" it is the file that is changed.
+            let whole = if map.contains_key("template") {
+                "template"
+            } else {
+                "file"
+            };
             let message = if GROUP_STYLES.contains(&name.as_str()) {
-                format!("\"{name}\" changes several styles of the template at once")
+                format!("\"{name}\" changes several styles of the {whole} at once")
             } else if taken {
-                format!("the template has the style \"{}\" already", shorten(name))
+                format!("the {whole} has the style \"{}\" already", shorten(name))
             } else {
                 continue;
             };
@@ -7155,7 +7340,7 @@ impl Document {
                 cx.key(name, |cx| {
                     cx.error_hint(
                         message,
-                        "with a template, \"styles\" only adds styles of your own; change the template, or give the style a new name and build on the old one with \"extends\"",
+                        &format!("with a {whole}, \"styles\" only adds styles of your own; change the {whole}, or give the style a new name and build on the old one with \"extends\""),
                     );
                 });
             });

@@ -1395,7 +1395,9 @@ This request fills it in and changes the closing:
 as it is: parts of the file that nothing changes are copied byte for byte,
 and in the others only the text that is named changes. Besides `edit` and
 `changes` the request holds only [data](#data) (`data`, `let`,
-`components`) and `lang`, which says how numbers and dates are written.
+`components`), `lang`, which says how numbers and dates are written, and
+`styles` for [new content](#new-content). A template (`.dotx`) that is changed
+becomes a document (`.docx`).
 
 | In a change | Meaning |
 | --- | --- |
@@ -1406,6 +1408,7 @@ and in the others only the text that is named changes. Besides `edit` and
 | `table`, with `row` and `cells`, `row` and `remove`, or `add` | New texts for the cells of a row, a row taken out, or new rows. |
 | `block`, with `text` or `remove` | New text for a paragraph, or a paragraph or table taken out. |
 | `add`, `after` | New paragraphs. |
+| `content`, with `after`, `block`, `bookmark` or `control` | [New content](#new-content): headings, lists, tables, pictures, charts and so on, as in a new document. |
 
 A change says one thing: it names one place and what to do there. After the
 placeholders are filled, the changes are made in the order they stand in, so
@@ -1552,12 +1555,54 @@ that shows a value stored elsewhere in the file (as the title on a cover
 page does), is not changed. A date control takes the text as it is given;
 `{{ date | date:long }}` in the change writes a date as the reader expects.
 
-Not yet: new tables, lists, pictures and other blocks written as in a new
-document; other pictures in place of those of the file; changing the numbers
+Not yet: other pictures in place of those of the file; changing the numbers
 or the text of charts (a placeholder in a chart or a diagram is an error,
 since it would stay visible); changing headers
 and footers by number; the old form fields of Word; changes that Word shows
 as tracked.
+
+### New content
+
+```json
+{"hieratic": 1, "edit": "offer.docx",
+ "styles": {"Prices": {"kind": "table", "table": {"header": {"fill": "accent1", "color": "white"}}}},
+ "changes": [
+  {"after": 4, "content": [
+    {"type": "heading", "level": 2, "text": "Delivery"},
+    ["We deliver within ", {"type": "strong", "text": "two weeks"}, "."],
+    {"type": "table", "style": "Prices", "header": [["Item", "Price"]], "rows": [["Desk", "320"]]}
+  ]},
+  {"content": {"type": "chart", "kind": "column", "categories": ["2025", "2026"],
+    "series": [{"name": "Orders", "values": [31, 44]}]}}
+]}
+```
+
+`content` is written as in a new document, and looks as if it had been written
+in the file: headings, tables and captions take the styles of the file, colours
+its theme, and widths in `fr` and percent the page around the place. A style of
+the file is used by its name; `styles` of the request adds styles of its own,
+also for tables and lists, as with a [template](#templates). Notes, comments,
+lists, bookmarks and captions are fitted in: numbered captions are counted
+through the whole file, so "Table 1" becomes "Table 2" if a new table stands
+before it, and Word works the references to them out again when it opens the
+file.
+
+| Place | Where the content goes |
+| --- | --- |
+| `after` | Behind this block, at the start with 0, and at the end of the text without it. |
+| `block` | In place of this paragraph or table. |
+| `bookmark` | In place of the paragraphs the bookmark is around, which must hold nothing else. The bookmark stays, around what is new, so that the place can be filled again. |
+| `control` | Into a rich text content control around paragraphs, in place of what stands there. |
+
+The place lies in the text of the document itself, not in a table, a header or
+a note. A later change sees the new content: `replace` finds texts in it, and
+what is added behind the same block stands behind it. It has no block numbers.
+
+`section`, `toc`, `index`, `bibliography` and citations cannot stand in new
+content, since they are about the whole file; nor can a field that shows a
+property of the file. A reference reaches labels in the new content of the
+same request, not bookmarks of the file. A table of contents that the file has
+shows a new heading when it is updated in Word.
 
 ### What is refused
 

@@ -93,6 +93,13 @@ pub enum Step {
         /// The block, from 1.
         block: usize,
     },
+    /// New content, written as in a new document.
+    Insert {
+        /// Where it goes.
+        anchor: Anchor,
+        /// Which of the pieces of new content it is.
+        piece: usize,
+    },
     /// New paragraphs.
     AddBlocks {
         /// The block they go behind; 0 for the start, `None` for the end.
@@ -102,12 +109,31 @@ pub enum Step {
     },
 }
 
+/// Where new content goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Anchor {
+    /// Behind a block; 0 for the start, `None` for the end.
+    After(Option<usize>),
+    /// In place of a block.
+    Block(usize),
+    /// In place of the paragraphs a bookmark is around.
+    Bookmark(String),
+    /// Into a content control around paragraphs.
+    Control(String),
+}
+
 impl Step {
     /// Whether the step names a block, a table or a row by its number.
     pub fn counts(&self) -> bool {
         !matches!(
             self,
-            Self::Replace(_) | Self::Bookmark { .. } | Self::Control { .. }
+            Self::Replace(_)
+                | Self::Bookmark { .. }
+                | Self::Control { .. }
+                | Self::Insert {
+                    anchor: Anchor::Bookmark(_) | Anchor::Control(_),
+                    ..
+                }
         )
     }
 }
@@ -193,6 +219,18 @@ fn mark_rows(e: &mut Element, row: &mut usize) {
             _ => {}
         }
     }
+}
+
+/// Numbers the blocks of a document.
+pub(crate) fn mark(document: &mut Element) {
+    if let Some(body) = child_mut(document, "w:body") {
+        mark_blocks(body, &mut 0, &mut 0);
+    }
+}
+
+/// The number of a block that was numbered.
+pub(crate) fn number_of(e: &Element) -> Option<usize> {
+    e.attr(BLOCK)?.parse().ok()
 }
 
 /// Whether all that stood in a content control was taken out. An empty
@@ -832,6 +870,8 @@ pub(crate) struct Places {
     removed: bool,
     /// When the work must be done.
     deadline: Option<std::time::Instant>,
+    /// The new content, piece by piece; each is put in once.
+    pub pieces: Vec<Vec<Node>>,
 }
 
 impl Places {
@@ -843,6 +883,7 @@ impl Places {
             bytes,
             removed: false,
             deadline,
+            pieces: Vec::new(),
         }
     }
 
@@ -1008,6 +1049,20 @@ impl Places {
                 text,
                 checked,
             } => self.controls(stories, name, text.as_deref(), *checked),
+            Step::Insert {
+                anchor: Anchor::Bookmark(name),
+                piece,
+            } => {
+                let new = self.piece(*piece)?;
+                at_bookmark(stories, name, new)
+            }
+            Step::Insert {
+                anchor: Anchor::Control(name),
+                piece,
+            } => {
+                let new = self.piece(*piece)?;
+                into_control(stories, name, new)
+            }
             _ => {
                 let Some(story) = stories.first_mut() else {
                     return Err(Trouble::new("the file has no text"));
@@ -1045,52 +1100,29 @@ impl Places {
                 }
             }
             Step::RemoveBlock { block } => {
-                let path = self.marked(body, BLOCK, *block, "block", self.blocks)?;
-                let (list, i) = slot(body, &path).ok_or_else(lost)?;
-                let Some(e) = el(&list[i]) else {
-                    return Err(lost());
-                };
-                if e.name == GONE {
-                    return Err(was_removed(&format!("block {block}")));
+                self.take_out(body, *block, false)?;
+                Ok(())
+            }
+            Step::Insert { anchor, piece } => {
+                let new = self.piece(*piece)?;
+                match anchor {
+                    Anchor::Block(n) => {
+                        let path = self.take_out(body, *n, true)?;
+                        let (list, i) = slot(body, &path).ok_or_else(lost)?;
+                        insert(list, i + 1, new, *n);
+                    }
+                    Anchor::After(after) => {
+                        let path = match after {
+                            Some(n) if *n > 0 => {
+                                Some(self.marked(body, BLOCK, *n, "block", self.blocks)?)
+                            }
+                            _ => None,
+                        };
+                        let (list, to) = behind_anchor(body, path.as_deref(), *after)?;
+                        insert(list, to, new, after.unwrap_or(usize::MAX));
+                    }
+                    Anchor::Bookmark(_) | Anchor::Control(_) => {}
                 }
-                if e.name == "w:p" && e.child("w:pPr").and_then(|p| p.child("w:sectPr")).is_some() {
-                    return Err(Trouble::hint(
-                        format!(
-                            "block {block} ends a section of the file: it says how the pages before it look"
-                        ),
-                        "give it an empty text instead: {\"block\": …, \"text\": \"\"}",
-                    ));
-                }
-                if let Some(what) = held_by_others(e) {
-                    return Err(Trouble::hint(
-                        format!("block {block} holds {what} that goes on outside it"),
-                        "give it an empty text instead, or take it out in Word",
-                    ));
-                }
-                // Two tables with nothing between them become one.
-                fn block_name(n: &Node) -> Option<&str> {
-                    el(n)
-                        .filter(|e| matches!(e.name.as_str(), "w:p" | "w:tbl" | "w:sdt"))
-                        .map(|e| e.name.as_str())
-                }
-                let before = list[..i].iter().rev().find_map(block_name);
-                let after = list[i + 1..].iter().find_map(block_name);
-                if e.name == "w:p" && before == Some("w:tbl") && after == Some("w:tbl") {
-                    return Err(Trouble::hint(
-                        format!("block {block} keeps two tables apart, which would become one"),
-                        "give it an empty text instead: {\"block\": …, \"text\": \"\"}",
-                    ));
-                }
-                let mut left = gone(BLOCK, *block);
-                // A later change that names the table learns what became
-                // of it.
-                if let (Some(table), Some(left)) =
-                    (e.attr(TABLE).map(str::to_owned), el_mut(&mut left))
-                {
-                    set_attr(left, TABLE, table);
-                }
-                list[i] = left;
-                self.removed = true;
                 Ok(())
             }
             Step::AddBlocks { after, paragraphs } => {
@@ -1129,36 +1161,7 @@ impl Places {
                     new.push(p);
                 }
                 (self.nodes, self.bytes) = room;
-                let (list, to) = match (&anchor, after) {
-                    (Some(path), Some(n)) => {
-                        let (list, i) = slot(body, path).ok_or_else(lost)?;
-                        let to = behind(list, i, *n);
-                        (list, to)
-                    }
-                    (_, Some(_)) => {
-                        // At the start, behind what was added there.
-                        let mut to = 0;
-                        while body
-                            .children
-                            .get(to)
-                            .and_then(el)
-                            .is_some_and(|e| e.attr(AFTER) == Some("0"))
-                        {
-                            to += 1;
-                        }
-                        (&mut body.children, to)
-                    }
-                    (_, None) => {
-                        // At the end, before what says how the last
-                        // pages look.
-                        let to = body
-                            .children
-                            .iter()
-                            .rposition(|n| !matches!(n, Node::Element(e) if e.name == "w:sectPr"))
-                            .map_or(0, |i| i + 1);
-                        (&mut body.children, to)
-                    }
-                };
+                let (list, to) = behind_anchor(body, anchor.as_deref(), *after)?;
                 list.splice(to..to, new);
                 Ok(())
             }
@@ -1380,6 +1383,73 @@ impl Places {
         }
     }
 
+    /// Takes a block out and leaves a mark where it stood. `replaced` says
+    /// that something else comes in its place.
+    fn take_out(
+        &mut self,
+        body: &mut Element,
+        block: usize,
+        replaced: bool,
+    ) -> Result<Vec<usize>, Trouble> {
+        let path = self.marked(body, BLOCK, block, "block", self.blocks)?;
+        let (list, i) = slot(body, &path).ok_or_else(lost)?;
+        let Some(e) = el(&list[i]) else {
+            return Err(lost());
+        };
+        if e.name == GONE {
+            return Err(was_removed(&format!("block {block}")));
+        }
+        if e.name == "w:p" && e.child("w:pPr").and_then(|p| p.child("w:sectPr")).is_some() {
+            return Err(Trouble::hint(
+                format!(
+                    "block {block} ends a section of the file: it says how the pages before it look"
+                ),
+                "give it an empty text instead: {\"block\": …, \"text\": \"\"}",
+            ));
+        }
+        if let Some(what) = held_by_others(e) {
+            return Err(Trouble::hint(
+                format!("block {block} holds {what} that goes on outside it"),
+                "give it an empty text instead, or take it out in Word",
+            ));
+        }
+        // Two tables with nothing between them become one.
+        fn block_name(n: &Node) -> Option<&str> {
+            el(n)
+                .filter(|e| matches!(e.name.as_str(), "w:p" | "w:tbl" | "w:sdt"))
+                .map(|e| e.name.as_str())
+        }
+        let before = list[..i].iter().rev().find_map(block_name);
+        let after = list[i + 1..].iter().find_map(block_name);
+        if !replaced && e.name == "w:p" && before == Some("w:tbl") && after == Some("w:tbl") {
+            return Err(Trouble::hint(
+                format!("block {block} keeps two tables apart, which would become one"),
+                "give it an empty text instead: {\"block\": …, \"text\": \"\"}",
+            ));
+        }
+        let mut left = gone(BLOCK, block);
+        // A later change that names the table learns what became
+        // of it.
+        if let (Some(table), Some(left)) = (e.attr(TABLE).map(str::to_owned), el_mut(&mut left)) {
+            set_attr(left, TABLE, table);
+        }
+        list[i] = left;
+        self.removed = true;
+        Ok(path)
+    }
+
+    /// Takes a piece of new content, against what may still be added.
+    fn piece(&mut self, piece: usize) -> Result<Vec<Node>, Trouble> {
+        let new = self
+            .pieces
+            .get_mut(piece)
+            .map(std::mem::take)
+            .ok_or_else(lost)?;
+        let (nodes, bytes) = weigh(&new);
+        self.charge(nodes, bytes)?;
+        Ok(new)
+    }
+
     /// The way to a table that is still there.
     fn table_of(&self, body: &Element, table: usize) -> Result<(Vec<usize>, ()), Trouble> {
         let path = self.marked(body, TABLE, table, "table", self.tables)?;
@@ -1459,6 +1529,380 @@ impl Places {
         }
         Ok(())
     }
+}
+
+/// The list and the place in it for what is added behind a block, behind
+/// what was added there before.
+fn behind_anchor<'b>(
+    body: &'b mut Element,
+    anchor: Option<&[usize]>,
+    after: Option<usize>,
+) -> Result<(&'b mut Vec<Node>, usize), Trouble> {
+    Ok(match (anchor, after) {
+        (Some(path), Some(n)) => {
+            let (list, i) = slot(body, path).ok_or_else(lost)?;
+            let to = behind(list, i, n);
+            (list, to)
+        }
+        (_, Some(_)) => {
+            // At the start, behind what was added there.
+            let mut to = 0;
+            while body
+                .children
+                .get(to)
+                .and_then(el)
+                .is_some_and(|e| e.attr(AFTER) == Some("0"))
+            {
+                to += 1;
+            }
+            (&mut body.children, to)
+        }
+        (_, None) => {
+            // At the end, before what says how the last pages look.
+            let to = body
+                .children
+                .iter()
+                .rposition(|n| !matches!(n, Node::Element(e) if e.name == "w:sectPr"))
+                .map_or(0, |i| i + 1);
+            (&mut body.children, to)
+        }
+    })
+}
+
+/// A paragraph one point high, which keeps two tables apart.
+fn between_tables() -> Node {
+    let node = |name: &str, attrs: &[(&str, &str)], children: Vec<Node>| {
+        Node::Element(Element {
+            name: name.into(),
+            attrs: attrs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            children,
+        })
+    };
+    node(
+        "w:p",
+        &[],
+        vec![node(
+            "w:pPr",
+            &[],
+            vec![node(
+                "w:spacing",
+                &[
+                    ("w:before", "0"),
+                    ("w:after", "0"),
+                    ("w:line", "20"),
+                    ("w:lineRule", "exact"),
+                ],
+                Vec::new(),
+            )],
+        )],
+    )
+}
+
+/// Puts new content into a list of blocks. Tables do not grow together
+/// with those beside them, and the text does not end with a table. What
+/// is added later behind the same block stands behind it.
+fn insert(list: &mut Vec<Node>, to: usize, mut new: Vec<Node>, number: usize) {
+    if new.is_empty() {
+        return;
+    }
+    fn block(n: &Node) -> Option<&str> {
+        el(n)
+            .filter(|e| matches!(e.name.as_str(), "w:p" | "w:tbl" | "w:sdt" | "w:sectPr"))
+            .map(|e| e.name.as_str())
+    }
+    let before = list[..to].iter().rev().find_map(block);
+    let after = list[to..].iter().find_map(block);
+    if before == Some("w:tbl") && new.iter().find_map(block) == Some("w:tbl") {
+        new.insert(0, between_tables());
+    }
+    if new.iter().rev().find_map(block) == Some("w:tbl")
+        && matches!(after, Some("w:tbl" | "w:sectPr") | None)
+    {
+        new.push(between_tables());
+    }
+    for e in new.iter_mut().filter_map(el_mut) {
+        set_attr(e, AFTER, number.to_string());
+    }
+    list.splice(to..to, new);
+}
+
+/// Whether a list of blocks is the text of the document itself, or that
+/// of a content control in it: the way to it leads through nothing else.
+fn in_the_text(root: &Element, path: &[usize]) -> bool {
+    let mut e = root;
+    for &i in path {
+        match e.children.get(i).and_then(el) {
+            Some(next) if next.name == "w:body" || wrapper(&next.name) => e = next,
+            _ => return false,
+        }
+    }
+    e.name != "w:document"
+}
+
+/// Puts new content in place of the paragraphs a bookmark is around. The
+/// bookmark stays, around what is new.
+fn at_bookmark(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), Trouble> {
+    const LINE: &str =
+        "in Word, set the bookmark in a paragraph of its own, with nothing beside it";
+    let shown = shorten(name);
+    let mut found = None;
+    for (s, story) in stories.iter().enumerate() {
+        let mut path = Vec::new();
+        if bookmark_path(&story.root, name, &mut path) {
+            found = Some((s, path));
+            break;
+        }
+    }
+    let Some((at_story, path)) = found else {
+        let mut names = Vec::new();
+        for story in stories.iter() {
+            bookmark_names(&story.root, &mut names);
+        }
+        return Err(Trouble::hint(
+            format!("the file has no bookmark \"{shown}\""),
+            if names.is_empty() {
+                "it has no bookmarks at all; set one in Word (Insert, Bookmark)".to_owned()
+            } else {
+                format!("it has: {}", listed(&names))
+            },
+        ));
+    };
+    let story = &mut stories[at_story];
+    let start = at(&story.root, &path).ok_or_else(lost)?.clone();
+    let id = start.attr("w:id").unwrap_or_default().to_owned();
+    // The way to the list of blocks, and the block the bookmark starts in.
+    let mut depth = 0;
+    while in_the_text(&story.root, &path[..=depth]) && depth + 1 < path.len() {
+        depth += 1;
+    }
+    let (way, first) = (&path[..depth], path[depth]);
+    let inside = depth + 1 < path.len();
+    let plain_block = at(&story.root, &path[..=depth]).is_some_and(|e| !inside || e.name == "w:p");
+    if story.root.name != "w:document" || !in_the_text(&story.root, way) || !plain_block {
+        return Err(Trouble::hint(
+            format!(
+                "the bookmark \"{shown}\" stands in a table, a text box, a header, a footer or a note"
+            ),
+            "new content goes into the text of the document itself; set the bookmark there, in Word",
+        ));
+    }
+    let list = &mut at_mut(&mut story.root, way).ok_or_else(lost)?.children;
+
+    /// Whether there is anything to see before and behind the end (or the
+    /// start) of the bookmark in a paragraph; `None` if it is not there.
+    fn around(p: &Element, name: &str, id: &str) -> Option<(bool, bool)> {
+        let mut sides = [false, false];
+        let mut at = None;
+        let mut stack = vec![p];
+        while let Some(e) = stack.pop() {
+            match e.name.as_str() {
+                "w:pPr" | "w:rPr" | "w:sdtPr" | "w:sdtEndPr" => continue,
+                n if n == name && e.attr("w:id") == Some(id) => at = Some(()),
+                "w:t" | "w:delText" | "w:instrText" if text_of(e).is_empty() => {}
+                "w:r"
+                | "w:hyperlink"
+                | "w:ins"
+                | "w:del"
+                | "w:sdt"
+                | "w:sdtContent"
+                | "w:smartTag"
+                | "w:customXml"
+                | "w:proofErr"
+                | "w:lastRenderedPageBreak"
+                | "w:p" => {}
+                n if is_mark(n) => {}
+                _ => sides[usize::from(at.is_some())] = true,
+            }
+            let kids: Vec<&Element> = e.elements().collect();
+            stack.extend(kids.into_iter().rev());
+        }
+        at.map(|()| (sides[0], sides[1]))
+    }
+    let wide = || {
+        Trouble::hint(
+            format!("the bookmark \"{shown}\" is around a part of a paragraph"),
+            LINE,
+        )
+    };
+    let starts = el(&list[first]).ok_or_else(lost)?;
+    if inside && around(starts, "w:bookmarkStart", &id).is_none_or(|(before, _)| before) {
+        return Err(wide());
+    }
+    // The last block that goes, and whether the end goes with it.
+    let mut last = None;
+    for (i, node) in list.iter().enumerate().skip(first) {
+        let Some(e) = el(node) else { continue };
+        if e.name == "w:bookmarkEnd" && e.attr("w:id") == Some(id.as_str()) {
+            last = Some((i, true));
+            break;
+        }
+        if e.name != "w:p" {
+            continue;
+        }
+        if let Some((before, behind)) = around(e, "w:bookmarkEnd", &id) {
+            last = match (before, behind) {
+                // Marked to the end of a paragraph, Word sets the end at
+                // the start of the next one.
+                (false, _) if i > first => Some((i - 1, false)),
+                (_, false) => Some((i, true)),
+                _ => return Err(wide()),
+            };
+            break;
+        }
+    }
+    let Some((last, with_end)) = last else {
+        return Err(wide());
+    };
+    // What goes is whole: nothing in it goes on outside.
+    let mut all = Element::default();
+    for node in &list[first..=last] {
+        if let Some(e) = el(node) {
+            if e.name == GONE || e.attr(AFTER).is_some() && !inside {
+                // What an earlier change left or added goes as well.
+            } else if !matches!(e.name.as_str(), "w:p" | "w:tbl" | "w:sdt") && !is_mark(&e.name) {
+                return Err(wide());
+            }
+            if !e.descendants("w:sectPr").is_empty() {
+                return Err(Trouble::hint(
+                    format!(
+                        "the bookmark \"{shown}\" holds the end of a section, which says how the pages before it look"
+                    ),
+                    LINE,
+                ));
+            }
+        }
+        all.children.push(node.clone());
+    }
+    drop_mark(&mut all, &id);
+    if let Some(what) = held_by_others(&all) {
+        return Err(Trouble::hint(
+            format!("the bookmark \"{shown}\" holds {what} that goes on outside it"),
+            LINE,
+        ));
+    }
+    let mut end = start.clone();
+    end.name = "w:bookmarkEnd".into();
+    end.attrs.retain(|(k, _)| k == "w:id");
+    list.splice(first..=last, std::iter::empty());
+    let mut to = first;
+    list.insert(to, Node::Element(start));
+    to += 1;
+    let before = list.len();
+    insert(list, to, new, usize::MAX - 1);
+    for e in list[to..].iter_mut().filter_map(el_mut) {
+        e.attrs
+            .retain(|(k, v)| k != AFTER || *v != (usize::MAX - 1).to_string());
+    }
+    if with_end {
+        to += list.len() - before;
+        list.insert(to, Node::Element(end));
+    }
+    story.touched = true;
+    Ok(())
+}
+
+/// Takes the two ends of a bookmark out.
+fn drop_mark(e: &mut Element, id: &str) {
+    let mut stack = vec![e];
+    while let Some(e) = stack.pop() {
+        e.children.retain(|n| {
+            !matches!(n, Node::Element(c)
+                if c.name.starts_with("w:bookmark") && c.attr("w:id") == Some(id))
+        });
+        stack.extend(e.children.iter_mut().filter_map(el_mut));
+    }
+}
+
+/// Puts new content into a content control around paragraphs.
+fn into_control(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), Trouble> {
+    let shown = shorten(name);
+    let mut found: Vec<(usize, Vec<usize>)> = Vec::new();
+    for key in ["w:tag", "w:alias"] {
+        for (s, story) in stories.iter().enumerate() {
+            let mut paths = Vec::new();
+            control_paths(&story.root, key, name, &mut Vec::new(), &mut paths);
+            found.extend(paths.into_iter().map(|p| (s, p)));
+        }
+        if !found.is_empty() {
+            break;
+        }
+    }
+    if found.len() > 1 {
+        return Err(Trouble::hint(
+            format!("the file has several content controls \"{shown}\""),
+            "new content goes to one place; give the control a tag of its own, in Word",
+        ));
+    }
+    let Some((s, path)) = found.pop() else {
+        return Err(Trouble::hint(
+            format!("the file has no content control \"{shown}\""),
+            "\"hieratic inspect\" lists those it has",
+        ));
+    };
+    let story = &mut stories[s];
+    let outside = path.len() - 1;
+    if story.root.name != "w:document" || !in_the_text(&story.root, &path[..outside]) {
+        return Err(Trouble::hint(
+            format!("the content control \"{shown}\" does not stand around paragraphs of the text"),
+            "in Word, put a rich text control around a whole paragraph of the text itself, not in a table, a header or a line",
+        ));
+    }
+    let sdt = at_mut(&mut story.root, &path).ok_or_else(lost)?;
+    let pr = sdt.child("w:sdtPr").ok_or_else(lost)?;
+    if is_locked(pr) {
+        return Err(Trouble::hint(
+            format!("the content control \"{shown}\" is locked against changes"),
+            "take the lock off in Word (Developer, Properties), or leave the control alone",
+        ));
+    }
+    if is_bound(pr) || control_kind(pr) != "rich text" {
+        return Err(Trouble::hint(
+            format!(
+                "the content control \"{shown}\" holds {}, not content of any kind",
+                if is_bound(pr) {
+                    "a value that is stored elsewhere".to_owned()
+                } else {
+                    a(control_kind(pr))
+                }
+            ),
+            "use a rich text control in Word, or give this one a text",
+        ));
+    }
+    let content = sdt.child("w:sdtContent").ok_or_else(lost)?;
+    if content
+        .elements()
+        .any(|e| !matches!(e.name.as_str(), "w:p" | "w:tbl" | "w:sdt" | GONE) && !is_mark(&e.name))
+        || !content.descendants("w:sectPr").is_empty()
+    {
+        return Err(Trouble::hint(
+            format!(
+                "the content control \"{shown}\" holds the end of a section, rows or a tracked change"
+            ),
+            "in Word, put a rich text control around a whole paragraph of the text",
+        ));
+    }
+    if let Some(what) = held_by_others(content) {
+        return Err(Trouble::hint(
+            format!("the content control \"{shown}\" holds {what} that goes on outside it"),
+            "take it out in Word first",
+        ));
+    }
+    if let Some(pr) = child_mut(sdt, "w:sdtPr") {
+        pr.children
+            .retain(|n| !matches!(n, Node::Element(e) if e.name == "w:showingPlcHdr"));
+    }
+    let content = child_mut(sdt, "w:sdtContent").ok_or_else(lost)?;
+    content.children.clear();
+    if new.is_empty() {
+        content.children.push(empty("w:p"));
+    } else {
+        content.children = new;
+    }
+    story.touched = true;
+    Ok(())
 }
 
 fn lost() -> Trouble {

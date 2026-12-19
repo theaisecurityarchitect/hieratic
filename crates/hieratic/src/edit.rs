@@ -99,6 +99,9 @@ pub struct Job<'a> {
     /// What else to do, in order, each with the place of the change in
     /// the request, for messages.
     pub steps: Vec<(Step, String)>,
+    /// The new content, as the document it was written as, every piece in
+    /// an element of its own.
+    pub new: Option<&'a [u8]>,
 }
 
 /// Something that keeps a file from being changed.
@@ -2148,7 +2151,7 @@ fn odd_file() -> Trouble {
     )
 }
 
-fn limits() -> XmlLimits {
+pub(crate) fn limits() -> XmlLimits {
     XmlLimits {
         max_depth: 256,
         max_nodes: 2_000_000,
@@ -2219,7 +2222,7 @@ fn is_chart(files: &BTreeMap<String, Vec<u8>>, rels: &str) -> bool {
 }
 
 /// What `[Content_Types].xml` says a part is.
-fn content_type(types: &Element, part: &str) -> Option<String> {
+pub(crate) fn content_type(types: &Element, part: &str) -> Option<String> {
     let said = |e: &Element| e.attr("ContentType").map(str::to_owned);
     let own = types.elements().find(|e| {
         e.attr("PartName")
@@ -3039,6 +3042,32 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
     if !files.contains_key(&main) {
         return Err(not_word());
     }
+    let mut changed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    // A template (.dotx) becomes a document: Word does not open a file
+    // that says it is the one under the name of the other.
+    {
+        const TEMPLATE: &str =
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml";
+        const DOCUMENT: &str =
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+        let mut root = types.clone();
+        let mut template = false;
+        for node in &mut root.children {
+            if let Node::Element(e) = node {
+                for (key, value) in &mut e.attrs {
+                    if key == "ContentType" && value.eq_ignore_ascii_case(TEMPLATE) {
+                        DOCUMENT.clone_into(value);
+                        template = true;
+                    }
+                }
+            }
+        }
+        if template {
+            let mut text = String::from(xml::DECLARATION);
+            root.write(&mut text);
+            changed.insert("[Content_Types].xml".into(), text.into_bytes());
+        }
+    }
     for name in files.keys() {
         let lower = name.to_ascii_lowercase();
         if lower.contains("vbaproject") || lower.ends_with(".bin") && lower.contains("vba") {
@@ -3056,7 +3085,6 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
         .filter(|n| n.ends_with(".rels"))
         .cloned()
         .collect();
-    let mut changed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     // The web addresses each part may link to, by the name of the part.
     let mut addresses: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     // What the workbooks of all charts may unpack to together.
@@ -3403,11 +3431,11 @@ pub fn inspect(archive: &[u8], bounds: &EditLimits) -> Result<Value, Vec<Trouble
 pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, Vec<Trouble>> {
     let one = |trouble: Trouble| vec![trouble];
     let Opened {
-        order,
+        mut order,
         files,
         mut changed,
         mut stories,
-        live,
+        mut live,
         ..
     } = open(archive, bounds, job.fill.is_some())?;
     let late = || {
@@ -3477,6 +3505,24 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
         }
         troubles.extend(filler.troubles);
     }
+    // New content gets its styles, lists, pictures and notes before it is
+    // put in its place.
+    let mut captions = BTreeSet::new();
+    if let Some(new) = job.new
+        && troubles.is_empty()
+    {
+        let mut graft = crate::graft::Graft {
+            files: &files,
+            order: &mut order,
+            changed: &mut changed,
+            stories: &mut stories,
+            live: &mut live,
+            work: crate::graft::Work::default(),
+        };
+        let taken = graft.take(new).map_err(one)?;
+        places.pieces = taken.pieces;
+        captions = taken.captions;
+    }
     // Then the other changes, in their order: what the data brought is
     // changed as well.
     let mut replacer = Replacer::new(job, bounds);
@@ -3512,6 +3558,11 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     if counts && let Some(document) = stories.first_mut() {
         places.tidy(&mut document.root);
     }
+    if !captions.is_empty()
+        && let Some(document) = stories.first_mut()
+    {
+        crate::graft::count_captions(&mut document.root, &captions);
+    }
     for story in stories.into_iter().take(live) {
         if story.touched {
             let mut text = String::from(xml::DECLARATION);
@@ -3524,8 +3575,9 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     zip.max_bytes = bounds.max_bytes;
     let large = |e: String| one(Trouble::hint(e, "give less data, or change a smaller file"));
     for name in &order {
-        let data = changed.get(name).unwrap_or(&files[name]);
-        zip.add(name, data).map_err(large)?;
+        if let Some(data) = changed.get(name).or_else(|| files.get(name)) {
+            zip.add(name, data).map_err(large)?;
+        }
     }
     zip.finish().map_err(large)
 }

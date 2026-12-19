@@ -348,6 +348,10 @@ fn walk_group<'d>(group: &'d crate::shape::Group, f: &mut impl FnMut(&'d Block))
     }
 }
 
+/// The element around a piece of content for an existing file. It is never
+/// in a file that is handed out.
+pub(crate) const PIECE: &str = "w:piece";
+
 /// Gives out bookmark names Word accepts, each once.
 #[derive(Default)]
 struct BookmarkNames {
@@ -662,6 +666,10 @@ impl<'a> Body<'a> {
     /// Writes the children of `w:body`.
     pub fn body(&mut self, x: &mut Xml, rels: &mut Rels) {
         let doc = self.doc;
+        if !doc.derived.pieces.is_empty() {
+            self.pieces(x, rels);
+            return;
+        }
         // The content is cut into Word sections: runs of blocks outside a
         // "section" element use the page setup of the document.
         let mut parts: Vec<(PageSetup, &[Block])> = Vec::new();
@@ -775,6 +783,36 @@ impl<'a> Body<'a> {
                     x.close("w:sdtContent").close("w:sdt");
                 }
             }
+        }
+    }
+
+    /// Writes content that is to be put into an existing file, every piece
+    /// in an element of its own.
+    fn pieces(&mut self, x: &mut Xml, rels: &mut Rels) {
+        let doc = self.doc;
+        let mut start = 0;
+        for (end, page) in &doc.derived.pieces {
+            x.open(PIECE, &[]);
+            self.section = section_room(page);
+            let cx = BlockCx {
+                avail: page.column_width(),
+                ..BlockCx::default()
+            };
+            let blocks = doc.content.0.get(start..*end).unwrap_or_default();
+            self.blocks(x, rels, blocks, &cx, None);
+            self.flush_breaks(x);
+            // The text that follows in the file knows nothing of the
+            // space a table wants below it.
+            if let Some(space) = self.after_table.take() {
+                self.space(
+                    x,
+                    &Space {
+                        amount: Size(Length::pt(space)),
+                    },
+                );
+            }
+            x.close(PIECE);
+            start = *end;
         }
     }
 
