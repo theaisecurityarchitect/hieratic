@@ -87,6 +87,6 @@ exported to PDF by Word, and the pages looked at.
 - [x] Good own templates with sample data: letter, offer, contract, report, minutes, CV, invoice (`examples/templates`, in German)
 
 ## 7. Quality
-- [ ] Accessibility: headings, table headers, alternative text, language (headings, repeated table headers and language are there; a check that reports what is missing is not)
+- [x] Accessibility: headings, repeated table headers, alternative text and language are written; `accessibility` reports what is missing in any Word file: title, language, headings, descriptions, table headers, names of links, contrast
 - [x] Encryption with a password, writing and reading (`--password-file`; AES-256 through the crate `office-lock` of Heseb)
 - [ ] A picture test: the pages of the examples compared with kept pictures

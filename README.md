@@ -27,6 +27,7 @@ target/debug/hieratic render examples/datasheet.json -o datasheet.docx \
     --file examples/assets/server-room.jpg
 target/debug/hieratic schema > hieratic.schema.json
 target/debug/hieratic inspect offer.docx        # what a Word file holds
+target/debug/hieratic accessibility offer.docx  # what a screen reader misses in it
 ```
 
 ```json
@@ -67,5 +68,6 @@ formats, repetition, conditions, components: the same language as in Medu),
 and changing an existing Word file: filling the placeholders in its text,
 exchanging texts, and changes at a place the file names or counts (a
 bookmark, a content control, a row of a table, a paragraph), with `inspect`
-to see what a file holds. What works and what is still to come
+to see what a file holds. `accessibility` reports what keeps people from
+reading a Word file who do not see well. What works and what is still to come
 is ticked in the [roadmap](docs/ROADMAP.md).

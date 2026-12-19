@@ -21,6 +21,7 @@
 // For the JSON Schema, which is written as one large value.
 #![recursion_limit = "256"]
 
+mod access;
 pub mod bib;
 mod bound;
 pub mod chart;
@@ -355,13 +356,30 @@ fn write_until(
 /// The file is checked as it is before it is changed, so a file that
 /// would be refused is refused here.
 pub fn inspect(file: &[u8], limits: &Limits) -> Result<serde_json::Value, Error> {
-    let bounds = edit::EditLimits {
+    looked_at(edit::inspect(file, &looking(limits)))
+}
+
+/// Says what in a Word file keeps people from reading it who use a screen
+/// reader or do not see well: a list with an entry for each place, empty if
+/// nothing was found. It reports what a program can see; whether a
+/// description says the right thing only a person can tell.
+pub fn accessibility(file: &[u8], limits: &Limits) -> Result<serde_json::Value, Error> {
+    looked_at(edit::accessibility(file, &looking(limits)))
+}
+
+fn looking(limits: &Limits) -> edit::EditLimits {
+    edit::EditLimits {
         max_nodes: 2_000_000,
         max_bytes: limits.max_output_bytes,
         max_replacements: 0,
         deadline: deadline(limits),
-    };
-    edit::inspect(file, &bounds).map_err(|troubles| {
+    }
+}
+
+fn looked_at(
+    found: Result<serde_json::Value, Vec<edit::Trouble>>,
+) -> Result<serde_json::Value, Error> {
+    found.map_err(|troubles| {
         Error::Invalid(
             troubles
                 .into_iter()

@@ -2,7 +2,7 @@
   "hieratic": 1,
   "info": {"title": "Network Renewal: Final Report", "author": ["Amelia Reed", "Michael Okafor"], "subject": "Project report", "keywords": ["network", "report"], "company": "Nordlicht Systems Ltd"},
   "lang": "en-GB",
-  "theme": {"name": "Nordlicht", "heading_font": "Helvetica Neue", "body_font": "Georgia", "accent1": "#0b5c7a", "accent2": "#c2571a"},
+  "theme": {"name": "Nordlicht", "heading_font": "Helvetica Neue", "body_font": "Georgia", "accent1": "#0b5c7a", "accent2": "#bf5518"},
   "page": {
     "margin": "25mm",
     "header": {"type": "paragraph", "size": 9, "color": "#666666", "stroke": {"bottom": "0.5pt #c9d6da"}, "text": ["Network Renewal: Final Report", {"type": "tab"}, {"type": "tab"}, "Nordlicht Systems"]},

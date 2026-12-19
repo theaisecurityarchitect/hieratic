@@ -3444,7 +3444,7 @@ pub(crate) fn shown_nodes(nodes: &[Node]) -> String {
 }
 
 /// The kind of a part, by what it holds.
-fn story_kind(root: &Element) -> &'static str {
+pub(crate) fn story_kind(root: &Element) -> &'static str {
     match root.name.as_str() {
         "w:document" => "document",
         "w:hdr" => "header",

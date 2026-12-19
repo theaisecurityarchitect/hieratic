@@ -1,5 +1,5 @@
-//! The command line program: `render`, `check`, `expand`, `inspect` and
-//! `schema`.
+//! The command line program: `render`, `check`, `expand`, `inspect`,
+//! `accessibility` and `schema`.
 
 use std::io::{Read, Write};
 use std::process::ExitCode;
@@ -14,6 +14,8 @@ Usage:
   hieratic check  <input.json>                    list what is wrong, write nothing
   hieratic expand <input.json>                    print the document with its data filled in
   hieratic inspect <file.docx>                    print what a Word file holds that changes can name
+  hieratic accessibility <file.docx>              print what keeps people from reading a Word file
+                                                  who do not see well
   hieratic schema                                 print the JSON Schema of the format
 
 Use \"-\" as the input to read from standard input, and as the output to
@@ -540,14 +542,20 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 }
             }
         }
-        "inspect" => {
-            let input = args.input.ok_or("inspect needs a Word file")?;
+        command @ ("inspect" | "accessibility") => {
+            let input = args
+                .input
+                .ok_or_else(|| format!("{command} needs a Word file"))?;
             if !args.files.is_empty() || options.data.is_some() {
-                return Err("inspect takes one Word file and nothing else".into());
+                return Err(format!("{command} takes one Word file and nothing else"));
             }
             let file = read_input(&input, limits.max_input_bytes)?;
             let file = opened(file, &input, password)?;
-            match hieratic::inspect(&file, limits) {
+            let found = match command {
+                "inspect" => hieratic::inspect(&file, limits),
+                _ => hieratic::accessibility(&file, limits),
+            };
+            match found {
                 Ok(found) => {
                     print(&format!("{found:#}\n"))?;
                     Ok(ExitCode::SUCCESS)
@@ -558,9 +566,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 }
             }
         }
-        "" => Err("say what to do: render, check, expand, inspect or schema".into()),
+        "" => Err("say what to do: render, check, expand, inspect, accessibility or schema".into()),
         other => Err(format!(
-            "unknown command {other}; there are render, check, expand, inspect and schema"
+            "unknown command {other}; there are render, check, expand, inspect, accessibility and schema"
         )),
     }
 }

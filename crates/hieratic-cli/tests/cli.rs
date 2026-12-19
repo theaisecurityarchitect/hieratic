@@ -408,6 +408,12 @@ fn inspect_shows_what_a_word_file_holds() {
     assert_eq!(found["blocks"][0]["text"], "Dear {{name}},");
     assert_eq!(found["tables"][0]["cells"][0][1], "b");
     assert_eq!(found["placeholders"][0], "{{name}}");
+    let (code, report, err) = run(&["accessibility", path], b"");
+    assert_eq!(code, 0, "{err}");
+    let report: serde_json::Value = serde_json::from_slice(&report).unwrap();
+    assert_eq!(report[0]["kind"], "title");
+    let (code, _, err) = run(&["accessibility"], b"");
+    assert_eq!(code, 2, "{err}");
     // From standard input as well.
     let bytes = std::fs::read(&file).unwrap();
     let (code, again, _) = run(&["inspect", "-"], &bytes);

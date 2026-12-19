@@ -53,16 +53,16 @@
       { "type": "rect", "width": 62, "height": 42, "fill": { "pattern": "stripes", "color": "accent1" } }, " ",
       { "type": "ellipse", "width": 62, "height": 42, "fill": { "gradient": "linear", "stops": ["white", "accent2"], "angle": 90 }, "stroke": "1pt accent2" }, " ",
       { "type": "circle", "radius": 21, "fill": { "gradient": "radial", "stops": ["white", "#c62828"] }, "shadow": true }, " ",
-      { "type": "shape", "shape": "star", "width": 44, "fill": "#ffd54f", "stroke": "1pt #a87900" }, " ",
+      { "type": "shape", "shape": "star", "width": 44, "decorative": true, "fill": "#ffd54f", "stroke": "1pt #a87900" }, " ",
       { "type": "polygon", "sides": 6, "size": 44, "stroke": "2pt accent1" }, " ",
-      { "type": "shape", "shape": "arrow_right", "width": 60, "height": 34, "fill": "accent3" }, " ",
+      { "type": "shape", "shape": "arrow_right", "width": 60, "decorative": true, "height": 34, "fill": "accent3" }, " ",
       { "type": "curve", "width": 42, "view": [24, 24], "fill": "#c2185b", "path": "M12 2l3.1 6.3L22 9.3l-5 4.9 1.2 6.9L12 17.8l-6.2 3.2L7 14.1 2 9.3l6.9-1z" }
     ],
     {
       "type": "rect", "width": "8cm", "height": "3cm", "radius": 10, "align": "center", "above": 8, "below": 8,
       "fill": { "image": "server-room.jpg" }, "alt": "Ein Serverraum", "link": "https://example.com/"
     },
-    ["Eine Linie im Text ", { "type": "line", "length": "2cm", "end": "arrow" }, " zeigt den Weg, und eine über die ganze Breite trennt:"],
-    { "type": "line", "stroke": "2pt accent1", "start": "circle", "end": "circle" }
+    ["Eine Linie im Text ", { "type": "line", "length": "2cm", "decorative": true, "end": "arrow" }, " zeigt den Weg, und eine über die ganze Breite trennt:"],
+    { "type": "line", "stroke": "2pt accent1", "decorative": true, "start": "circle", "end": "circle" }
   ]
 }

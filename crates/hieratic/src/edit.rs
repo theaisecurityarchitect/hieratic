@@ -3824,6 +3824,35 @@ pub fn inspect(archive: &[u8], bounds: &EditLimits) -> Result<Value, Vec<Trouble
     .ok_or_else(|| vec![Trouble::new("reading the file takes too long")])
 }
 
+/// Says what in a Word file keeps people from reading it who cannot see it
+/// well: an entry for each place, none if nothing was found.
+pub fn accessibility(archive: &[u8], bounds: &EditLimits) -> Result<Value, Vec<Trouble>> {
+    let opened = open(archive, bounds, false)?;
+    let main = &opened.stories[0].name;
+    // The part of this kind that belongs to another.
+    let part = |owner: &str, kind: &str| {
+        let rels = rels_of(&opened.files, owner).map_err(|e| vec![Trouble::new(e)])?;
+        let name = rels
+            .into_iter()
+            .find(|r| r.kind.ends_with(kind) && !r.external)
+            .and_then(|r| resolve(owner, &r.target));
+        Ok::<_, Vec<Trouble>>(
+            name.and_then(|name| opened.files.get(&name))
+                .and_then(|data| xml::parse_bytes(data, limits()).ok()),
+        )
+    };
+    let styles = part(main, "/styles")?;
+    let title =
+        part("", "/core-properties")?.and_then(|about| about.child("dc:title").map(Element::text));
+    crate::access::check(
+        &opened.stories[..opened.live],
+        styles.as_ref(),
+        title.as_deref(),
+        bounds.deadline,
+    )
+    .ok_or_else(|| vec![Trouble::new("reading the file takes too long")])
+}
+
 /// Changes a Word file as `job` says and gives back the new file.
 pub fn edit(
     archive: &[u8],

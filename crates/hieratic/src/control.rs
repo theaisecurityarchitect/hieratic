@@ -779,7 +779,7 @@ pub fn glossary(hints: &[String]) -> String {
         x.val("w:guid", hint_guid(i));
         x.close("w:docPartPr").open("w:docPartBody", &[]);
         x.open("w:p", &[]).open("w:r", &[]);
-        x.open("w:rPr", &[]).val("w:color", "808080").close("w:rPr");
+        x.open("w:rPr", &[]).val("w:color", "666666").close("w:rPr");
         x.leaf("w:t", &[("xml:space", "preserve")], text);
         x.close("w:r").close("w:p");
         x.close("w:docPartBody").close("w:docPart");

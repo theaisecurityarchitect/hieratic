@@ -24,7 +24,7 @@
      {"type": "strike", "text": "struck"}, ", ", {"type": "span", "double_strike": true, "text": "twice struck"}, ", ",
      {"type": "smallcaps", "text": "Small Capitals"}, ", ", {"type": "upper", "text": "capitals"}, ", H", {"type": "sub", "text": "2"}, "O, E = mc", {"type": "super", "text": "2"}, ", ",
      {"type": "highlight", "text": "highlighted"}, ", ", {"type": "span", "highlight": "#cfe8ff", "text": "any colour behind"}, ", ",
-     {"type": "span", "color": "#c2571a", "text": "coloured"}, ", ", {"type": "span", "color": "accent5", "text": "a theme colour"}, ", ",
+     {"type": "span", "color": "#bf5518", "text": "coloured"}, ", ", {"type": "span", "color": "accent5", "text": "a theme colour"}, ", ",
      {"type": "span", "tracking": "2pt", "text": "spaced out"}, ", ", {"type": "span", "tracking": "-0.5pt", "text": "tightened"}, ", ",
      {"type": "span", "size": 16, "font": "Georgia", "text": "another font and size"}, ", ", {"type": "code", "text": "inline code"}, ", ",
      {"type": "span", "style": "Key", "text": "a character style"}, "."],

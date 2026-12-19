@@ -1962,9 +1962,40 @@ A part that is changed is written anew from what was read: its text and
 order are the same, but remarks in its XML are not kept, and the way it
 quotes and spaces may differ. A part nothing changes stays byte for byte.
 
+## Accessibility
+
+`hieratic accessibility offer.docx` (in the library: `accessibility`) reports
+what keeps people from reading a Word file who use a screen reader or do not
+see well. It takes any Word file that `inspect` takes, whoever wrote it, and
+changes nothing. The answer is a list as JSON, empty if nothing was found:
+
+```json
+[{"kind": "picture", "in": "document", "block": 4,
+  "message": "the picture \"Image 3\" has no description",
+  "hint": "say with \"alt\" what it shows, or with \"decorative\" that it is only decoration"}]
+```
+
+`in` and `block` name the place as `inspect` does; what concerns the whole
+file has no `block`. At most 500 findings are listed.
+
+| `kind` | What is reported |
+|---|---|
+| `title`, `language` | The file does not say its title, or its language. |
+| `heading` | A heading is empty or leaves out a level, or a text of more than 25 paragraphs has no heading. |
+| `picture` | A picture, a chart, a diagram or a shape without text has neither a description nor the mark of decoration. |
+| `table` | A table of several rows and columns does not mark its first row as a header. |
+| `link` | A link has no text, or is only called "here", "more" or the like (in English, German, and the words for "here" in French, Spanish and Italian). |
+| `contrast` | Letters and what is behind them are less than 4.5 to 1 apart, or 3 to 1 for letters from 18 points, or 14 points in bold (WCAG 2.2, AA). Each pair of colours is reported once. |
+
+Not judged is what cannot be known from the file alone: whether a description
+says the right thing, the contrast in text boxes, over patterns, in tables with
+a style that colours them, with Word's highlighter, and on pages with a
+colour or something behind the text. Deleted text that is still tracked is
+passed over.
+
 ## Passwords
 
-`hieratic render`, `check` and `inspect` take `--password-file <file>`, a text
+`hieratic render`, `check`, `inspect` and `accessibility` take `--password-file <file>`, a text
 file with the password on its only line. `render` encrypts the document with
 it, and a template, a file to change or one to inspect that is encrypted is
 opened with it; files that are not encrypted are read as ever. The password is
