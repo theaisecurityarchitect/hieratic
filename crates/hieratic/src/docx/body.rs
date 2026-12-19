@@ -1,7 +1,8 @@
 //! Writes the content of a document: paragraphs, lists, tables and the
 //! sections they stand in.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{Hash as _, Hasher as _};
 
 use crate::docx::lists::{Abstract, DEFAULT_BULLETS, Level, Marker, Numbering};
 use crate::docx::math::Formulas;
@@ -60,6 +61,8 @@ pub struct BlockCx {
     /// Whether the last paragraph keeps no space below it: the text of a
     /// shape, which would not stand in the middle otherwise.
     pub flush_end: bool,
+    /// Whether the blocks stand in a cell whose width is fixed.
+    pub cell: bool,
 }
 
 /// The room of the section being written, in twips.
@@ -203,7 +206,12 @@ pub struct Body<'a> {
     pub numbering: Numbering,
     /// Headers and footers.
     pub extras: Vec<Extra>,
-    extra_cache: BTreeMap<String, usize>,
+    /// The headers and footers by a sum of their text: the place of each and
+    /// its number.
+    extra_cache: HashMap<u64, Vec<(usize, usize)>>,
+    /// Whether a place that fills the line is an ordinary tab, for which the
+    /// paragraph has a stop.
+    tabbed: bool,
     bookmarks: BTreeMap<String, String>,
     next_id: u32,
     toc: Vec<TocEntry>,
@@ -627,7 +635,8 @@ impl<'a> Body<'a> {
             styles,
             numbering,
             extras: Vec::new(),
-            extra_cache: BTreeMap::new(),
+            extra_cache: HashMap::new(),
+            tabbed: false,
             bookmarks,
             next_id: 1,
             toc,
@@ -754,10 +763,13 @@ impl<'a> Body<'a> {
                         // The document begins with this section.
                         let mut page = doc.section_page(s);
                         page.number_start = page.number_start.or(opening().number_start);
-                        page.first_header =
-                            page.first_header.or_else(|| doc.page.first_header.clone());
-                        page.first_footer =
-                            page.first_footer.or_else(|| doc.page.first_footer.clone());
+                        // One of the template has a first page of its own.
+                        if s.page.template_section.is_none() {
+                            page.first_header =
+                                page.first_header.or_else(|| doc.page.first_header.clone());
+                            page.first_footer =
+                                page.first_footer.or_else(|| doc.page.first_footer.clone());
+                        }
                         page
                     } else {
                         doc.section_page(s)
@@ -1004,6 +1016,11 @@ impl<'a> Body<'a> {
         let doc = self.doc;
         let template = doc.template()?;
         let margin = template.margins.get(index)?;
+        // Every section can have a copy of its own.
+        self.too_large |= self.stored_bytes.saturating_add(margin.xml.len()) > self.max_bytes;
+        if self.too_large {
+            return None;
+        }
         let mut rels = Rels::of_template(template_links(
             &margin.links,
             &template.media,
@@ -1027,9 +1044,22 @@ impl<'a> Body<'a> {
     fn store_extra(&mut self, header: bool, mut xml: String, rels: Rels) -> usize {
         // Two parts with the same text may still point at different
         // addresses or pictures.
-        let key = format!("{header}{xml}{}", rels.write());
-        if let Some(i) = self.extra_cache.get(&key) {
-            return *i;
+        let links = rels.write();
+        let key = {
+            let mut sum = std::hash::DefaultHasher::new();
+            (header, &xml, &links).hash(&mut sum);
+            sum.finish()
+        };
+        // Every watermark shape has a number of its own in the document.
+        let numbered = |xml: &str, n: usize| xml.replace(WATERMARK_ID, &(2048 + n).to_string());
+        for (i, n) in self.extra_cache.get(&key).into_iter().flatten() {
+            let there = &self.extras[*i];
+            if there.header == header
+                && there.rels.write() == links
+                && there.xml == numbered(&xml, *n)
+            {
+                return *i;
+            }
         }
         let counter = if header {
             &mut self.header_count
@@ -1038,17 +1068,18 @@ impl<'a> Body<'a> {
         };
         *counter += 1;
         let n = *counter;
-        // Every watermark shape has a number of its own in the document.
-        xml = xml.replace(WATERMARK_ID, &(2048 + n).to_string());
+        xml = numbered(&xml, n);
         let name = format!("word/{}{n}.xml", if header { "header" } else { "footer" });
         self.stored_bytes = self.stored_bytes.saturating_add(xml.len());
+        self.too_large |= self.stored_bytes > self.max_bytes;
         self.extras.push(Extra {
             name,
             xml,
             rels,
             header,
         });
-        self.extra_cache.insert(key, self.extras.len() - 1);
+        let place = (self.extras.len() - 1, n);
+        self.extra_cache.entry(key).or_default().push(place);
         self.extras.len() - 1
     }
 
@@ -1684,6 +1715,15 @@ impl<'a> Body<'a> {
             par = &below;
         }
         self.was = p.was.clone().map(|w| (w, cx.style.clone()));
+        let stops;
+        if let Some(tabs) = self.line_end(p, style.as_deref(), &text, cx) {
+            stops = ParProps {
+                tabs: Some(tabs),
+                ..par.clone()
+            };
+            par = &stops;
+            self.tabbed = true;
+        }
         // The first paragraph of a list item carries the number.
         self.open_par(x, style.as_deref(), &text, par, cx, None, sect);
         let mark = p
@@ -1705,11 +1745,77 @@ impl<'a> Body<'a> {
         } else {
             self.inline(x, rels, &p.text.0, &text, None);
         }
+        self.tabbed = false;
         keep_in_line(x, &p.text.0);
         if let Some(id) = id {
             Self::bookmark_end(x, id);
         }
         x.close("w:p");
+    }
+
+    /// The tab stop at the end of the line for a paragraph whose text goes
+    /// there with "repeat", if an ordinary one does the same as the tab that
+    /// Word aligns to the margin: other programs do not know the latter.
+    fn line_end(
+        &self,
+        p: &Par,
+        style: Option<&str>,
+        text: &TextProps,
+        cx: &BlockCx,
+    ) -> Option<Vec<crate::model::TabStop>> {
+        use crate::model::{TabAlign, TabStop};
+        use crate::values::Dir;
+        let doc = self.doc;
+        let margin = matches!(style, Some("Header" | "Footer"));
+        let key = match style {
+            None => "normal",
+            Some("Header") => "header",
+            Some("Footer") => "footer",
+            Some(_) => return None,
+        };
+        let plain = |p: &ParProps| {
+            p.tabs.is_none()
+                && p.indent.is_none()
+                && p.indent_end.is_none()
+                && p.first_line_indent.is_none()
+                && p.hanging_indent.is_none()
+                && matches!(p.alignment(), None | Some(HAlign::Left | HAlign::Start))
+        };
+        let styled = ["normal", key].iter().all(|k| {
+            doc.styles
+                .get(*k)
+                .is_none_or(|s| plain(&s.par) && s.props.dir.is_none() && s.extends.is_none())
+        });
+        let wide = cx.cell || cx.avail == self.section.text && cx.avail == self.section.column;
+        if doc.template().is_some()
+            || !doc.derived.pieces.is_empty()
+            || p.was.is_some()
+            || p.drop_cap.is_some()
+            || cx.indent != 0
+            || cx.list.is_some()
+            || !matches!(cx.align, None | Some(HAlign::Left | HAlign::Start))
+            || (cx.tabs.is_some() && !margin)
+            || !matches!(text.dir.or(doc.props.dir), None | Some(Dir::Ltr))
+            || !(wide && styled && plain(&p.par) && plain(&doc.par))
+        {
+            return None;
+        }
+        let leader = only_leader(&p.text.0)?;
+        let stop = |at: i32, align, leader| TabStop {
+            at: Size(Length::pt(f64::from(at) / 20.0)),
+            align,
+            leader,
+        };
+        let mut tabs = vec![stop(cx.avail, TabAlign::Right, leader)];
+        if margin {
+            // The stops the style has for pages of the document.
+            let width = doc.page.text_width();
+            tabs.push(stop(width / 2, TabAlign::Clear, Leader::None));
+            if width != cx.avail {
+                tabs.push(stop(width, TabAlign::Clear, Leader::None));
+            }
+        }
+        Some(tabs)
     }
 
     /// Writes the large first letter of a paragraph: as high as its lines,
@@ -1910,6 +2016,7 @@ impl<'a> Body<'a> {
                 markers: Vec::new(),
                 tabs: None,
                 flush_end: cx.flush_end && i + 1 == count,
+                cell: false,
             };
             self.blocks(x, rels, &item.0, &inner, None);
         }
@@ -2167,6 +2274,7 @@ impl<'a> Body<'a> {
                 markers: markers.clone(),
                 tabs: None,
                 flush_end: last,
+                cell: false,
             };
             let mut blocks = item.0.as_slice();
             self.no_gap = last && blocks.len() <= 1;
@@ -2312,6 +2420,10 @@ impl<'a> Body<'a> {
                 Inl::Repeat(leader, props) => {
                     x.open("w:r", &[]);
                     rpr(x, &base.merged(props), extra, theme);
+                    if self.tabbed {
+                        x.empty("w:tab", &[]).close("w:r");
+                        continue;
+                    }
                     let leader = match leader {
                         Leader::None => "none",
                         Leader::Dots => "dot",
@@ -3951,6 +4063,7 @@ impl<'a> Body<'a> {
                             markers: Vec::new(),
                             tabs: None,
                             flush_end: t.role.plain,
+                            cell: table_width.is_some(),
                         };
                         let breaks = (self.page_break, self.col_break);
                         self.page_break = false;
@@ -4860,6 +4973,28 @@ fn is_anchor(p: &Par) -> bool {
 /// is known to be a new one.
 /// It holds a character that text never has once it is written, so it
 /// cannot be met in what the document says.
+/// What fills the lines of a text, if every line has at most one place that
+/// is filled, all in the same way, and no other tab.
+fn only_leader(text: &[Inl]) -> Option<Leader> {
+    fn walk(text: &[Inl], free: &mut bool, found: &mut Option<Leader>) -> bool {
+        text.iter().all(|inl| match inl {
+            Inl::Text(_) | Inl::PageNumber | Inl::PageCount => true,
+            Inl::Linebreak => {
+                *free = true;
+                true
+            }
+            Inl::Repeat(leader, _) => {
+                std::mem::take(free) && *found.get_or_insert(*leader) == *leader
+            }
+            Inl::Span(span) => walk(&span.text.0, free, found),
+            // Anything else can hold a tab or be as wide as the line.
+            _ => false,
+        })
+    }
+    let mut found = None;
+    walk(text, &mut true, &mut found).then_some(found).flatten()
+}
+
 const WATERMARK_ID: &str = "\u{0}watermark\u{0}";
 
 /// How wide a text is, in heights of its letters. A rough measure: the

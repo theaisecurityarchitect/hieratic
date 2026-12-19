@@ -570,7 +570,29 @@ fn the_format_is_told_in_pieces() {
             "{err}"
         );
     }
+    let file = std::env::temp_dir().join(format!("hieratic-example-{}.json", std::process::id()));
+    let (code, text, _) = run(&["example", "table", "-o", file.to_str().unwrap()], b"");
+    assert!(code == 0 && text.is_empty());
+    assert_eq!(std::fs::read(&file).unwrap(), out);
+    std::fs::remove_file(&file).unwrap();
     let (code, _, err) = run(&["example", "table", "--data", "x"], b"");
     assert_eq!(code, 2);
     assert!(err.contains("example takes no data"), "{err}");
+}
+
+#[test]
+fn warnings_are_shown_and_do_no_harm() {
+    let json =
+        br#"{"hieratic": 1, "content": [{"type": "heading", "numbered": true, "text": "a"}]}"#;
+    let (code, _, err) = run(&["check", "-"], json);
+    assert_eq!(code, 0);
+    assert!(
+        err.starts_with("warning: /content/0/numbered: has no effect") && err.ends_with("ok\n"),
+        "{err}"
+    );
+    let (code, out, _) = run(&["check", "-", "--json"], json);
+    let out = String::from_utf8(out).unwrap();
+    assert!(code == 0 && out.contains("\"ok\": true") && out.contains("\"warnings\""));
+    let (code, out, err) = run(&["render", "-", "-o", "-"], json);
+    assert!(code == 0 && out.starts_with(b"PK") && err.starts_with("warning: "));
 }

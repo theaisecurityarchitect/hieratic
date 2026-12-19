@@ -1,5 +1,5 @@
 //! The command line program: `render`, `check`, `expand`, `inspect`,
-//! `accessibility` and `schema`.
+//! `accessibility`, `schema` and `example`.
 
 use std::io::{Read, Write};
 use std::process::ExitCode;
@@ -21,6 +21,9 @@ Usage:
   hieratic example [part]                         print a small document that shows a part;
                                                   without a name, list all parts
 
+check and render also warn about what has no effect, such as a number asked
+for a heading in a document whose headings are not numbered.
+
 Use \"-\" as the input to read from standard input, and as the output to
 write to standard output. After \"--\" every argument is a file name, also
 one that starts with \"-\".
@@ -30,7 +33,7 @@ Word file to change. Hieratic opens only the files handed over with
 --file, and never uses the network.
 
 Options:
-  -o, --output <file>   where the document is written
+  -o, --output <file>   where the document is written, or a schema or example
   --file [name=]<file>  hand over a file the document may name: under its
                         file name, or under the name in front of the first
                         \"=\"; may be given many times, and a later file takes
@@ -46,7 +49,7 @@ Options:
                         encrypts the document with it, and a template, a file
                         to change or one to inspect that is encrypted is
                         opened with it
-  --json                report problems as JSON, for programs; on standard
+  --json                report problems and warnings as JSON, for programs; on standard
                         error if the document itself goes to standard output
   -h, --help            show this text
   -V, --version         show the version
@@ -430,22 +433,36 @@ fn plain_json(value: &serde_json::Value) -> String {
     out
 }
 
+fn as_json(problems: &[Problem]) -> Vec<serde_json::Value> {
+    let one =
+        |p: &Problem| serde_json::json!({"path": p.path, "message": p.message, "hint": p.hint});
+    problems.iter().map(one).collect()
+}
+
+/// Says that the document is good, and what it says without any effect:
+/// where `report` would report the problems.
+fn approve(warnings: &[Problem], json: bool, to_stderr: bool) -> Result<(), String> {
+    if !json {
+        for w in warnings {
+            complain(&format!("warning: {w}"));
+        }
+        return Ok(());
+    }
+    let out = serde_json::json!({"ok": true, "problems": [], "warnings": as_json(warnings)});
+    if to_stderr {
+        let _ = writeln!(std::io::stderr().lock(), "{}", plain_json(&out));
+        Ok(())
+    } else {
+        print(&format!("{}\n", plain_json(&out)))
+    }
+}
+
 /// Reports the problems: as JSON on standard output, or on standard error
 /// if `to_stderr` says that standard output carries the document; as plain
 /// lines on standard error otherwise.
 fn report(problems: &[Problem], json: bool, to_stderr: bool) -> Result<(), String> {
     if json {
-        let list: Vec<serde_json::Value> = problems
-            .iter()
-            .map(|p| {
-                serde_json::json!({
-                    "path": p.path,
-                    "message": p.message,
-                    "hint": p.hint,
-                })
-            })
-            .collect();
-        let out = serde_json::json!({ "ok": problems.is_empty(), "problems": list });
+        let out = serde_json::json!({ "ok": problems.is_empty(), "problems": as_json(problems) });
         if to_stderr {
             let _ = writeln!(std::io::stderr().lock(), "{}", plain_json(&out));
         } else {
@@ -488,6 +505,15 @@ fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes a text into the file that was asked for, or to standard output.
+fn tell(text: &str, output: Option<&str>) -> Result<ExitCode, String> {
+    match output {
+        None | Some("-") => print(text)?,
+        Some(path) => write_file(path, text.as_bytes())?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run(args: &[String]) -> Result<ExitCode, String> {
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         print(USAGE)?;
@@ -519,43 +545,43 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     let limits: &Limits = &options.limits;
     match args.command.as_str() {
         "schema" => {
-            match args.input {
-                None => print(&format!("{:#}\n", hieratic::schema()))?,
+            let text = match args.input {
+                None => format!("{:#}\n", hieratic::schema()),
                 Some(part) => {
                     let schema = hieratic::schema_of(&part).ok_or_else(|| no_part(&part))?;
-                    print(&format!("{schema}\n"))?;
+                    format!("{schema}\n")
                 }
-            }
-            Ok(ExitCode::SUCCESS)
+            };
+            tell(&text, args.output.as_deref())
         }
         "example" => {
-            match args.input {
-                None => {
-                    let parts = hieratic::parts();
-                    let lines = parts
-                        .iter()
-                        .map(|(name, what)| format!("{name:16} {what}\n"));
-                    print(&lines.collect::<String>())?;
-                }
+            let text = match args.input {
+                None => hieratic::parts()
+                    .iter()
+                    .map(|(name, what)| format!("{name:16} {what}\n"))
+                    .collect(),
                 Some(part) => {
                     let example = hieratic::example_of(&part).ok_or_else(|| no_part(&part))?;
-                    print(&format!("{example}\n"))?;
+                    format!("{example}\n")
                 }
-            }
-            Ok(ExitCode::SUCCESS)
+            };
+            tell(&text, args.output.as_deref())
         }
         "check" => {
             let input = args.input.ok_or("check needs an input file")?;
             let data = read_input(&input, limits.max_input_bytes)?;
-            let problems = hieratic::check_with_options(&data, &options);
-            report(&problems, args.json, false)?;
-            if problems.is_empty() {
-                if !args.json {
-                    complain("ok");
+            match hieratic::examine(&data, &options) {
+                Ok(warnings) => {
+                    approve(&warnings, args.json, false)?;
+                    if !args.json {
+                        complain("ok");
+                    }
+                    Ok(ExitCode::SUCCESS)
                 }
-                Ok(ExitCode::SUCCESS)
-            } else {
-                Ok(ExitCode::from(1))
+                Err(e) => {
+                    report(&e.problems(), args.json, false)?;
+                    Ok(ExitCode::from(1))
+                }
             }
         }
         "render" => {
@@ -568,8 +594,8 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 ));
             }
             let data = read_input(&input, limits.max_input_bytes)?;
-            match hieratic::render(&data, &options) {
-                Ok(bytes) => {
+            match hieratic::render_and_warn(&data, &options) {
+                Ok((bytes, warnings)) => {
                     let bytes = match password {
                         Some(password) => office_lock::lock(&bytes, password)
                             .map_err(|e| format!("cannot encrypt the document: {e}"))?,
@@ -583,9 +609,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                     } else {
                         write_file(&output, &bytes)?;
                     }
-                    if args.json {
-                        report(&[], true, to_stdout)?;
-                    }
+                    approve(&warnings, args.json, to_stdout)?;
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(e) => {
@@ -632,9 +656,12 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 }
             }
         }
-        "" => Err("say what to do: render, check, expand, inspect, accessibility or schema".into()),
+        "" => Err(
+            "say what to do: render, check, expand, inspect, accessibility, schema or example"
+                .into(),
+        ),
         other => Err(format!(
-            "unknown command {other}; there are render, check, expand, inspect, accessibility and schema"
+            "unknown command {other}; there are render, check, expand, inspect, accessibility, schema and example"
         )),
     }
 }

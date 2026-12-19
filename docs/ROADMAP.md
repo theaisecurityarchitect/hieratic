@@ -16,7 +16,8 @@ exported to PDF by Word, and the pages looked at.
 - [x] The same input gives the same bytes
 - [x] Files open without a repair message in Word (checked with the six examples)
 - [x] An independent critical review of the stage, every finding fixed and kept as a test (done for the foundation, for notes, fields, references and figures, and for pictures; due again for each later stage)
-- [ ] The same check in LibreOffice and Pages
+- [x] The same look in LibreOffice (26.8): all examples open with the same pages; what it shows in another way stands in [FORMAT.md](FORMAT.md#other-programs-than-word)
+- [ ] The same check in Pages
 - [x] Validated against the published schemas (ECMA-376, transitional), with `tools/schema-check.py`: the files of all tests, about 900, and what Word saved. Two things are kept that the schemas do not know and Word writes: the version of the sources and their `DOI`. The tests themselves check parts, references and element order
 - [x] The common words for content are the same as in Medu where the meaning is the same; the differences are listed in the format reference (compared for everything built so far; to be repeated with pictures and drawing)
 - [x] The ZIP layer and the charts shared with Kheru (`kheru-ooxml`, pinned to one commit). The XML reader and writer stay Hieratic's own: they know the namespaces and flags of Word, and everything here is built on them
@@ -93,8 +94,9 @@ exported to PDF by Word, and the pages looked at.
 
 ## 7. Quality
 - [x] The format in pieces, for models that cannot take in the whole schema (425,000 characters): `schema table` (at most 29,000 characters a part), `example table`; an unknown name brings the list
-- [x] Ten tasks in plain words with fixed checks (`evals/tasks.json`, `evals/check.py`), tried with solutions and with empty files of our own
+- [x] Ten tasks in plain words with fixed checks (`evals/tasks.json`, `evals/check.py`), tried with right, wrong and hostile files of our own
 - [ ] A model has worked on these tasks
+- [x] Warnings for what a document says without any effect
 - [x] Accessibility: headings, repeated table headers, alternative text and language are written; `accessibility` reports what is missing in any Word file: title, language, headings, descriptions, table headers, names of links, contrast
 - [x] Encryption with a password, writing and reading (`--password-file`; AES-256 through the crate `office-lock` of Heseb)
 - [x] A picture test: the pages of the examples and templates, made by Word for Mac, compared with the pictures kept in `tools/pages` (`tools/picture-check.sh`, run by hand; it needs Word)

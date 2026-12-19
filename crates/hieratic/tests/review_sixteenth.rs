@@ -439,7 +439,9 @@ fn sizes_stay_within_what_word_knows_and_heights_mean_the_whole_row() {
 // 14
 #[test]
 fn a_leader_is_a_tab_to_everybody() {
-    let file = content(r#"[["Soup", {"type": "repeat", "content": "."}, "4.50"]]"#);
+    let file = content(
+        r#"[{"type": "paragraph", "indent": "1cm", "text": ["Soup", {"type": "repeat", "content": "."}, "4.50"]}]"#,
+    );
     assert_eq!(texts(&file).len(), 1);
     let seen = hieratic::inspect(&file, &Default::default())
         .unwrap()

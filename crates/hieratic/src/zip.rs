@@ -77,8 +77,37 @@ pub fn safe_name(name: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+/// The archive without what a mail server or a download put behind it. The
+/// record at its end says where that is.
+fn trimmed(data: &[u8]) -> &[u8] {
+    const MOST: usize = 4096;
+    const RECORD: usize = 22;
+    let from = data
+        .len()
+        .saturating_sub(RECORD + usize::from(u16::MAX) + MOST);
+    let mut shorter = None;
+    for (i, _) in data[from..]
+        .windows(RECORD)
+        .enumerate()
+        .rev()
+        .filter(|(_, w)| w.starts_with(b"PK\x05\x06"))
+    {
+        let at = from + i;
+        let comment = usize::from(u16::from_le_bytes([data[at + 20], data[at + 21]]));
+        let end = at + RECORD + comment;
+        if end == data.len() {
+            return data;
+        }
+        if end < data.len() && data.len() - end <= MOST && shorter.is_none() {
+            shorter = Some(end);
+        }
+    }
+    shorter.map_or(data, |end| &data[..end])
+}
+
 /// Unpacks an archive. Every file is checked against its checksum.
 pub fn read(data: &[u8], limits: ZipLimits) -> Result<Vec<Entry>, String> {
+    let data = trimmed(data);
     let bounds = kheru_ooxml::Limits {
         // Whoever hands over the bytes has bounded them.
         max_archive_bytes: u64::MAX,
@@ -126,6 +155,13 @@ mod tests {
         let bytes = w.finish().unwrap();
         let entries = read(&bytes, ZipLimits::default()).unwrap();
         assert_eq!(entries.len(), 2);
+        // A little behind the end does no harm.
+        for tail in [&b"\0"[..], b"\r\n", &[0; 4096]] {
+            let longer = [&bytes[..], tail].concat();
+            assert_eq!(read(&longer, ZipLimits::default()).unwrap().len(), 2);
+        }
+        let longer = [&bytes[..], &[0; 5000]].concat();
+        assert!(read(&longer, ZipLimits::default()).is_err());
         assert_eq!(entries[0].data, b"hello");
         assert_eq!(entries[1].name, "dir/b.xml");
         assert_eq!(entries[1].data.len(), 10_000);

@@ -252,8 +252,35 @@ fn a_leader_fills_the_line() {
     let x = document(
         r#"["Soup", {"type": "repeat", "content": "."}, "4.50"], ["x", {"type": "repeat", "content": " "}, "y"]"#,
     );
-    assert!(x.contains(r#"<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="dot"/>"#));
-    assert!(x.contains(r#"w:leader="none""#));
+    // An ordinary tab, which every program knows.
+    assert!(x.contains(r#"<w:tab w:val="right" w:leader="dot" w:pos="9072"/>"#));
+    assert!(x.contains(r#"<w:tab w:val="right" w:pos="9072"/>"#));
+    assert!(x.matches("<w:r><w:tab/></w:r>").count() == 2 && !x.contains("w:ptab"));
+    let x = document(
+        r#"{"type": "table", "columns": ["4cm", "3cm"], "rows": [[[["a", {"type": "repeat", "content": "."}, "b"]], "c"]]}"#,
+    );
+    assert!(
+        x.contains(r#"<w:tab w:val="right" w:leader="dot" w:pos="2052"/>"#),
+        "{x}"
+    );
+    // Where that would stand elsewhere, the one Word aligns to the margin.
+    let dots = r#"{"type": "repeat", "content": "."}"#;
+    for odd in [
+        format!(r#"{{"type": "paragraph", "indent": "1cm", "text": ["a", {dots}, "b"]}}"#),
+        format!(r#"{{"type": "paragraph", "align": "center", "text": ["a", {dots}, "b"]}}"#),
+        format!(r#"["a", {dots}, "b", {dots}, "c"]"#),
+        format!(r#"["a", {{"type": "tab"}}, "b", {dots}, "c"]"#),
+        format!(r#"{{"type": "list", "items": [[["a", {dots}, "b"]]]}}"#),
+        format!(
+            r#"{{"type": "table", "columns": ["auto", "auto"], "width": "auto", "rows": [[[["a", {dots}, "b"]], "c"]]}}"#
+        ),
+    ] {
+        let x = document(&odd);
+        assert!(
+            x.contains(r#"<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="dot"/>"#),
+            "{odd}"
+        );
+    }
     refused(
         r#"["a", {"type": "repeat", "content": "ab"}]"#,
         "/content/0/1/content",

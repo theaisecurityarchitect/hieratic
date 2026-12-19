@@ -176,6 +176,7 @@ impl Styles {
             def.next = resolve(&def.next);
         }
         set_stripes(&mut defs, template.and_then(|t| t.styles.as_ref()));
+        spread_tables(&mut defs);
         Self {
             defs,
             ids,
@@ -647,15 +648,8 @@ fn write_def(x: &mut Xml, def: &Def, doc: &Document, may_be_default: bool) {
     };
     run_props(&mut inner, &def.text, extra, theme);
     if def.kind == StyleKind::Table {
-        // Paragraphs in a table stand closer together than in the text.
-        let close = ParProps {
-            above: Some(Size(Length::ZERO)),
-            below: Some(Size(Length::ZERO)),
-            line_spacing: Some(LineSpacing::Multiple(1.0)),
-            ..ParProps::default()
-        };
         let par = if def.id == "TableGrid" {
-            close.merged(&def.par)
+            close_par().merged(&def.par)
         } else {
             def.par.clone()
         };
@@ -746,6 +740,56 @@ fn set_stripes(defs: &mut [Def], template: Option<&crate::xml::Element>) {
         if !said && let Some(t) = &mut def.table {
             t.stripe.get_or_insert(1);
         }
+    }
+}
+
+/// Says in each table style what it takes over of the one it builds on: how
+/// its paragraphs are set, and that its header is bold. Word looks there
+/// itself, but LibreOffice does not.
+fn spread_tables(defs: &mut [Def]) {
+    let known: BTreeMap<String, (Option<String>, ParProps, TextProps)> = defs
+        .iter()
+        .filter(|d| d.kind == StyleKind::Table)
+        .map(|d| {
+            let grid = d.id == "TableGrid";
+            let par = if grid {
+                close_par().merged(&d.par)
+            } else {
+                d.par.clone()
+            };
+            let header = d.table.as_ref().and_then(|t| t.header.as_ref());
+            let mut header = header.map(|h| h.props.clone()).unwrap_or_default();
+            if grid && header.bold.is_none() && header.weight.is_none() {
+                header.bold = Some(true);
+            }
+            (d.id.clone(), (d.based_on.clone(), par, header))
+        })
+        .collect();
+    for def in defs.iter_mut().filter(|d| d.kind == StyleKind::Table) {
+        let mut at = known.get(&def.id).and_then(|(base, ..)| base.as_ref());
+        for _ in 0..known.len() {
+            let Some((base, par, header)) = at.and_then(|id| known.get(id)) else {
+                break;
+            };
+            def.par = par.merged(&def.par);
+            let own = def
+                .table
+                .get_or_insert_with(Default::default)
+                .header
+                .get_or_insert_with(Default::default);
+            own.props = header.merged(&own.props);
+            at = base.as_ref();
+        }
+    }
+}
+
+/// Paragraphs in a table stand closer together than in the text.
+fn close_par() -> ParProps {
+    ParProps {
+        above: Some(Size(Length::ZERO)),
+        below: Some(Size(Length::ZERO)),
+        line_spacing: Some(LineSpacing::Multiple(1.0)),
+        ..ParProps::default()
     }
 }
 

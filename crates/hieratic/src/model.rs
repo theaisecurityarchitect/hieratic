@@ -2787,6 +2787,13 @@ const BLOCK_ALIASES: &[(&str, &str)] = &[
     ("description_list", "terms"),
 ];
 
+/// The name of a block element, with other spellings resolved.
+pub(crate) fn block_tag(s: &str) -> String {
+    let tag = normal_tag(s);
+    let of = BLOCK_ALIASES.iter().find(|(a, _)| *a == tag);
+    of.map_or(tag, |(_, of)| (*of).to_owned())
+}
+
 fn normal_tag(s: &str) -> String {
     s.trim().to_ascii_lowercase().replace('-', "_")
 }
@@ -5213,6 +5220,20 @@ impl PageSetup {
         out
     }
 
+    /// The page of a template with what a document says on top. Word knows
+    /// only the two sides, so one that is to stand upright is turned here.
+    fn under(&self, over: &Self) -> Self {
+        let mut page = self.merged(over);
+        if over.landscape == Some(false)
+            && (&over.width, &over.height, &over.paper) == (&None, &None, &None)
+            && let (Some(w), Some(h)) = (page.width, page.height)
+            && w.0.0 > h.0.0
+        {
+            (page.width, page.height) = (Some(h), Some(w));
+        }
+        page
+    }
+
     /// The size of the page in twips: width, then height.
     pub fn size(&self) -> (i32, i32) {
         let paper = self.paper.unwrap_or(Paper {
@@ -6667,6 +6688,8 @@ pub struct Derived {
     pub pieces: Vec<(usize, crate::template::Room)>,
     /// The data that controls are bound to.
     pub store: Option<std::sync::Arc<crate::control::Store>>,
+    /// What the document says without any effect.
+    pub warnings: Vec<crate::decode::Problem>,
 }
 
 impl Object for Derived {
@@ -7927,6 +7950,31 @@ const DOCUMENT_KEYS: &[&str] = &[
     "lang",
 ];
 
+/// The sections of the template that are named anywhere in a document.
+fn named_sections(document: &Value) -> std::collections::BTreeSet<u32> {
+    let mut found = std::collections::BTreeSet::new();
+    let mut stack = vec![document];
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::Array(list) => stack.extend(list),
+            Value::Object(map) => {
+                for (key, v) in map {
+                    if key == "template_section"
+                        && let Some(n) = v.as_f64()
+                        && (1.0..=1e6).contains(&n)
+                    {
+                        found.insert(n as u32);
+                    } else {
+                        stack.push(v);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 /// The most styles a document may define.
 pub const MAX_STYLES: usize = 500;
 
@@ -7948,7 +7996,11 @@ impl Document {
                                 .to_owned(),
                         ),
                     )),
-                    Some(data) => crate::template::Template::open(data).map_err(|e| (e, None)),
+                    Some(data) => {
+                        let wanted = named_sections(v);
+                        crate::template::Template::open(data, &wanted, cx.deadline())
+                            .map_err(|e| (e, None))
+                    }
                 };
                 match opened {
                     Ok(template) => {
@@ -8444,7 +8496,7 @@ impl Document {
         let Some((number, template)) = s.page.template_section.zip(self.template()) else {
             return self.page.merged(&s.page);
         };
-        let mut page = template.section(Some(number)).page.merged(&s.page);
+        let mut page = template.section(Some(number)).page.under(&s.page);
         if !s.cover {
             page.watermark = page.watermark.or_else(|| self.page.watermark.clone());
             page.background = page.background.or_else(|| self.page.background.clone());
@@ -8536,7 +8588,7 @@ impl Document {
         cx.key("page", |cx| self.check_template_section(&self.page, cx));
         let page = &template.section(self.page.template_section).page;
         if page.has_room() {
-            self.page = page.merged(&self.page);
+            self.page = page.under(&self.page);
         } else {
             cx.key("template", |cx| {
                 cx.error_hint(
@@ -8772,6 +8824,18 @@ impl Document {
             let check = |cx: &mut Cx| {
                 cx.key("page", |cx| {
                     self.check_template_section(&s.page, cx);
+                    let own = s.page.template_section.zip(self.template());
+                    if let Some((number, template)) = own
+                        && !template.section(Some(number)).page.has_room()
+                    {
+                        cx.key("template_section", |cx| {
+                            cx.error_hint(
+                                "the page of this section of the template is too small for its margins or columns",
+                                "change its page setup in Word, or name another section",
+                            );
+                        });
+                        return;
+                    }
                     self.section_page(s).check(cx);
                 })
             };

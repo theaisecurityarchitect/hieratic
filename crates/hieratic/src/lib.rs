@@ -55,6 +55,7 @@ mod strict;
 pub mod template;
 pub mod track;
 pub mod values;
+mod warnings;
 pub mod xml;
 pub mod zip;
 
@@ -279,7 +280,10 @@ fn parse_until(
     }
     let problems = cx.finish();
     match doc {
-        Some(doc) if problems.is_empty() => Ok(doc),
+        Some(mut doc) if problems.is_empty() => {
+            doc.derived.warnings = warnings::of(&doc, &value);
+            Ok(doc)
+        }
         _ => Err(Error::Invalid(problems)),
     }
 }
@@ -303,6 +307,13 @@ pub fn check_with_options(json: &[u8], options: &Options) -> Vec<Problem> {
     }
 }
 
+/// Checks a document like [`check_with_options`]. If nothing is wrong, it
+/// gives what the document says without any effect, such as a heading with
+/// a number where headings are not numbered.
+pub fn examine(json: &[u8], options: &Options) -> Result<Vec<Problem>, Error> {
+    Ok(parse_with_options(json, options)?.derived.warnings)
+}
+
 /// Checks a document that may name the pictures in `files`.
 pub fn check_with_files(json: &[u8], limits: &Limits, files: &Files) -> Vec<Problem> {
     match parse_with_files(json, limits, files) {
@@ -314,6 +325,12 @@ pub fn check_with_files(json: &[u8], limits: &Limits, files: &Files) -> Vec<Prob
 /// Renders a document written in JSON as the bytes of a DOCX file. The same
 /// input gives the same bytes.
 pub fn render(json: &[u8], options: &Options) -> Result<Vec<u8>, Error> {
+    Ok(render_and_warn(json, options)?.0)
+}
+
+/// Renders a document like [`render`], and gives the warnings of
+/// [`examine`] with it.
+pub fn render_and_warn(json: &[u8], options: &Options) -> Result<(Vec<u8>, Vec<Problem>), Error> {
     // Reading and writing share one time limit.
     let deadline = deadline(&options.limits);
     let doc = parse_until(
@@ -323,7 +340,8 @@ pub fn render(json: &[u8], options: &Options) -> Result<Vec<u8>, Error> {
         options.data.as_ref(),
         deadline,
     )?;
-    write_until(&doc, options, deadline)
+    let bytes = write_until(&doc, options, deadline)?;
+    Ok((bytes, doc.derived.warnings))
 }
 
 /// Renders a checked document as the bytes of a DOCX file.

@@ -66,6 +66,20 @@ hieratic check minutes.json          # lists what is wrong, writes nothing
   reason and, where there is one, a suggestion. With `--json` they are
   printed as JSON for programs.
 
+### Warnings
+
+`check` and `render` also tell what a document says without any effect. It
+is valid and is written all the same:
+
+```text
+warning: /content/0/numbered: has no effect: the headings of this document are not numbered (…)
+```
+
+There is a warning for `"numbered": true` where headings are not numbered, a
+table of contents without any headings, `column_gutter` and `column_rule` on
+a page with one column, and `number_align` without `numbering`. With
+`--json` they stand in `warnings`.
+
 ## The document
 
 | Property | Meaning |
@@ -1459,8 +1473,8 @@ library. The document is written into it:
 
 What stays behind: the text of the template, its macros, comments, document
 properties, protection, and everything else that is not named above. A
-template with SmartArt or another embedded object in a header or footer is
-refused.
+template with SmartArt or another embedded object in a header or footer of a
+section that is used is refused; the other sections are not read.
 
 With a template the looks are the template's. `theme`, text and paragraph
 properties at the document (all but `lang`), and `styles` that would change
@@ -1474,7 +1488,7 @@ anywhere:
 - Only pictures stored in the file and links to web addresses (`http`,
   `https`, `mailto`, `tel`) are taken over, and a web address only as a
   link to click on, never as the place a picture is loaded from. A template
-  whose headers, footers or theme load anything from outside, or hold an
+  whose theme, or a header or footer that is used, loads anything from outside, or holds an
   embedded object, a film from the web, a chart or a diagram, is refused.
   Pictures may be PNG, JPEG, GIF, BMP or SVG, and here also EMF and WMF,
   which older templates hold; each is looked at before it is passed on.
@@ -2243,9 +2257,13 @@ it ends the protection, see [The document](#the-document).
 | Problems reported by a file that is changed | 50 |
 | Styles of a template | 5 000 |
 | Pictures in the headers, footers and theme of a template | 200 |
+| Sections of a template that can be named | the first 100 |
+| Headers and footers of the sections of a template that are used | 60, 32 MiB unpacked |
+| Fonts taken from a template | 32 |
 | Columns of a table | 63 |
 | Levels of a list | 9 |
 | Problems reported at once | 100 |
+| Warnings given at once | 50 |
 
 The first eight, and the three for data, can be set through `Limits` in the
 library. The size of the
@@ -2255,6 +2273,27 @@ file is counted as it is put in, and parts that are repeated are counted for
 every copy. The time covers reading and writing together, and filling and
 changing a file as well. A UTF-8 byte order mark at the start of the input is
 skipped.
+
+## Other programs than Word
+
+Documents are made for Word. LibreOffice 26.8 opens all examples, with the
+same text on the same pages, but shows some things in another way:
+
+- A table of contents has no page numbers until it is updated (Tools,
+  Update).
+- `valign` is not known there: text that stands in the middle or at the
+  bottom of a page, as on a cover, stands at the top.
+- A formula of several lines shows the signs `&` at which Word aligns them.
+- A box to tick that is bound to data shows "true" in place of the tick.
+- Line numbers run through the whole document and not only through the
+  sections that ask for them.
+- A watermark is larger.
+- `repeat` fills the line where an ordinary tab can do it: in a paragraph,
+  a cell or a header on the left, without an indent and with one such place
+  on a line. Elsewhere Word's own tab is used, which LibreOffice does not
+  align.
+
+Apple Pages has not been tried.
 
 ## Where the words differ from Medu
 

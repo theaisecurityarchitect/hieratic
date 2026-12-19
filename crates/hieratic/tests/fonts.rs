@@ -356,3 +356,24 @@ fn fonts_of_a_template_stay_where_they_stood() {
     });
     assert!(with(&[("t.docx", damaged)], json).is_ok());
 }
+
+// The nineteenth review, 1
+#[test]
+fn one_font_under_many_names_is_taken_a_few_times() {
+    let letterhead = with(&[("a.ttf", Made::new("Test Sans").font())], ONE).unwrap();
+    let many = common::in_part(&letterhead, "word/fontTable.xml", |t| {
+        let from = t.find("<w:font w:name=\"Test Sans\"").unwrap();
+        let to = from + t[from..].find("</w:font>").unwrap() + 9;
+        let copies: String = (0..6000)
+            .map(|i| t[from..to].replace("Test Sans", &format!("F{i}")))
+            .collect();
+        format!("{}{copies}{}", &t[..from], &t[to..])
+    });
+    let start = std::time::Instant::now();
+    let json = r#"{"hieratic": 1, "template": "t.docx", "content": ["New"]}"#;
+    let p = Package::open(&with(&[("t.docx", many)], json).unwrap());
+    p.assert_sound();
+    let fonts = p.parts.keys().filter(|k| k.ends_with(".odttf")).count();
+    assert!((1..=32).contains(&fonts), "{fonts}");
+    assert!(start.elapsed().as_secs() < 8, "{:?}", start.elapsed());
+}

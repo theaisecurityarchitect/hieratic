@@ -182,6 +182,8 @@ impl CleanSvg {
                         .split_once(':')
                         .map_or("", |(p, _)| namespace(scopes, p));
                     let words = key.starts_with("data-") || key.starts_with("aria-");
+                    // What a drawing program wrote goes even if a style
+                    // sheet asks for it: it can be the path of a file.
                     is_note_namespace(of) || (words && !self.by_attribute)
                 }
             };
@@ -189,10 +191,12 @@ impl CleanSvg {
                 self.changed = true;
                 continue;
             }
-            let bitmap = matches!(key.rsplit(':').next(), Some("href" | "src"))
-                .then(|| self.bitmap(value))
-                .flatten();
-            let value = xml::escape(bitmap.as_deref().unwrap_or(value));
+            let other = match key.rsplit(':').next() {
+                Some("href" | "src") => self.bitmap(value),
+                _ if key == "style" => self.remarks(value),
+                _ => None,
+            };
+            let value = xml::escape(other.as_deref().unwrap_or(value));
             let _ = write!(self.out, " {key}=\"{value}\"");
         }
         if e.children.is_empty() {
@@ -200,22 +204,22 @@ impl CleanSvg {
         } else {
             self.out.push('>');
             let chooses = e.name.rsplit(':').next() == Some("switch");
+            // A remark can lie in several pieces of text.
+            let sheet = (e.name.rsplit(':').next() == Some("style")
+                && e.elements().next().is_none())
+            .then(|| self.remarks(&e.text()))
+            .flatten();
+            if let Some(sheet) = sheet {
+                self.out.push_str(&escape_text(&sheet));
+                let _ = write!(self.out, "</{}>", e.name);
+                scopes.truncate(before);
+                return;
+            }
             for child in &e.children {
                 self.in_switch = chooses;
                 match child {
                     Node::Element(child) => self.element(child, scopes),
-                    Node::Text(text) => {
-                        for c in text.chars() {
-                            match c {
-                                '&' => self.out.push_str("&amp;"),
-                                '<' => self.out.push_str("&lt;"),
-                                '>' => self.out.push_str("&gt;"),
-                                // It was written out, and stays so.
-                                '\r' => self.out.push_str("&#13;"),
-                                c => self.out.push(c),
-                            }
-                        }
-                    }
+                    Node::Text(text) => self.out.push_str(&escape_text(text)),
                 }
             }
             let _ = write!(self.out, "</{}>", e.name);
@@ -251,6 +255,14 @@ impl CleanSvg {
         self.out.push_str("</metadata>");
     }
 
+    /// The style sheet or the style without the remarks in it, if it has
+    /// any.
+    fn remarks(&mut self, sheet: &str) -> Option<String> {
+        let plain = without_remarks(sheet)?;
+        self.changed = true;
+        Some(plain)
+    }
+
     /// The address of a bitmap carried along, without the notes in it.
     fn bitmap(&mut self, address: &str) -> Option<String> {
         // Only bitmaps, so this goes one step down.
@@ -260,6 +272,62 @@ impl CleanSvg {
         let (head, _) = address.split_once(',')?;
         Some(format!("{head},{}", crate::lock::base64(&clean)))
     }
+}
+
+fn escape_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            // It was written out, and stays so.
+            '\r' => out.push_str("&#13;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// CSS without its remarks, or `None` if it has none. In a text between
+/// quotes, and in an address without them, the same signs are no remark.
+fn without_remarks(sheet: &str) -> Option<String> {
+    if !sheet.contains("/*") {
+        return None;
+    }
+    let mut out = String::with_capacity(sheet.len());
+    let mut quote = None;
+    let mut found = false;
+    let mut rest = sheet;
+    while let Some(c) = rest.chars().next() {
+        let mut len = c.len_utf8();
+        match quote {
+            _ if c == '\\' => len += rest[1..].chars().next().map_or(0, char::len_utf8),
+            Some(q) => {
+                if c == q || matches!(c, '\n' | '\r' | '\x0C') {
+                    quote = None;
+                }
+            }
+            None if matches!(c, '"' | '\'') => quote = Some(c),
+            None if rest.starts_with("/*") => {
+                found = true;
+                // It parts two words, as a space does.
+                out.push(' ');
+                rest = rest[2..].find("*/").map_or("", |end| &rest[end + 4..]);
+                continue;
+            }
+            None => {
+                let head = rest.get(..4).filter(|h| h.eq_ignore_ascii_case("url("));
+                let inner = head.map(|_| rest[4..].trim_start());
+                if inner.is_some_and(|i| !i.starts_with(['"', '\''])) {
+                    len = rest.find(')').map_or(rest.len(), |end| end + 1);
+                }
+            }
+        }
+        out.push_str(&rest[..len]);
+        rest = &rest[len..];
+    }
+    found.then_some(out)
 }
 
 /// Which way up the picture is to be shown, from the notes of a camera: a
@@ -314,6 +382,10 @@ fn jpeg(data: &[u8]) -> Option<Vec<u8>> {
             at += 1;
         }
         let marker = data[at + 1];
+        if marker == 0 {
+            at += 2;
+            continue;
+        }
         if marker == 0xD9 {
             // What stands behind the end is no part of the picture.
             out.extend_from_slice(&[0xFF, 0xD9]);
@@ -335,8 +407,9 @@ fn jpeg(data: &[u8]) -> Option<Vec<u8>> {
             0xE0 => body.starts_with(b"JFIF\0"),
             0xE2 => body.starts_with(b"ICC_PROFILE\0"),
             0xEE => body.starts_with(b"Adobe"),
-            0xE1 | 0xE3..=0xED | 0xEF | 0xFE => false,
-            _ => true,
+            // Tables, sizes and pixels. Nobody reads the rest.
+            0xC0..=0xC7 | 0xC9..=0xCF | 0xDA..=0xDF => true,
+            _ => false,
         };
         // Behind what these say of the look there can be a small copy of the
         // picture, or anything.
@@ -386,11 +459,10 @@ fn jpeg(data: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// The parts of a PNG that have to do with how it looks, besides those every
-/// reader must know.
+/// The parts of a PNG that have to do with how it looks.
 const PNG_LOOK: &[&[u8; 4]] = &[
-    b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"cICP", b"mDCV", b"cLLI", b"sBIT", b"bKGD",
-    b"pHYs", b"sPLT", b"hIST", b"acTL", b"fcTL", b"fdAT",
+    b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"cICP",
+    b"mDCV", b"cLLI", b"sBIT", b"bKGD", b"pHYs", b"sPLT", b"hIST", b"acTL", b"fcTL", b"fdAT",
 ];
 
 fn png(data: &[u8]) -> Option<Vec<u8>> {
@@ -404,7 +476,7 @@ fn png(data: &[u8]) -> Option<Vec<u8>> {
         let next = at.checked_add(12)?.checked_add(len)?;
         let chunk = data.get(at..next)?;
         let kind: &[u8; 4] = chunk[4..8].try_into().ok()?;
-        if kind[0].is_ascii_uppercase() || PNG_LOOK.contains(&kind) {
+        if PNG_LOOK.contains(&kind) {
             out.extend_from_slice(chunk);
         } else if kind == b"eXIf"
             && let Some(way) = turned(&chunk[8..8 + len])
@@ -455,8 +527,21 @@ fn gif(data: &[u8]) -> Option<Vec<u8>> {
                 let label = *data.get(at + 1)?;
                 let name = data.get(at + 3..at + 14);
                 let repeats = matches!(name, Some(b"NETSCAPE2.0" | b"ANIMEXTS1.0"));
-                let keep = matches!(label, 0x01 | 0xF9) || (label == 0xFF && repeats);
-                (blocks(at + 2)?, keep)
+                let next = blocks(at + 2)?;
+                // Each of these is of a fixed length; more blocks behind it
+                // are passed over.
+                let size = match label {
+                    0xF9 => 8,
+                    0xFF if repeats => 19,
+                    _ => 0,
+                };
+                if size > 0 && next - at > size {
+                    out.extend_from_slice(data.get(at..at + size - 1)?);
+                    out.push(0);
+                    at = next;
+                    continue;
+                }
+                (next, size > 0)
             }
             // Some programs fill up with zeros.
             0 => {
@@ -652,6 +737,44 @@ mod tests {
         let mut torn = photo(1);
         torn[4..6].copy_from_slice(&[0xFF, 0xFF]);
         assert!(probe(&torn, 100).is_err());
+    }
+
+    #[test]
+    fn remarks_in_style_sheets_go() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><style><![CDATA[/* GPS */ .a{fill:red}/*GPS]]>GPS*/.b::after{content:"/*kept*/"} .c{fill:url(#a/*kept)} </style><rect style="/*GPS*/fill:blue" class="a"/></svg>"##;
+        let clean = String::from_utf8(without_notes(svg.as_bytes()).unwrap()).unwrap();
+        assert!(!clean.contains("GPS"), "{clean}");
+        for kept in [
+            ".a{fill:red}",
+            "\"/*kept*/\"",
+            "url(#a/*kept)",
+            "style=\" fill:blue\"",
+        ] {
+            assert!(clean.contains(kept), "{kept}: {clean}");
+        }
+        assert!(without_notes(clean.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn parts_nobody_knows_go() {
+        let mut odd = vec![0xFF, 0xD8];
+        for marker in [0x02, 0xC8, 0xF0] {
+            odd.extend(segment(marker, b"GPS"));
+        }
+        odd.extend_from_slice(b"\xFF\0GPS");
+        odd.extend_from_slice(&photo(1)[2..]);
+        assert!(!has(&without_notes(&odd).unwrap(), b"GPS"));
+        let whole = solid_png(2, 2, [1, 2, 3, 255]);
+        let mut png = whole[..33].to_vec();
+        png.extend_from_slice(b"\0\0\0\x03QqQqGPS\0\0\0\0");
+        png.extend_from_slice(&whole[33..]);
+        assert_eq!(without_notes(&png).unwrap(), whole);
+        let gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xFF\xFF\xFF\x21\xFF\x0BNETSCAPE2.0\x03\x01\0\0\x03GPS\0\x21\xF9\x04\0\0\0\0\x03GPS\0\x2C\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+        let clean = without_notes(gif).unwrap();
+        assert!(
+            !has(&clean, b"GPS") && has(&clean, b"NETSCAPE2.0\x03\x01\0\0\0\x21\xF9\x04\0\0\0\0\0")
+        );
+        assert!(without_notes(&clean).is_none());
     }
 
     #[test]

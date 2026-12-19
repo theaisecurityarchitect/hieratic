@@ -20,6 +20,8 @@ use crate::zip::{self, ZipLimits};
 pub const MAX_TEMPLATE_BYTES: usize = 32 << 20;
 /// The most headers and footers taken from a template.
 const MAX_MARGIN_PARTS: usize = 60;
+/// The most bytes these have together, unpacked.
+const MAX_MARGIN_BYTES: usize = 32 << 20;
 /// The most sections of a template that can be named.
 const MAX_TEMPLATE_SECTIONS: usize = 100;
 /// The most styles a template may have.
@@ -582,18 +584,24 @@ type Seen = BTreeMap<String, Result<usize, String>>;
 
 /// The fonts stored in a file. One that cannot be read, that may not stand
 /// in a new document or that holds only the letters of the old text is left
-/// out, and Word goes by its name as before. Each part is read once, and no
-/// more than [`crate::font::MAX_FONTS`] of them.
+/// out, and Word goes by its name as before. Each part is read once. No more
+/// than [`crate::font::MAX_FONTS`] parts are read, and no more fonts taken.
 fn stored_fonts(
     files: &BTreeMap<String, Vec<u8>>,
     part: &str,
     table: &Element,
+    deadline: Option<std::time::Instant>,
 ) -> Vec<crate::font::Font> {
     let mut out: Vec<crate::font::Font> = Vec::new();
     let mut read: BTreeMap<(String, &str), Option<crate::font::Font>> = BTreeMap::new();
     let rels = rels_of(files, part).unwrap_or_default();
     let off = |v: &str| matches!(v, "0" | "false" | "off");
+    let mut there: BTreeSet<(String, bool, bool)> = BTreeSet::new();
     for entry in table.elements().filter(|e| e.name == "w:font") {
+        // Whoever reads on finds that the time is up as well.
+        if late(deadline) {
+            return out;
+        }
         let Some(family) = entry.attr("w:name").filter(|n| !n.trim().is_empty()) else {
             continue;
         };
@@ -627,16 +635,19 @@ fn stored_fonts(
             };
             // It stays where it stood, whatever it calls itself: the styles
             // go by the name in the table.
-            let font = font.placed(family, bold, italic);
-            let there = out.iter().any(|f| {
-                crate::font::same(&f.family, family) && (f.bold, f.italic) == (bold, italic)
-            });
-            if !there {
-                out.push(font);
+            if there.insert((family.to_lowercase(), bold, italic)) {
+                out.push(font.placed(family, bold, italic));
+                if out.len() >= crate::font::MAX_FONTS {
+                    return out;
+                }
             }
         }
     }
     out
+}
+
+fn late(deadline: Option<std::time::Instant>) -> bool {
+    deadline.is_some_and(|d| std::time::Instant::now() >= d)
 }
 
 /// The most bullets drawn from pictures.
@@ -2132,21 +2143,34 @@ fn page_setup(sect: &Element) -> PageSetup {
 }
 
 impl Template {
-    /// Reads a template from the bytes of a DOCX or DOTX file.
-    pub fn open(data: &[u8]) -> Result<Self, String> {
-        Ok(Self::read(data, true)?.0)
+    /// Reads a template from the bytes of a DOCX or DOTX file. Besides the
+    /// last section, only the `wanted` ones can be used: the headers and
+    /// footers of the others are not read.
+    pub fn open(
+        data: &[u8],
+        wanted: &BTreeSet<u32>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Self, String> {
+        Ok(Self::read(data, Some((wanted, deadline)))?.0)
     }
 
     /// Reads a file that new content is to be written into: what the
     /// content can name, and where in the file it will stand.
     pub(crate) fn of_file(data: &[u8]) -> Result<(Self, Ground), String> {
-        let (template, document, around) = Self::read(data, false)?;
+        let (template, document, around) = Self::read(data, None)?;
         Ok((template, Ground::of(document, around)))
     }
 
-    /// Reads a template. Without `margins` its headers, footers and the
-    /// pictures of its theme are left out, and its settings.
-    fn read(data: &[u8], margins: bool) -> Result<(Self, Element, Around), String> {
+    /// Reads a template. Without `sections`, the numbers of those that are
+    /// used, its headers, footers and the pictures of its theme are left
+    /// out, and its settings.
+    fn read(
+        data: &[u8],
+        sections: Option<(&BTreeSet<u32>, Option<std::time::Instant>)>,
+    ) -> Result<(Self, Element, Around), String> {
+        let margins = sections.is_some();
+        let deadline = sections.and_then(|(_, deadline)| deadline);
+        let wanted = sections.map(|(wanted, _)| wanted);
         if margins && data.len() > MAX_TEMPLATE_BYTES {
             return Err(format!(
                 "the template has {} bytes; the limit is {MAX_TEMPLATE_BYTES}",
@@ -2473,7 +2497,7 @@ impl Template {
             expect_root(&fonts, "w:fonts", "the fonts")?;
             // A file that is changed keeps its own.
             if margins {
-                out.stored_fonts = stored_fonts(&files, &name, &fonts);
+                out.stored_fonts = stored_fonts(&files, &name, &fonts, deadline);
             }
             // They are written anew: without them the table points at
             // nothing.
@@ -2590,13 +2614,30 @@ impl Template {
         let mut next_id = FIRST_TEMPLATE_ID;
         let mut read: BTreeMap<(bool, String), Result<usize, String>> = BTreeMap::new();
         let mut done: Vec<TemplateSection> = Vec::new();
+        let mut bytes = 0usize;
+        let places = shown.len();
         for (i, (mut section, slots)) in shown.into_iter().rev().enumerate() {
+            let number = places - i;
+            let used = i == 0
+                || wanted.is_some_and(|w| u32::try_from(number).is_ok_and(|n| w.contains(&n)));
+            if !used {
+                section.fault = Some("the document did not name it when it was read".into());
+                done.push(section);
+                continue;
+            }
             for ((header, pages), part) in slots {
                 let key = (header, part);
                 if !read.contains_key(&key) {
-                    let found = if read.len() >= MAX_MARGIN_PARTS {
+                    bytes = bytes.saturating_add(files.get(&key.1).map_or(0, Vec::len));
+                    let found = if late(deadline) {
+                        Err("reading the template takes too long".into())
+                    } else if read.len() >= MAX_MARGIN_PARTS {
                         Err(format!(
-                            "the template has more than {MAX_MARGIN_PARTS} headers and footers"
+                            "the sections that are used have more than {MAX_MARGIN_PARTS} headers and footers"
+                        ))
+                    } else if bytes > MAX_MARGIN_BYTES {
+                        Err(format!(
+                            "the headers and footers that are used have more than {MAX_MARGIN_BYTES} bytes"
                         ))
                     } else {
                         parse(&key.1).and_then(|root| {
