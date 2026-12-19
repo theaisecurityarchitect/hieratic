@@ -8,7 +8,12 @@ Decisions that hold until there is a good reason to change them.
    result. Everything can be adjusted.
 3. **Real Word features.** A heading is a heading style, a list is a numbering
    definition, a table of contents is a field. Nothing is faked with spaces.
-4. **The package layer** (ZIP container, relationships, drawings, charts) is
-   shared with Kheru, where the crate `kheru-ooxml` lives. Until it is ready,
-   start with text, styles and tables on a small layer of our own.
+4. **The shared layer.** Drawings and charts that all Office files have in
+   common live in the crate `kheru-ooxml` of the sibling project Kheru.
+   Hieratic uses its charts, and nothing else of it so far: the ZIP container
+   and the relationships are a small layer of our own. The crate is taken from
+   the copy of Kheru on the same machine, pinned to one commit, so that work
+   there changes nothing here until the commit is moved on purpose. Once
+   Kheru has an address of its own, that address takes the place of the
+   folder in `Cargo.toml` and in `deny.toml`.
 5. **Never execute or write macros.**

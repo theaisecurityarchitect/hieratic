@@ -1,0 +1,104 @@
+{
+  "hieratic": 1,
+  "lang": "de-DE",
+  "info": { "title": "Diagramme" },
+  "page": { "paper": "a4", "margin": "2cm" },
+  "content": [
+    { "type": "heading", "text": "Diagramme" },
+    "Jedes Diagramm bleibt in Word ein Diagramm: Ein Rechtsklick auf „Daten bearbeiten“ zeigt die Zahlen.",
+    {
+      "type": "figure",
+      "label": "umsatz",
+      "caption": "Umsatz je Quartal",
+      "content": [{
+        "type": "chart",
+        "kind": "column",
+        "labels": ["Q1", "Q2", "Q3", "Q4"],
+        "series": [
+          { "name": "2025", "values": [120000, 135000, 128000, 160000] },
+          { "name": "2026", "values": [140000, 151000, null, 182000] }
+        ],
+        "format": "currency:EUR",
+        "value_axis": { "title": "Umsatz" }
+      }]
+    },
+    {
+      "type": "chart", "kind": "bar", "title": "Herkunft der Anfragen",
+      "labels": ["Empfehlung von Kunden", "Suche im Netz", "Messe", "Anzeigen"],
+      "series": [{ "name": "Anfragen", "values": [48, 35, 12, 7] }],
+      "show_values": true, "height": "5cm",
+      "value_axis": { "grid": false, "title": "Anzahl" }
+    },
+    { "type": "table", "columns": ["1fr", "1fr"], "stroke": "none", "rows": [
+      [
+        { "content": [{
+          "type": "chart", "kind": "pie", "title": "Anteile",
+          "labels": ["Beratung", "Entwicklung", "Betrieb", "Schulung"],
+          "series": [{ "values": [42, 31, 18, 9] }]
+        }] },
+        { "content": [{
+          "type": "chart", "kind": "donut", "title": "Auslastung",
+          "labels": ["Belegt", "Frei"], "legend": "bottom",
+          "series": [{ "values": [0.78, 0.22] }], "format": "percent", "show_values": true
+        }] }
+      ]
+    ] },
+    {
+      "type": "chart", "kind": "line", "title": "Besucher und Anteil wiederkehrender",
+      "labels": ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun"],
+      "series": [
+        { "name": "Besucher", "kind": "column", "values": [5200, 6100, 5900, 7200, 8100, 8800] },
+        { "name": "Wiederkehrend", "axis": "secondary", "dash": "dashed", "values": [0.21, 0.24, 0.26, 0.25, 0.29, 0.33], "labels": true }
+      ],
+      "y2_axis": { "format": "percent", "min": 0, "max": 0.4 },
+      "value_axis": { "max": 16000 },
+      "height": "7cm"
+    },
+    {
+      "type": "chart", "kind": "column", "stacked": true,
+      "labels": ["2023", "2024", "2025", "2026"],
+      "series": [
+        { "name": "Inland", "values": [12.5, 14.1, 15.2, 16.8] },
+        { "name": "EU", "values": [6.2, 7.4, 9.1, 10.3] },
+        { "name": "Welt", "values": [2.1, 2.9, 4.4, 6.0] }
+      ],
+      "show_values": true, "format": "number:1",
+      "value_axis": { "title": "Mio. Euro" }, "height": "7cm"
+    },
+    {
+      "type": "chart", "kind": "area", "stacking": "percent",
+      "labels": ["2021", "2022", "2023", "2024", "2025"],
+      "series": [
+        { "name": "Kohle", "values": [40, 34, 28, 21, 15] },
+        { "name": "Gas", "values": [30, 29, 27, 26, 24] },
+        { "name": "Wind und Sonne", "values": [30, 37, 45, 53, 61] }
+      ]
+    },
+    {
+      "type": "chart", "kind": "scatter",
+      "series": [
+        { "name": "Messung A", "points": [[1, 2.1], [2, 3.9], [3, 6.2], [4, 7.8], [5, 10.1]], "trendline": "linear" },
+        { "name": "Messung B", "points": [[1, 1.2], [2, 1.9], [3, 3.3], [4, 3.9], [5, 5.2]] }
+      ],
+      "label_axis": { "title": "Zeit in s" }, "value_axis": { "title": "Weg in m" }
+    },
+    { "type": "table", "columns": ["1fr", "1fr"], "stroke": "none", "rows": [
+      [
+        { "content": [{
+          "type": "chart", "kind": "bubble",
+          "series": [{ "name": "Märkte", "points": [[10, 4, 20], [25, 7, 45], [40, 3, 10], [55, 9, 60]] }],
+          "x_axis": { "title": "Größe" }, "y_axis": { "title": "Wachstum", "format": "#,##0\" %\"" }
+        }] },
+        { "content": [{
+          "type": "chart", "kind": "radar", "filled": true,
+          "labels": ["Preis", "Tempo", "Qualität", "Service", "Auswahl"],
+          "series": [
+            { "name": "Wir", "values": [4, 5, 4, 5, 3] },
+            { "name": "Markt", "values": [3, 3, 4, 2, 4] }
+          ]
+        }] }
+      ]
+    ] },
+    ["Ein kleines Diagramm steht auch ", { "type": "chart", "kind": "line", "labels": ["a", "b", "c", "d"], "series": [{ "values": [3, 5, 4, 7] }], "width": "3cm", "height": "1.3cm", "legend": "none", "markers": false, "value_axis": { "hidden": true, "grid": false }, "label_axis": { "hidden": true } }, " mitten in der Zeile."]
+  ]
+}

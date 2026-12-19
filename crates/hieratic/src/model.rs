@@ -297,7 +297,7 @@ style_ref!(
 pub struct Label(pub String);
 
 /// Whether what is being read stands in a header or a footer.
-fn in_margin(cx: &Cx) -> bool {
+pub(crate) fn in_margin(cx: &Cx) -> bool {
     let here = format!("{}/", cx.pointer());
     MARGIN_KEYS
         .iter()
@@ -714,6 +714,8 @@ pub enum Inl {
     Ref(Box<Ref>),
     /// A picture.
     Image(Box<Picture>),
+    /// A chart.
+    Chart(Box<crate::chart::Chart>),
     /// Text with a comment in the margin.
     Comment(Box<Comment>),
     /// Text marked as added or as taken out, for the reader to accept or
@@ -752,6 +754,7 @@ impl Inline {
                     | Inl::Field(_)
                     | Inl::RunningHeading(_)
                     | Inl::Image(_)
+                    | Inl::Chart(_)
                     | Inl::Ref(_) => {}
                 }
             }
@@ -1614,6 +1617,125 @@ object! {
 }
 
 object! {
+    /// How text meets a picture or a chart, and where it stands if it floats.
+    pub struct Floating {
+        /// How text meets it: "inline" (the default), or floating: "square", "tight", "top_bottom", "behind", "front".
+        pub wrap: Option<Wrap>,
+        /// If it floats: on which sides text flows: "both", "left", "right" or "largest".
+        pub wrap_side: Option<WrapSide>,
+        /// If it floats: the distance kept by the text around it.
+        pub distance: Option<Size>,
+        /// If it floats: its place across: a length, or "left", "center", "right".
+        pub x: Option<Place>,
+        /// If it floats: its place down: a length, or "top", "middle", "bottom".
+        pub y: Option<Place>,
+        /// What `x` is measured from: "column" (the default), "margin" or "page".
+        pub x_from: Option<XFrom>,
+        /// What `y` is measured from: "paragraph" (the default for a length), "line", "margin" (the default for a word) or "page".
+        pub y_from: Option<YFrom>,
+    }
+}
+
+impl Floating {
+    /// Whether it floats: it is placed on the page and text flows around it.
+    pub fn floats(&self) -> bool {
+        self.wrap.is_some_and(|w| w != Wrap::Inline)
+    }
+
+    /// Checks the place of a picture or a chart (`what`), together with the
+    /// properties of a block: `align`, `above` and `below`, as given.
+    pub(crate) fn check(&self, what: &str, block: bool, given: [bool; 3], cx: &mut Cx) -> bool {
+        let mut ok = true;
+        let mut wrong = |cx: &mut Cx, key: &str, message: String, hint: &str| {
+            cx.key(key, |cx| cx.error_hint(message, hint));
+            ok = false;
+        };
+        if self.floats() {
+            if cx.in_note {
+                wrong(
+                    cx,
+                    "wrap",
+                    format!("a {what} in a note cannot float"),
+                    "Word places pictures in notes in the line only; remove \"wrap\"",
+                );
+            }
+        } else {
+            for (key, given) in [
+                ("x", self.x.is_some()),
+                ("y", self.y.is_some()),
+                ("x_from", self.x_from.is_some()),
+                ("y_from", self.y_from.is_some()),
+                ("wrap_side", self.wrap_side.is_some()),
+                ("distance", self.distance.is_some()),
+            ] {
+                if given {
+                    wrong(
+                        cx,
+                        key,
+                        format!("this places a floating {what}, but the {what} stands in the line"),
+                        &format!("say how text meets the {what}, for example \"wrap\": \"square\""),
+                    );
+                }
+            }
+        }
+        for (key, given) in ["align", "above", "below"].into_iter().zip(given) {
+            if !given {
+                continue;
+            }
+            if !block {
+                wrong(
+                    cx,
+                    key,
+                    format!(
+                        "this belongs to a {what} that stands as a block of its own, but this one stands in a line of text"
+                    ),
+                    &format!("set it on the paragraph, or make the {what} an entry of the content"),
+                );
+            } else if self.floats() {
+                wrong(
+                    cx,
+                    key,
+                    format!(
+                        "this belongs to a {what} that stands in the text, but this one floats"
+                    ),
+                    &format!(
+                        "place a floating {what} with \"x\" and \"y\", and keep text away with \"distance\""
+                    ),
+                );
+            }
+        }
+        ok
+    }
+
+    /// The properties of the paragraph that holds a picture or a chart
+    /// that is a block of its own.
+    pub(crate) fn paragraph(
+        &self,
+        align: Option<HAlign>,
+        above: Option<Size>,
+        below: Option<Size>,
+    ) -> ParProps {
+        if self.floats() {
+            // What floats hangs on a paragraph. As a block of its own it
+            // gets one that takes next to no room.
+            ParProps {
+                above: Some(Size(Length::ZERO)),
+                below: Some(Size(Length::ZERO)),
+                line_spacing: Some(LineSpacing::Exact(Length::pt(1.0))),
+                ..ParProps::default()
+            }
+        } else {
+            ParProps {
+                align,
+                above,
+                below,
+                ..ParProps::default()
+            }
+        }
+    }
+}
+
+object! {
     /// A picture: PNG, JPEG, GIF, BMP or SVG.
     pub struct Image {
         /// The name of a file handed over by the caller, or a `data:` address with base64 content. Hieratic opens no files and no web addresses on its own.
@@ -1642,32 +1764,11 @@ object! {
         pub rotate: Option<f64>,
         /// How much of the picture shows, from 0 (nothing) to 1 (all of it, the default). Less lets what lies behind shine through.
         pub opacity: Option<f64>,
-        /// How text meets the picture: "inline" (the default), or floating: "square", "tight", "top_bottom", "behind", "front".
-        pub wrap: Option<Wrap>,
-        /// For a floating picture: on which sides text flows: "both", "left", "right" or "largest".
-        pub wrap_side: Option<WrapSide>,
-        /// For a floating picture: the distance kept by the text around it.
-        pub distance: Option<Size>,
-        /// For a floating picture: its place across: a length, or "left", "center", "right".
-        pub x: Option<Place>,
-        /// For a floating picture: its place down: a length, or "top", "middle", "bottom".
-        pub y: Option<Place>,
-        /// What `x` is measured from: "column" (the default), "margin" or "page".
-        pub x_from: Option<XFrom>,
-        /// What `y` is measured from: "paragraph" (the default for a length), "line", "margin" (the default for a word) or "page".
-        pub y_from: Option<YFrom>,
         /// For an SVG: a PNG or JPEG shown by programs that cannot show SVG. Named like `src`.
         pub fallback: Option<String>,
     }
+    flatten(place: Floating)
     required(src)
-}
-
-impl Image {
-    /// Whether the picture floats: it is placed on the page and text
-    /// flows around it.
-    pub fn floats(&self) -> bool {
-        self.wrap.is_some_and(|w| w != Wrap::Inline)
-    }
 }
 
 /// A picture that was found and looked at: what the document says about
@@ -1883,67 +1984,13 @@ fn decode_image(map: &Map<String, Value>, cx: &mut Cx, block: bool) -> Option<(P
             wrong(cx, key, "the name of a picture is a text", None);
         }
     }
-    if image.floats() {
-        if cx.in_note {
-            wrong(
-                cx,
-                "wrap",
-                "a picture in a note cannot float",
-                Some("Word places pictures in notes in the line only; remove \"wrap\""),
-            );
-        }
-    } else {
-        for (key, given) in [
-            ("x", image.x.is_some()),
-            ("y", image.y.is_some()),
-            ("x_from", image.x_from.is_some()),
-            ("y_from", image.y_from.is_some()),
-            ("wrap_side", image.wrap_side.is_some()),
-            ("distance", image.distance.is_some()),
-        ] {
-            if given {
-                wrong(
-                    cx,
-                    key,
-                    "this places a floating picture, but the picture stands in the line",
-                    Some("say how text meets the picture, for example \"wrap\": \"square\""),
-                );
-            }
-        }
-    }
-    if image.floats() && block {
-        for (key, given) in [
-            ("align", image.align.is_some()),
-            ("above", image.above.is_some()),
-            ("below", image.below.is_some()),
-        ] {
-            if given {
-                wrong(
-                    cx,
-                    key,
-                    "this belongs to a picture that stands in the text, but this one floats",
-                    Some(
-                        "place a floating picture with \"x\" and \"y\", and keep text away with \"distance\"",
-                    ),
-                );
-            }
-        }
-    }
-    if !block {
-        for (key, given) in [
-            ("align", image.align.is_some()),
-            ("above", image.above.is_some()),
-            ("below", image.below.is_some()),
-        ] {
-            if given {
-                wrong(
-                    cx,
-                    key,
-                    "this belongs to a picture that stands as a block of its own, but this one stands in a line of text",
-                    Some("set it on the paragraph, or make the picture an entry of the content"),
-                );
-            }
-        }
+    let given = [
+        image.align.is_some(),
+        image.above.is_some(),
+        image.below.is_some(),
+    ];
+    if !image.place.check("picture", block, given, cx) {
+        ok = false;
     }
     // A picture without a name was reported already.
     let found = if map.get("src").is_some_and(Value::is_string) {
@@ -1981,23 +2028,7 @@ fn decode_image(map: &Map<String, Value>, cx: &mut Cx, block: bool) -> Option<(P
     if !ok {
         return None;
     }
-    let par = if image.floats() {
-        // A floating picture hangs on a paragraph. As a block of its own
-        // it gets one that takes next to no room.
-        ParProps {
-            above: Some(Size(Length::ZERO)),
-            below: Some(Size(Length::ZERO)),
-            line_spacing: Some(LineSpacing::Exact(Length::pt(1.0))),
-            ..ParProps::default()
-        }
-    } else {
-        ParProps {
-            align: image.align,
-            above: image.above,
-            below: image.below,
-            ..ParProps::default()
-        }
-    };
+    let par = image.place.paragraph(image.align, image.above, image.below);
     Some((
         Picture {
             image,
@@ -2193,6 +2224,7 @@ const INLINE_ONLY: &[(&str, &str)] = &[
     ),
     ("ref", "A reference to a labelled element."),
     ("image", "A picture."),
+    ("chart", "A chart that stays a chart in Word."),
     ("comment", "Text with a comment in the margin."),
     (
         "inserted",
@@ -2224,6 +2256,7 @@ const BLOCK_ELEMENTS: &[(&str, &str)] = &[
     ("space", "Vertical space."),
     ("figure", "Content with a numbered caption."),
     ("image", "A picture."),
+    ("chart", "A chart that stays a chart in Word."),
 ];
 
 const BLOCK_ALIASES: &[(&str, &str)] = &[
@@ -2367,6 +2400,7 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
             Some(Inl::Ref(Box::new(Ref { to: label, ..r })))
         }
         "image" => decode_image(map, cx, false).map(|(p, _)| Inl::Image(Box::new(p))),
+        "chart" => crate::chart::decode_chart(map, cx, false).map(|(c, _)| Inl::Chart(Box::new(c))),
         "comment" => decode_comment(map, cx).map(|c| Inl::Comment(Box::new(c))),
         "inserted" | "deleted" => {
             let mut change: Change = decode_map(map, cx, &["type"]);
@@ -2539,6 +2573,7 @@ impl Decode for Inline {
                     "running_heading" => RunningHeading::schema(defs),
                     "ref" => Ref::schema(defs),
                     "image" => Image::schema(defs),
+                    "chart" => crate::chart::Chart::schema(defs),
                     "comment" => Comment::schema(defs),
                     "inserted" | "deleted" => Change::schema(defs),
                     "control" => Control::schema(defs),
@@ -4321,6 +4356,14 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                 ..Par::default()
             })
         }
+        "chart" => {
+            let (chart, par) = crate::chart::decode_chart(map, cx, true)?;
+            Block::Par(Par {
+                text: Inline(vec![Inl::Chart(Box::new(chart))]),
+                par,
+                ..Par::default()
+            })
+        }
         _ => return None,
     })
 }
@@ -4449,6 +4492,7 @@ fn block_schema(defs: &mut Defs) -> Value {
                 "space" => Space::schema(defs),
                 "figure" => Figure::schema(defs),
                 "image" => Image::schema(defs),
+                    "chart" => crate::chart::Chart::schema(defs),
                 _ => Empty::schema(defs),
             };
             options.push(element_schema(tag, doc, body));

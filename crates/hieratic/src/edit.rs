@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::data::{DataLimits, Scope, is_a_name};
+use crate::docx::WORKBOOK;
 use crate::format::Locale;
 
 use crate::places::{Places, Step, Story};
@@ -2190,6 +2191,180 @@ fn refused_kind(kind: &str) -> Option<Trouble> {
     }
 }
 
+/// The part whose relationships stand in the part `rels`.
+fn source_of(rels: &str) -> Option<String> {
+    let (folder, file) = rels.rsplit_once("_rels/")?;
+    Some(format!("{folder}{}", file.strip_suffix(".rels")?))
+}
+
+/// Whether the relationships in the part `rels` are those of a chart.
+fn is_chart(files: &BTreeMap<String, Vec<u8>>, rels: &str) -> bool {
+    const CHARTS: [&str; 3] = [
+        "http://schemas.openxmlformats.org/drawingml/2006/chart",
+        "http://purl.oclc.org/ooxml/drawingml/chart",
+        "http://schemas.microsoft.com/office/drawing/2014/chartex",
+    ];
+    source_of(rels)
+        .and_then(|part| files.get(&part))
+        .and_then(|bytes| xml::parse_bytes(bytes, limits()).ok())
+        .is_some_and(|root| {
+            let (prefix, local) = root.name.split_once(':').unwrap_or(("", &root.name));
+            let space = if prefix.is_empty() {
+                root.attr("xmlns")
+            } else {
+                root.attr(&format!("xmlns:{prefix}"))
+            };
+            local == "chartSpace" && space.is_some_and(|s| CHARTS.contains(&s))
+        })
+}
+
+/// What `[Content_Types].xml` says a part is.
+fn content_type(types: &Element, part: &str) -> Option<String> {
+    let said = |e: &Element| e.attr("ContentType").map(str::to_owned);
+    let own = types.elements().find(|e| {
+        e.attr("PartName")
+            .is_some_and(|n| n.trim_start_matches('/').eq_ignore_ascii_case(part))
+    });
+    if let Some(own) = own {
+        return said(own);
+    }
+    let (_, extension) = part.rsplit_once('.')?;
+    types
+        .elements()
+        .find(|e| {
+            e.attr("Extension")
+                .is_some_and(|x| x.eq_ignore_ascii_case(extension))
+        })
+        .and_then(said)
+}
+
+/// Looks into the workbook of a chart, which Excel opens when somebody
+/// changes the numbers: there must be nothing in it that runs or that is
+/// loaded from elsewhere. `room` is what workbooks may still unpack to.
+fn check_workbook(
+    data: &[u8],
+    room: &mut usize,
+    deadline: Option<std::time::Instant>,
+) -> Result<(), Trouble> {
+    let refuse = |what: &str| {
+        Trouble::hint(
+            format!("the workbook of a chart in the file {what}"),
+            "replace the chart by a picture in Word, or embed plain numbers, then change the file",
+        )
+    };
+    let entries = zip::read(
+        data,
+        ZipLimits {
+            max_entries: 2000,
+            max_entry_bytes: *room,
+            max_total_bytes: *room,
+        },
+    )
+    .map_err(|e| refuse(&format!("cannot be read: {e}")))?;
+    for entry in &entries {
+        *room = room.saturating_sub(entry.data.len());
+    }
+    for entry in &entries {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return Err(Trouble::new("reading the file takes too long"));
+        }
+        let lower = entry.name.to_ascii_lowercase();
+        if ["vba", "macrosheet", "dialogsheet", "activex", "ctrlprops"]
+            .iter()
+            .any(|w| lower.contains(w))
+        {
+            return Err(refuse("holds macros or controls"));
+        }
+        if ["embeddings/", "externallink", "connections", "querytable"]
+            .iter()
+            .any(|w| lower.contains(w))
+        {
+            return Err(refuse("holds other files or takes numbers from elsewhere"));
+        }
+        let types = lower == "[content_types].xml";
+        if !types && !lower.ends_with(".rels") {
+            continue;
+        }
+        let root = xml::parse_bytes(&entry.data, limits())
+            .map_err(|e| refuse(&format!("cannot be read: {e}")))?;
+        for e in root.elements() {
+            let kind = e
+                .attr(if types { "ContentType" } else { "Type" })
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if ["macro", "vba", "activex", "dialogsheet"]
+                .iter()
+                .any(|w| kind.contains(w))
+            {
+                return Err(refuse("holds macros or controls"));
+            }
+            let outside = e
+                .attr("TargetMode")
+                .is_some_and(|m| m.eq_ignore_ascii_case("external"));
+            let link =
+                kind.ends_with("/hyperlink") && safe_address(e.attr("Target").unwrap_or_default());
+            if outside && !link
+                || [
+                    "externallink",
+                    "oleobject",
+                    "/package",
+                    "connections",
+                    "querytable",
+                ]
+                .iter()
+                .any(|w| {
+                    !types && kind.ends_with(w) || types && kind.contains(w) && *w != "/package"
+                })
+            {
+                return Err(refuse("holds other files or takes numbers from elsewhere"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A placeholder in the text of a chart or a diagram, where it is not
+/// filled.
+fn left_in_drawing(root: &Element) -> Option<Trouble> {
+    fn gather(e: &Element, out: &mut String) {
+        for child in e.elements() {
+            if child.name.ends_with(":t") {
+                out.push_str(&child.text());
+            } else {
+                gather(child, out);
+            }
+        }
+    }
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        let text = if e.name.ends_with(":p") {
+            let mut text = String::new();
+            gather(e, &mut text);
+            text
+        } else if e.name.ends_with(":v") {
+            e.text()
+        } else {
+            stack.extend(e.elements());
+            continue;
+        };
+        let found = text.contains("{{").then(|| find_tags(&text));
+        if let Some((_, Some(tag))) = found
+            .into_iter()
+            .flatten()
+            .find(|(_, tag)| tag.as_ref().is_some_and(|t| t.kind != Kind::Braces))
+        {
+            return Some(Trouble::hint(
+                format!(
+                    "the file has the placeholder {} in a chart or a diagram, where it is not filled",
+                    tag.shown()
+                ),
+                "write the placeholder into the text, not into a chart or a diagram",
+            ));
+        }
+    }
+    None
+}
+
 /// Whether text in the language of Word documents may stand in bytes that
 /// cannot be read as XML.
 fn may_be_word_text(bytes: &[u8]) -> bool {
@@ -2361,10 +2536,14 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
     let mut changed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     // The web addresses each part may link to, by the name of the part.
     let mut addresses: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // What the workbooks of all charts may unpack to together.
+    let mut workbook_room = bounds.max_bytes.min(256 << 20);
     for name in &rels_names {
         let root = parse(name, &files[name])?;
         let mut kept = root.clone();
         let mut dropped = false;
+        // Whether these are the relationships of a chart, once asked.
+        let mut chart = None;
         kept.children.retain(|n| {
             let Node::Element(rel) = n else { return true };
             // The template a file was made from is named by its place
@@ -2383,7 +2562,28 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
                 .is_some_and(|m| m.eq_ignore_ascii_case("external"));
             let kind = rel.attr("Type").unwrap_or_default();
             if let Some(trouble) = refused_kind(kind) {
-                return Err(one(trouble));
+                // A chart brings its numbers along as a workbook. That is
+                // let through if it is nothing but that.
+                let lower = kind.to_ascii_lowercase();
+                let leads = lower.ends_with("/package") || lower.ends_with("/oleobject");
+                let chart = leads && *chart.get_or_insert_with(|| is_chart(&files, name));
+                if !chart {
+                    return Err(one(trouble));
+                }
+                let target = rel.attr("Target").unwrap_or_default();
+                let workbook = (!external)
+                    .then(|| resolve(&source_of(name).unwrap_or_default(), target))
+                    .flatten()
+                    .filter(|part| content_type(&types, part).as_deref() == Some(WORKBOOK))
+                    .and_then(|part| files.get(&part));
+                let Some(workbook) = workbook else {
+                    return Err(one(Trouble::hint(
+                        "a chart of the file takes its numbers from something other than a workbook of its own",
+                        "paste the chart into the file with its data embedded, in Word, then change it",
+                    )));
+                };
+                check_workbook(workbook, &mut workbook_room, bounds.deadline).map_err(one)?;
+                continue;
             }
             if external
                 && let Some((folder, file)) = name.rsplit_once("_rels/")
@@ -2443,6 +2643,12 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
             continue;
         };
         let word = speaks_word(&root);
+        if fills
+            && !root.name.starts_with("w:")
+            && let Some(trouble) = left_in_drawing(&root)
+        {
+            return Err(one(trouble));
+        }
         if !word && links.is_none() {
             continue;
         }

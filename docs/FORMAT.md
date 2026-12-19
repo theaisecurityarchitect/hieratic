@@ -153,6 +153,7 @@ code blocks.
 | `toc` | `outline`, `contents`, `table_of_contents` | `title`, `depth`, `target` |
 | `figure` | | see [Figures and captions](#figures-and-captions) |
 | `image` | `img`, `picture` | see [Pictures](#pictures); also an inline element |
+| `chart` | | see [Charts](#charts); also an inline element |
 | `divider` | `hr`, `rule` | `stroke`, `above`, `below` |
 | `space` | `vspace`, `v` | `amount` |
 | `pagebreak` | `page_break` | |
@@ -324,6 +325,75 @@ Bitmaps are not decoded, only measured. One that is cut off (a PNG without
 its picture data or its end, a JPEG without its last marker) is refused.
 Bytes that a camera or a program left behind the end do no harm.
 
+### Charts
+
+A `chart` draws numbers. It stays a chart in Word: its look can be changed
+there, and "Edit data" opens its numbers, which travel along in a small
+workbook.
+
+```json
+{
+  "type": "figure",
+  "caption": "Revenue by quarter",
+  "content": [{
+    "type": "chart",
+    "kind": "column",
+    "labels": ["Q1", "Q2", "Q3", "Q4"],
+    "series": [
+      { "name": "2025", "values": [120000, 135000, 128000, 160000] },
+      { "name": "2026", "values": [140000, 151000, null, 182000] }
+    ],
+    "format": "currency:EUR",
+    "value_axis": { "title": "Revenue" }
+  }]
+}
+```
+
+| Property | Meaning |
+| --- | --- |
+| `kind` | `"column"`, `"bar"` (lying, good for long names; the first stands at the top), `"line"`, `"area"`, `"pie"`, `"donut"`, `"scatter"`, `"bubble"` or `"radar"`. |
+| `labels` | What the numbers belong to. `categories` says the same. |
+| `series` | The numbers: each with a `name` and `values`, one for each label, `null` where there is none. See below. |
+| `stacked`, `stacking` | `"stacked": true` puts columns, bars, areas or lines on each other; `"stacking": "percent"` shows them as shares of 100 percent. |
+| `value_axis`, `label_axis` | The axes by what they show. `x_axis` and `y_axis` name them by how they lie: the `x_axis` of a `"bar"` chart is that of the values. `y2_axis` is the second axis. |
+| `format` | How numbers are written, in the language of the document: `"number:1"`, `"percent"` (0.25 is 25 %), `"currency:EUR"`, `"currency:EUR:0"`, or a number format of Excel such as `"#,##0.0"`. |
+| `show_values` | The numbers stand at their marks. An object as `labels` says more: `category`, `percent` (for pies and rings), `position`, `format`; the names are then given as `categories`. |
+| `legend` | `"top"`, `"bottom"`, `"left"`, `"right"`, `"none"`. By default there is one when there is something to tell apart. |
+| `title` | A title inside the chart. A figure around it gives it a caption and a number instead. |
+| `colors` | Colours for the series, or for the slices of a pie. By default the accent colours of the theme, then darker and lighter ones. |
+| `font`, `size`, `color` | The look of the text; by default the font of the theme at 9pt. |
+| `smooth`, `markers`, `lines` | Curved lines; marks at the points; for `"scatter"` a line that joins the dots. |
+| `gap`, `hole`, `filled` | The gap between columns or bars (0 to 500 percent of their width); the hole of a ring (10 to 90 percent); a filled radar chart. |
+| `width`, `height` | All the width there is and 6cm by default. A share such as `"50%"` is one of the width. |
+| `alt` | A description for those who cannot see the chart. Without one, its title and numbers are the description, up to 2000 characters. |
+| `align`, `above`, `below` | As for a picture that is a block. |
+| `wrap`, `x`, `y` and so on | A chart can float like a [picture](#pictures). |
+
+A series can also have:
+
+| Property | Meaning |
+| --- | --- |
+| `points` | For `"scatter"` the dots as `[x, y]`, for `"bubble"` the circles as `[x, y, size]`. The same can be written as three lists, `x`, `values` and `sizes`. |
+| `kind` | Another form than the chart: columns, lines and areas go together. |
+| `axis` | `"secondary"` reads the values from a second axis at the right. Use it with care: two scales in one chart are easily misread. |
+| `color`, `colors` | Its colour, and colours of single marks in their order. |
+| `dash` | The pattern of a line: `"solid"`, `"dotted"`, `"dashed"`, `"dash_dotted"`. |
+| `labels` | `true`, `false` or an object, for this series only. |
+| `trendline` | `"linear"`, `"exponential"`, `"logarithmic"` or `"moving_average"`. |
+
+An axis takes `title`, `format`, `grid` (or `gridlines`), `hidden` and
+`reversed`, and where it has numbers `min`, `max`, `step` and `log` (the
+number each step multiplies by). Columns, bars and areas begin at zero unless
+`min` or `max` says otherwise, because their length shows the value.
+
+The signs between the digits of a chart (`1.234,5` or `1,234.5`) are those of
+the computer it is opened on, as Word always does it; the currency and the
+percent sign are placed as the language of the document has them.
+
+Word has no charts in notes, so they are refused there, and so they are in
+headers and footers. A chart holds up to 255 series, 4000 labels and 20 000
+values; each value counts as an element of the document.
+
 ## Inline elements
 
 | Element | Other spellings | Meaning |
@@ -343,6 +413,7 @@ Bytes that a camera or a program left behind the end do no harm.
 | `running_heading` | | `level`, `numbered`, and text properties. See [Fields](#fields). |
 | `ref` | `reference` | `to`, `form`, and text properties. See [References](#references). |
 | `image` | `img`, `picture` | A picture in the line. See [Pictures](#pictures). |
+| `chart` | | A small chart in the line. See [Charts](#charts). |
 | `comment` | | Text with a comment in the margin. See [Comments and tracked changes](#comments-and-tracked-changes). |
 | `inserted`, `deleted` | | Text marked as a tracked change. |
 | `control` | | A place the reader fills in. See [Places to fill in](#places-to-fill-in). |
@@ -1032,7 +1103,9 @@ page does), is not changed. A date control takes the text as it is given;
 `{{ date | date:long }}` in the change writes a date as the reader expects.
 
 Not yet: new tables, lists, pictures and other blocks written as in a new
-document; other pictures in place of those of the file; changing headers
+document; other pictures in place of those of the file; changing the numbers
+or the text of charts (a placeholder in a chart or a diagram is an error,
+since it would stay visible); changing headers
 and footers by number; the old form fields of Word; changes that Word shows
 as tracked.
 
@@ -1047,6 +1120,10 @@ do:
   what it holds;
 - a file that loads pictures or objects from outside itself, or that takes
   in another file when it is opened;
+- a file with a chart whose numbers come from another file, or whose workbook
+  holds more than numbers: macros, controls, other files, or a connection or
+  link to something outside. A chart with a plain workbook of its own is
+  passed on as it is;
 - a file with an embedded object or a control, or with a link that goes
   anywhere but to a web address (`http`, `https`), an e-mail address, a
   telephone number or a place in the file itself;
@@ -1161,6 +1238,9 @@ Word document is:
 - An `image` may be BMP or SVG here and WebP there, because that is what
   Word and PDF can hold. It has no `scaling`. Only here it can float
   (`wrap`, `x`, `y`), be cut (`crop`), turned and framed.
+- A `chart` says the same in both. Only here are `"bubble"` and `"radar"`,
+  forms combined in one chart, a second axis, trend lines, and the axis may
+  begin elsewhere than at zero (`min`) also for columns.
 - A `quote` is always a block.
 - A `footnote` is in both. Here it also takes `text` for a note of one
   paragraph, and its numbering is set once for the document in `footnotes`.

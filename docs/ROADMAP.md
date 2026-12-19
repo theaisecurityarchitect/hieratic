@@ -18,7 +18,7 @@ exported to PDF by Word, and the pages looked at.
 - [ ] The same check in LibreOffice and Pages
 - [ ] Validated against the published schemas (today: an own structural check of parts, references and element order in the tests)
 - [x] The common words for content are the same as in Medu where the meaning is the same; the differences are listed in the format reference (compared for everything built so far; to be repeated with pictures and drawing)
-- [ ] The package layer shared with Kheru (`kheru-ooxml`) in place of the own small one
+- [ ] The package layer shared with Kheru (`kheru-ooxml`) in place of the own small one (its charts are used already, pinned to one commit)
 
 ## 2. Text and styles
 - [x] Paragraph, character and table styles as real Word styles; built-in styles changed by name; inheritance
@@ -45,7 +45,8 @@ exported to PDF by Word, and the pages looked at.
 - [x] Pictures (PNG, JPEG, GIF, BMP): in the line and floating, wrapping, sizing, cropping, turning, a frame, alternative text and decorative pictures; handed over by the caller or carried in the JSON
 - [x] SVG with a bitmap for older programs; only elements that draw are let through, and nothing that points outside the file (the bitmap is supplied by the caller; Hieratic does not draw SVG itself)
 - [ ] Pictures linked to an address; pictures as the fill of shapes
-- [ ] Shapes, groups, charts that can be edited, with their data embedded
+- [x] Charts that can be edited, with their data embedded: columns, bars, lines, areas, pies, rings, dots, circles, radar; forms combined, a second axis, trend lines; in the line and floating (through `kheru-ooxml`)
+- [ ] Shapes and groups
 - [x] Bookmarks and links, inside the document and to the web
 - [x] Footnotes and endnotes with their numbering, restart and place; notes of several blocks
 - [x] Figures with captions that Word numbers; cross-references to headings, figures and any labelled element, by number, text or page
@@ -74,7 +75,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Change an existing DOCX and leave everything else in it untouched (`edit`, `changes`): fill the placeholders in its text with the same language, repeat rows, paragraphs and whole parts, keep or leave out parts by condition; exchange texts and keep their format
 - [x] Changes that name a place in the file: the text of a bookmark, of a content control by its tag or title (text, choice, tick), of the cells of a table row; rows added and taken out; the text of a paragraph, paragraphs added in the look of another, paragraphs and tables taken out
 - [ ] New tables, lists, pictures and other blocks in an existing file, written as in a new document; changes in headers and footers by place; the old form fields of Word; content controls that show a stored value
-- [ ] Other pictures in the file; pictures as values; placeholders in the text of charts and diagrams
+- [ ] Other pictures in the file; pictures as values; placeholders and new numbers in the charts of a file, placeholders in diagrams
 - [ ] Changes that Word shows as tracked, with an author; accepting and rejecting the tracked changes of a file
 - [x] Reading a file: `inspect` lists its paragraphs and tables by number, the rows of its tables, its bookmarks, content controls and placeholders, so that changes can be written
 - [x] Good own templates with sample data: letter, offer, contract, report, minutes, CV, invoice (`examples/templates`, in German)

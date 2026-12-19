@@ -519,6 +519,9 @@ impl Package {
                 let target = r.attr("Target").unwrap_or("");
                 let full = if dir.is_empty() {
                     target.to_owned()
+                } else if let Some(up) = target.strip_prefix("../") {
+                    let above = dir.rsplit_once('/').map_or("", |(above, _)| above);
+                    format!("{above}/{up}")
                 } else {
                     format!("{dir}/{target}")
                 };

@@ -50,14 +50,15 @@ let docx: Vec<u8> = hieratic::render(json, &hieratic::Options::default())?;
 - [The format](docs/FORMAT.md): every element and property.
 - [Examples](examples): a business letter, a contract, a report, a study
   with footnotes, figures and cross-references, a data sheet with pictures,
-  and a page that shows the text and page features.
+  charts of every form, and a page that shows the text and page features.
 - [Design](docs/DESIGN.md) and [roadmap](docs/ROADMAP.md).
 
 ## State
 
 Text, styles, lists, tables, sections, headers and footers, links, tables of
 contents, footnotes and endnotes, fields, figures with captions,
-cross-references, lists of figures and pictures work and are checked in Word.
+cross-references, lists of figures, pictures and charts with their data work
+and are checked in Word.
 So do watermarks, comments, tracked changes, places to fill in, and writing
 into a company template (a DOCX or DOTX whose styles, headers and footers are
 taken over), data filled into a document (placeholders, calculating,
@@ -65,5 +66,5 @@ formats, repetition, conditions, components: the same language as in Medu),
 and changing an existing Word file: filling the placeholders in its text,
 exchanging texts, and changes at a place the file names or counts (a
 bookmark, a content control, a row of a table, a paragraph), with `inspect`
-to see what a file holds. Charts, shapes and the rest are still to come. What
+to see what a file holds. Shapes, formulas and the rest are still to come. What
 works is ticked in the [roadmap](docs/ROADMAP.md).

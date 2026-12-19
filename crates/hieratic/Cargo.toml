@@ -16,7 +16,10 @@ serde_json = { version = "1", default-features = false, features = ["std"] }
 # refuse objects that have the same key twice.
 serde = { version = "1", default-features = false, features = ["std"] }
 # DEFLATE for the ZIP container, in pure Rust.
-miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+# The shared layer of the sibling project Kheru, of which only the charts are
+# used here. Pinned to one commit, taken from the copy on this machine.
+kheru-ooxml = { version = "0.0.1", git = "file://~/Projekte/kheru", rev = "31dfdf6c7b944080a2a1541285555d14e0357cd3" }
 
 [lints]
 workspace = true

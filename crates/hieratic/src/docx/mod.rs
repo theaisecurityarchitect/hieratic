@@ -94,6 +94,12 @@ pub mod rel {
     /// The endnotes.
     pub const ENDNOTES: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes";
+    /// A chart.
+    pub const CHART: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart";
+    /// The workbook of a chart.
+    pub const PACKAGE: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package";
     /// A picture.
     pub const IMAGE: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -235,6 +241,9 @@ pub fn write(
     if body.too_large {
         return Err(too_large());
     }
+    if let Some(fault) = body.chart_fault.take() {
+        return Err(fault);
+    }
 
     // Comments live in a part of their own; which answers which stands in
     // another.
@@ -320,6 +329,9 @@ pub fn write(
                 .map(|m| (m.extension, m.content_type)),
         );
     }
+    if !body.charts.is_empty() {
+        formats.insert(("xlsx", WORKBOOK));
+    }
     for (extension, content_type) in formats {
         ct.empty(
             "Default",
@@ -369,6 +381,12 @@ pub fn write(
     for extra in &body.extras {
         let kind = if extra.header { "header" } else { "footer" };
         overrides.push((format!("/{}", extra.name), format!("{CT_MAIN}.{kind}+xml")));
+    }
+    for n in 1..=body.charts.len() {
+        overrides.push((
+            format!("/word/charts/chart{n}.xml"),
+            "application/vnd.openxmlformats-officedocument.drawingml.chart+xml".into(),
+        ));
     }
     for (kind, _) in &note_parts {
         overrides.push((
@@ -472,6 +490,19 @@ pub fn write(
             comment_threads(&body.comments).as_bytes(),
         )?;
     }
+    for (i, (chart, workbook)) in body.charts.iter().enumerate() {
+        let n = i + 1;
+        let mut rels = Rels::default();
+        let data = format!("embeddings/Microsoft_Excel_Worksheet{n}.xlsx");
+        // The chart names its workbook by the first identifier.
+        rels.add(rel::PACKAGE, &format!("../{data}"), false);
+        zip.add(&format!("word/charts/chart{n}.xml"), chart.as_bytes())?;
+        zip.add(
+            &format!("word/charts/_rels/chart{n}.xml.rels"),
+            rels.write().as_bytes(),
+        )?;
+        zip.add(&format!("word/{data}"), workbook)?;
+    }
     for media in &body.media {
         zip.add(&format!("word/{}", media.name), &media.data)?;
     }
@@ -493,6 +524,10 @@ pub fn write(
     }
     zip.finish()
 }
+
+/// The content type of a workbook without macros.
+pub(crate) const WORKBOOK: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 /// The part that holds the footnotes or the endnotes. The first two
 /// entries are the lines Word draws above the notes.

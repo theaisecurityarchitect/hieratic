@@ -217,6 +217,10 @@ pub struct Body<'a> {
     marked: bool,
     /// The picture files, each stored once.
     pub media: Vec<Media>,
+    /// The charts, each with the workbook that holds its numbers.
+    pub charts: Vec<(String, Vec<u8>)>,
+    /// Why a chart could not be written.
+    pub chart_fault: Option<String>,
     /// Where a picture is in `media`: by the place of its bytes in
     /// memory, which is quick, and by the bytes themselves.
     /// The width of a column and the height of the text area of the
@@ -527,6 +531,8 @@ impl<'a> Body<'a> {
                 }))
                 .any(|p| matches!(&p.watermark, Some(w) if *w != Watermark::None)),
             media: Vec::new(),
+            charts: Vec::new(),
+            chart_fault: None,
             comments: Vec::new(),
             section: section_room(&doc.page),
             media_by_place: BTreeMap::new(),
@@ -1666,6 +1672,7 @@ impl<'a> Body<'a> {
                 }
                 Inl::Ref(r) => self.reference(x, r, base, extra),
                 Inl::Image(p) => self.picture(x, rels, p),
+                Inl::Chart(c) => self.chart(x, rels, c),
                 Inl::Footnote(n) => self.note(x, n, "footnote"),
                 Inl::Endnote(n) => self.note(x, n, "endnote"),
                 Inl::Comment(c) => self.comment(x, rels, c, base, style),
@@ -1987,7 +1994,7 @@ impl<'a> Body<'a> {
 
     /// Writes a picture: in the line, or floating with text around it.
     fn picture(&mut self, x: &mut Xml, rels: &mut Rels, p: &crate::model::Picture) {
-        use crate::model::{ImageFit, Place, Wrap, WrapSide, XFrom, YFrom};
+        use crate::model::ImageFit;
         use crate::picture::Format;
         const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
         const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
@@ -2074,7 +2081,6 @@ impl<'a> Body<'a> {
         let over_h = (((w * sin).abs() + (h * cos).abs() - laid_h) / 2.0).max(0.0);
         let room = |over: f64| (grow + (over * 12700.0).round() as i64).to_string();
         let (room_w, room_h) = (room(over_w), room(over_h));
-        let (box_w, box_h) = (cx, cy);
 
         // The files: an SVG goes in next to a bitmap for older programs.
         let (main, svg) = if p.info.format == Format::Svg {
@@ -2095,170 +2101,19 @@ impl<'a> Body<'a> {
 
         let id = self.id().to_string();
         let name = format!("Picture {id}");
-        let floats = image.floats();
-        let outer = if floats { "wp:anchor" } else { "wp:inline" };
-        x.open("w:r", &[]).open("w:drawing", &[]);
-        if floats {
-            let wrap = image.wrap.unwrap_or(Wrap::Square);
-            let gap = image.distance.map(|d| d.0.emu().clamp(0, 20_116_800));
-            let side = gap.unwrap_or(114_300).to_string();
-            let above = gap.unwrap_or(0).to_string();
-            x.open(
-                outer,
-                &[
-                    ("distT", &above),
-                    ("distB", &above),
-                    ("distL", &side),
-                    ("distR", &side),
-                    ("simplePos", "0"),
-                    (
-                        "relativeHeight",
-                        &(251_658_240u64 + id.parse::<u64>().unwrap_or(0)).to_string(),
-                    ),
-                    ("behindDoc", if wrap == Wrap::Behind { "1" } else { "0" }),
-                    ("locked", "0"),
-                    ("layoutInCell", "1"),
-                    ("allowOverlap", "1"),
-                ],
-            );
-            x.empty("wp:simplePos", &[("x", "0"), ("y", "0")]);
-            let x_from = match image.x_from.unwrap_or(XFrom::Column) {
-                XFrom::Column => "column",
-                XFrom::Margin => "margin",
-                XFrom::Page => "page",
-            };
-            // A place by a word needs something of a fixed height to be
-            // measured from: the margins, not the paragraph.
-            let y_by_word = matches!(image.y, Some(Place::Start | Place::Middle | Place::End));
-            let y_from = match image.y_from {
-                Some(YFrom::Margin) => "margin",
-                Some(YFrom::Page) => "page",
-                Some(YFrom::Paragraph | YFrom::Line) | None if y_by_word => "margin",
-                Some(YFrom::Line) => "line",
-                Some(YFrom::Paragraph) | None => "paragraph",
-            };
-            for (tag, from, place, words) in [
-                ("wp:positionH", x_from, image.x, ["left", "center", "right"]),
-                ("wp:positionV", y_from, image.y, ["top", "center", "bottom"]),
-            ] {
-                x.open(tag, &[("relativeFrom", from)]);
-                match place.unwrap_or(Place::Offset(Length::ZERO)) {
-                    Place::Offset(l) => {
-                        let at = l.emu().clamp(-20_116_800, 20_116_800).to_string();
-                        x.leaf("wp:posOffset", &[], &at);
-                    }
-                    Place::Start => {
-                        x.leaf("wp:align", &[], words[0]);
-                    }
-                    Place::Middle => {
-                        x.leaf("wp:align", &[], words[1]);
-                    }
-                    Place::End => {
-                        x.leaf("wp:align", &[], words[2]);
-                    }
-                }
-                x.close(tag);
-            }
-            let text = match image.wrap_side.unwrap_or(WrapSide::Both) {
-                WrapSide::Both => "bothSides",
-                WrapSide::Left => "left",
-                WrapSide::Right => "right",
-                WrapSide::Largest => "largest",
-            };
-            x.empty(
-                "wp:extent",
-                &[("cx", &box_w.to_string()), ("cy", &box_h.to_string())],
-            );
-            x.empty(
-                "wp:effectExtent",
-                &[
-                    ("l", &room_w),
-                    ("t", &room_h),
-                    ("r", &room_w),
-                    ("b", &room_h),
-                ],
-            );
-            match wrap {
-                Wrap::Square | Wrap::Inline => {
-                    x.empty("wp:wrapSquare", &[("wrapText", text)]);
-                }
-                Wrap::Tight => {
-                    // The outline of the picture: its box.
-                    x.open("wp:wrapTight", &[("wrapText", text)]);
-                    x.open("wp:wrapPolygon", &[("edited", "0")]);
-                    x.empty("wp:start", &[("x", "0"), ("y", "0")]);
-                    for (px, py) in [
-                        ("0", "21600"),
-                        ("21600", "21600"),
-                        ("21600", "0"),
-                        ("0", "0"),
-                    ] {
-                        x.empty("wp:lineTo", &[("x", px), ("y", py)]);
-                    }
-                    x.close("wp:wrapPolygon").close("wp:wrapTight");
-                }
-                Wrap::TopBottom => {
-                    x.empty("wp:wrapTopAndBottom", &[]);
-                }
-                Wrap::Behind | Wrap::Front => {
-                    x.empty("wp:wrapNone", &[]);
-                }
-            }
-        } else {
-            x.open(
-                outer,
-                &[
-                    ("distT", "0"),
-                    ("distB", "0"),
-                    ("distL", "0"),
-                    ("distR", "0"),
-                ],
-            );
-            x.empty(
-                "wp:extent",
-                &[("cx", &box_w.to_string()), ("cy", &box_h.to_string())],
-            );
-            x.empty(
-                "wp:effectExtent",
-                &[
-                    ("l", &room_w),
-                    ("t", &room_h),
-                    ("r", &room_w),
-                    ("b", &room_h),
-                ],
-            );
-        }
-        let alt = image.alt.as_deref().unwrap_or("");
-        if image.decorative {
-            // Passed over by screen readers.
-            x.open("wp:docPr", &[("id", &id), ("name", &name)]);
-            x.open("a:extLst", &[("xmlns:a", A)]);
-            x.open(
-                "a:ext",
-                &[("uri", "{C183D7F6-B498-43B3-948B-1728B52AA6E4}")],
-            );
-            x.empty(
-                "adec:decorative",
-                &[
-                    (
-                        "xmlns:adec",
-                        "http://schemas.microsoft.com/office/drawing/2017/decorative",
-                    ),
-                    ("val", "1"),
-                ],
-            );
-            x.close("a:ext").close("a:extLst").close("wp:docPr");
-        } else if alt.is_empty() {
-            x.empty("wp:docPr", &[("id", &id), ("name", &name)]);
-        } else {
-            x.empty("wp:docPr", &[("id", &id), ("name", &name), ("descr", alt)]);
-        }
-        x.open("wp:cNvGraphicFramePr", &[]);
-        x.empty(
-            "a:graphicFrameLocks",
-            &[("xmlns:a", A), ("noChangeAspect", "1")],
+        let outer = drawing_start(
+            x,
+            &image.place,
+            &Frame {
+                id: &id,
+                name: &name,
+                alt: image.alt.as_deref().unwrap_or(""),
+                decorative: image.decorative,
+                size: (cx, cy),
+                room: (&room_w, &room_h),
+                keeps_shape: true,
+            },
         );
-        x.close("wp:cNvGraphicFramePr");
         x.open("a:graphic", &[("xmlns:a", A)]);
         x.open("a:graphicData", &[("uri", PIC)]);
         x.open("pic:pic", &[("xmlns:pic", PIC)]);
@@ -2372,6 +2227,51 @@ impl<'a> Body<'a> {
         }
         x.close("pic:spPr");
         x.close("pic:pic").close("a:graphicData").close("a:graphic");
+        x.close(outer);
+        x.close("w:drawing").close("w:r");
+    }
+
+    /// Writes a chart: in the line, or floating with text around it.
+    fn chart(&mut self, x: &mut Xml, rels: &mut Rels, c: &crate::chart::Chart) {
+        use kheru_ooxml::chart::GRAPHIC_URI;
+        let lang = self.doc.props.lang.as_ref().map(|l| l.0.as_str());
+        let (xml, data) = match c.write(&self.doc.theme, lang, "rId1") {
+            Ok(parts) => parts,
+            Err(e) => {
+                self.chart_fault
+                    .get_or_insert_with(|| format!("a chart cannot be written: {e}"));
+                return;
+            }
+        };
+        self.stored_bytes = self.stored_bytes.saturating_add(xml.len() + data.len());
+        self.too_large |= self.stored_bytes > self.max_bytes;
+        self.charts.push((xml, data));
+        let part = rels.add(
+            rel::CHART,
+            &format!("charts/chart{}.xml", self.charts.len()),
+            false,
+        );
+        let avail = f64::from(self.avail.max(20)) / 20.0;
+        let (w, h) = c.extent(avail, f64::from(self.section.1.max(720)) / 20.0);
+        let emu = |pt: f64| (pt * 12700.0).round() as i64;
+        let id = self.id().to_string();
+        let outer = drawing_start(
+            x,
+            &c.place,
+            &Frame {
+                id: &id,
+                name: &format!("Chart {id}"),
+                alt: &c.description(lang),
+                decorative: false,
+                size: (emu(w), emu(h)),
+                room: ("0", "0"),
+                keeps_shape: false,
+            },
+        );
+        x.open("a:graphic", &[("xmlns:a", A)]);
+        x.open("a:graphicData", &[("uri", GRAPHIC_URI)]);
+        x.empty("c:chart", &[("xmlns:c", GRAPHIC_URI), ("r:id", &part)]);
+        x.close("a:graphicData").close("a:graphic");
         x.close(outer);
         x.close("w:drawing").close("w:r");
     }
@@ -3202,6 +3102,199 @@ pub fn field(
 
 /// The width of a column and the height of the text area of a page setup,
 /// in twips.
+/// The DrawingML namespace.
+const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+
+/// What the frame around a picture or a chart says.
+struct Frame<'a> {
+    id: &'a str,
+    name: &'a str,
+    alt: &'a str,
+    decorative: bool,
+    /// The width and the height in EMU.
+    size: (i64, i64),
+    /// The room around it across and down, in EMU.
+    room: (&'a str, &'a str),
+    /// Whether it keeps its shape when it is made larger or smaller by hand.
+    keeps_shape: bool,
+}
+
+/// Opens the run and the drawing that hold a picture or a chart, and says
+/// where it stands. Gives the element to close before `w:drawing`.
+fn drawing_start(x: &mut Xml, place: &crate::model::Floating, f: &Frame) -> &'static str {
+    use crate::model::{Place, Wrap, WrapSide, XFrom, YFrom};
+    let (id, name) = (f.id, f.name);
+    let floats = place.floats();
+    let outer = if floats { "wp:anchor" } else { "wp:inline" };
+    x.open("w:r", &[]).open("w:drawing", &[]);
+    if floats {
+        let wrap = place.wrap.unwrap_or(Wrap::Square);
+        let gap = place.distance.map(|d| d.0.emu().clamp(0, 20_116_800));
+        let side = gap.unwrap_or(114_300).to_string();
+        let above = gap.unwrap_or(0).to_string();
+        x.open(
+            outer,
+            &[
+                ("distT", &above),
+                ("distB", &above),
+                ("distL", &side),
+                ("distR", &side),
+                ("simplePos", "0"),
+                (
+                    "relativeHeight",
+                    &(251_658_240u64 + id.parse::<u64>().unwrap_or(0)).to_string(),
+                ),
+                ("behindDoc", if wrap == Wrap::Behind { "1" } else { "0" }),
+                ("locked", "0"),
+                ("layoutInCell", "1"),
+                ("allowOverlap", "1"),
+            ],
+        );
+        x.empty("wp:simplePos", &[("x", "0"), ("y", "0")]);
+        let x_from = match place.x_from.unwrap_or(XFrom::Column) {
+            XFrom::Column => "column",
+            XFrom::Margin => "margin",
+            XFrom::Page => "page",
+        };
+        // A place by a word needs something of a fixed height to be
+        // measured from: the margins, not the paragraph.
+        let y_by_word = matches!(place.y, Some(Place::Start | Place::Middle | Place::End));
+        let y_from = match place.y_from {
+            Some(YFrom::Margin) => "margin",
+            Some(YFrom::Page) => "page",
+            Some(YFrom::Paragraph | YFrom::Line) | None if y_by_word => "margin",
+            Some(YFrom::Line) => "line",
+            Some(YFrom::Paragraph) | None => "paragraph",
+        };
+        for (tag, from, at, words) in [
+            ("wp:positionH", x_from, place.x, ["left", "center", "right"]),
+            ("wp:positionV", y_from, place.y, ["top", "center", "bottom"]),
+        ] {
+            x.open(tag, &[("relativeFrom", from)]);
+            match at.unwrap_or(Place::Offset(Length::ZERO)) {
+                Place::Offset(l) => {
+                    let at = l.emu().clamp(-20_116_800, 20_116_800).to_string();
+                    x.leaf("wp:posOffset", &[], &at);
+                }
+                Place::Start => {
+                    x.leaf("wp:align", &[], words[0]);
+                }
+                Place::Middle => {
+                    x.leaf("wp:align", &[], words[1]);
+                }
+                Place::End => {
+                    x.leaf("wp:align", &[], words[2]);
+                }
+            }
+            x.close(tag);
+        }
+        let text = match place.wrap_side.unwrap_or(WrapSide::Both) {
+            WrapSide::Both => "bothSides",
+            WrapSide::Left => "left",
+            WrapSide::Right => "right",
+            WrapSide::Largest => "largest",
+        };
+        x.empty(
+            "wp:extent",
+            &[("cx", &f.size.0.to_string()), ("cy", &f.size.1.to_string())],
+        );
+        x.empty(
+            "wp:effectExtent",
+            &[
+                ("l", f.room.0),
+                ("t", f.room.1),
+                ("r", f.room.0),
+                ("b", f.room.1),
+            ],
+        );
+        match wrap {
+            Wrap::Square | Wrap::Inline => {
+                x.empty("wp:wrapSquare", &[("wrapText", text)]);
+            }
+            Wrap::Tight => {
+                // The outline of the picture: its box.
+                x.open("wp:wrapTight", &[("wrapText", text)]);
+                x.open("wp:wrapPolygon", &[("edited", "0")]);
+                x.empty("wp:start", &[("x", "0"), ("y", "0")]);
+                for (px, py) in [
+                    ("0", "21600"),
+                    ("21600", "21600"),
+                    ("21600", "0"),
+                    ("0", "0"),
+                ] {
+                    x.empty("wp:lineTo", &[("x", px), ("y", py)]);
+                }
+                x.close("wp:wrapPolygon").close("wp:wrapTight");
+            }
+            Wrap::TopBottom => {
+                x.empty("wp:wrapTopAndBottom", &[]);
+            }
+            Wrap::Behind | Wrap::Front => {
+                x.empty("wp:wrapNone", &[]);
+            }
+        }
+    } else {
+        x.open(
+            outer,
+            &[
+                ("distT", "0"),
+                ("distB", "0"),
+                ("distL", "0"),
+                ("distR", "0"),
+            ],
+        );
+        x.empty(
+            "wp:extent",
+            &[("cx", &f.size.0.to_string()), ("cy", &f.size.1.to_string())],
+        );
+        x.empty(
+            "wp:effectExtent",
+            &[
+                ("l", f.room.0),
+                ("t", f.room.1),
+                ("r", f.room.0),
+                ("b", f.room.1),
+            ],
+        );
+    }
+    let alt = f.alt;
+    if f.decorative {
+        // Passed over by screen readers.
+        x.open("wp:docPr", &[("id", id), ("name", name)]);
+        x.open("a:extLst", &[("xmlns:a", A)]);
+        x.open(
+            "a:ext",
+            &[("uri", "{C183D7F6-B498-43B3-948B-1728B52AA6E4}")],
+        );
+        x.empty(
+            "adec:decorative",
+            &[
+                (
+                    "xmlns:adec",
+                    "http://schemas.microsoft.com/office/drawing/2017/decorative",
+                ),
+                ("val", "1"),
+            ],
+        );
+        x.close("a:ext").close("a:extLst").close("wp:docPr");
+    } else if alt.is_empty() {
+        x.empty("wp:docPr", &[("id", id), ("name", name)]);
+    } else {
+        x.empty("wp:docPr", &[("id", id), ("name", name), ("descr", alt)]);
+    }
+    if f.keeps_shape {
+        x.open("wp:cNvGraphicFramePr", &[]);
+        x.empty(
+            "a:graphicFrameLocks",
+            &[("xmlns:a", A), ("noChangeAspect", "1")],
+        );
+        x.close("wp:cNvGraphicFramePr");
+    } else {
+        x.empty("wp:cNvGraphicFramePr", &[]);
+    }
+    outer
+}
+
 /// The relationships of a part of a template, for the file: its pictures
 /// under names of their own below `folder`, and its web addresses.
 pub fn template_links(
@@ -3243,7 +3336,8 @@ fn section_room(setup: &PageSetup) -> (i32, i32) {
 
 /// Whether a paragraph is nothing but the anchor of a floating picture.
 fn is_anchor(p: &Par) -> bool {
-    matches!(p.text.0.as_slice(), [Inl::Image(picture)] if picture.image.floats())
+    matches!(p.text.0.as_slice(), [Inl::Image(picture)] if picture.image.place.floats())
+        || matches!(p.text.0.as_slice(), [Inl::Chart(chart)] if chart.place.floats())
 }
 
 /// Stands for the number of a watermark shape until the header it is in

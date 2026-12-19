@@ -403,6 +403,11 @@ impl Cx {
         self.labels = labels;
     }
 
+    /// How many problems were found so far.
+    pub fn problem_count(&self) -> usize {
+        self.problems.len() + self.dropped
+    }
+
     /// Whether nothing went wrong so far.
     pub fn is_ok(&self) -> bool {
         self.problems.is_empty()

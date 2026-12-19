@@ -1,0 +1,556 @@
+//! Charts: every form is written, the numbers travel along in a workbook,
+//! formats follow the language, mistakes are named, and files that hold
+//! charts can be changed if their workbooks are harmless.
+
+mod common;
+
+use common::Package;
+use common::raw::{HEAD, NS, REL, Raw, p};
+use hieratic::zip::{ZipLimits, ZipWriter, read};
+use hieratic::{Files, Options};
+
+fn document(rest: &str) -> Result<Package, Vec<String>> {
+    let json = format!("{{\"hieratic\": 1, {rest}}}");
+    hieratic::render(json.as_bytes(), &Options::default())
+        .map(|bytes| Package::open(&bytes))
+        .map_err(|e| e.problems().iter().map(ToString::to_string).collect())
+}
+
+fn chart(rest: &str) -> Package {
+    let p = document(&format!(
+        r#""lang": "de-DE", "content": [{{"type": "chart", {rest}}}]"#
+    ))
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    p.assert_sound();
+    p
+}
+
+fn xml(p: &Package) -> String {
+    String::from_utf8(p.parts["word/charts/chart1.xml"].clone()).unwrap()
+}
+
+#[track_caller]
+fn refused(rest: &str, piece: &str) {
+    let found = document(&format!(r#""content": [{{"type": "chart", {rest}}}]"#))
+        .err()
+        .unwrap_or_default();
+    assert!(
+        found.len() == 1 && found[0].contains(piece),
+        "expected only \"{piece}\" in {found:?}"
+    );
+}
+
+const TWO: &str = r#""labels": ["a", "b"], "series": [{"name": "one", "values": [1, 2]}]"#;
+
+#[test]
+fn every_form_is_written() {
+    for (kind, element) in [
+        ("column", "c:barChart"),
+        ("bar", "c:barChart"),
+        ("line", "c:lineChart"),
+        ("area", "c:areaChart"),
+        ("pie", "c:pieChart"),
+        ("donut", "c:doughnutChart"),
+        ("doughnut", "c:doughnutChart"),
+        ("radar", "c:radarChart"),
+    ] {
+        let p = chart(&format!(r#""kind": "{kind}", {TWO}"#));
+        assert_eq!(
+            p.xml("word/charts/chart1.xml").descendants(element).len(),
+            1,
+            "{kind}"
+        );
+    }
+    let dots = chart(r#""kind": "scatter", "series": [{"points": [[1, 2], [3, 4.5]]}]"#);
+    assert!(xml(&dots).contains("<c:scatterChart>"));
+    // The same in the words of Kheru.
+    let same = chart(r#""kind": "scatter", "series": [{"x": [1, 3], "values": [2, 4.5]}]"#);
+    assert_eq!(xml(&dots), xml(&same));
+    let circles = chart(r#""kind": "bubble", "series": [{"points": [[1, 2, 10], [3, 4, 20]]}]"#);
+    assert!(xml(&circles).contains("<c:bubbleSize>"));
+}
+
+#[test]
+fn the_words_of_medu_are_understood() {
+    let p = chart(
+        r#""kind": "column", "labels": ["Q1", "Q2", "Q3", "Q4"],
+        "series": [
+          { "name": "2025", "values": [120000, 135000, 128000, 160000] },
+          { "name": "2026", "values": [140000, 151000, null, 182000] }
+        ],
+        "format": "currency:EUR", "value-axis": { "title": "Revenue" }, "height": "5cm""#,
+    );
+    let x = xml(&p);
+    // Whole steps: no cents on the axis.
+    assert!(x.contains("formatCode=\"#,##0&quot;\u{a0}€&quot;\""), "{x}");
+    assert!(x.contains("Revenue"));
+    // There is a legend for two series, and columns begin at zero.
+    assert!(x.contains("<c:legendPos val=\"b\"/>") && x.contains("<c:min val=\"0\"/>"));
+    let extent = p.document().descendants("wp:extent")[0].clone();
+    assert_eq!(extent.attr("cy"), Some("1800000"));
+}
+
+#[test]
+fn the_numbers_travel_along() {
+    let p = chart(
+        r#""kind": "line", "labels": ["Jan", "Feb"], "series": [{"name": "A & B", "values": [1.5, null]}]"#,
+    );
+    let book = &p.parts["word/embeddings/Microsoft_Excel_Worksheet1.xlsx"];
+    let files = read(book, ZipLimits::default()).unwrap();
+    let sheet = files
+        .iter()
+        .find(|e| e.name == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    let text = String::from_utf8(sheet.data.clone()).unwrap();
+    assert!(
+        text.contains("A &amp; B") && text.contains("<v>1.5</v>") && text.contains("Feb"),
+        "{text}"
+    );
+    let rels = String::from_utf8(p.parts["word/charts/_rels/chart1.xml.rels"].clone()).unwrap();
+    assert!(
+        rels.contains("../embeddings/Microsoft_Excel_Worksheet1.xlsx"),
+        "{rels}"
+    );
+    assert!(xml(&p).contains("<c:externalData r:id=\"rId1\">"));
+}
+
+#[test]
+fn lying_bars_read_from_the_top() {
+    let p = chart(&format!(r#""kind": "bar", {TWO}"#));
+    let x = xml(&p);
+    let (names, values) = x.split_once("<c:valAx>").unwrap();
+    assert!(names.contains("<c:orientation val=\"maxMin\"/>"));
+    assert!(values.contains("<c:crosses val=\"max\"/>"));
+    // The x axis is the one that lies: that of the values.
+    let p = chart(&format!(
+        r#""kind": "bar", {TWO}, "x_axis": {{"title": "Values", "max": 5}}"#
+    ));
+    let x = xml(&p);
+    let (_, values) = x.split_once("<c:valAx>").unwrap();
+    assert!(values.contains("Values") && values.contains("<c:max val=\"5\"/>"));
+    // The other way round if the author says so.
+    let p = chart(&format!(
+        r#""kind": "bar", {TWO}, "label_axis": {{"reversed": true}}"#
+    ));
+    assert!(!xml(&p).contains("maxMin"));
+}
+
+#[test]
+fn formats_follow_the_language() {
+    let code = |lang: &str, format: &str| {
+        let p = document(&format!(
+            r#""lang": "{lang}", "content": [{{"type": "chart", {TWO}, "show_values": true, "format": "{format}"}}]"#
+        ))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        let labels = p.xml("word/charts/chart1.xml");
+        let labels = labels.descendants("c:dLbls")[0]
+            .child("c:numFmt")
+            .unwrap()
+            .clone();
+        labels.attr("formatCode").unwrap().to_owned()
+    };
+    assert_eq!(code("de", "currency:EUR"), "#,##0.00\"\u{a0}€\"");
+    assert_eq!(code("en", "currency:USD"), "\"$\"#,##0.00");
+    assert_eq!(code("en", "currency:JPY"), "\"¥\"#,##0");
+    assert_eq!(code("de", "currency:EUR:0"), "#,##0\"\u{a0}€\"");
+    assert_eq!(code("de", "percent:1"), "0.0\"\u{a0}\"%");
+    assert_eq!(code("en", "percent"), "0%");
+    assert_eq!(code("en", "number:2"), "#,##0.00");
+    assert_eq!(code("en", "number"), "#,##0");
+    assert_eq!(code("en", "[Red]0.0;-0.0"), "[Red]0.0;-0.0");
+    // Without a format the marks show the places the numbers have.
+    let p =
+        chart(r#""labels": ["a", "b"], "series": [{"values": [1.25, 2]}], "show_values": true"#);
+    assert!(xml(&p).contains("formatCode=\"#,##0.00\""));
+}
+
+#[test]
+fn forms_go_together_on_two_axes() {
+    let p = chart(
+        r#""kind": "column", "labels": ["a", "b"], "series": [
+            {"name": "n", "values": [5200, 6100]},
+            {"name": "share", "kind": "line", "axis": "secondary", "dash": "dashed", "values": [0.2, 0.3], "labels": true}],
+        "y2_axis": {"format": "percent", "max": 0.5}"#,
+    );
+    let x = xml(&p);
+    assert!(x.contains("<c:barChart>") && x.contains("<c:lineChart>"));
+    assert_eq!(x.matches("<c:valAx>").count(), 2);
+    assert!(x.contains("<a:prstDash val=\"dash\"/>"));
+}
+
+#[test]
+fn the_description_holds_the_numbers() {
+    let p = chart(
+        r#""title": "Umsatz", "labels": ["Q1", "Q2", "Q3"], "series": [{"name": "2026", "values": [1200.5, null, 3]}], "format": "currency:EUR""#,
+    );
+    let shown = p.document().descendants("wp:docPr")[0].clone();
+    assert_eq!(
+        shown.attr("descr"),
+        Some("Umsatz. 2026: Q1 1.200,50\u{a0}€; Q3 3,00\u{a0}€.")
+    );
+    let p = chart(&format!(r#"{TWO}, "alt": "Mine""#));
+    let shown = p.document().descendants("wp:docPr")[0].clone();
+    assert_eq!(shown.attr("descr"), Some("Mine"));
+    // It is cut where it would grow without end.
+    let many: Vec<String> = (0..4000).map(|i| i.to_string()).collect();
+    let names: Vec<String> = (0..4000).map(|i| format!("\"n{i}\"")).collect();
+    let p = chart(&format!(
+        r#""labels": [{}], "series": [{{"values": [{}]}}]"#,
+        names.join(","),
+        many.join(",")
+    ));
+    let shown = p.document().descendants("wp:docPr")[0].clone();
+    let text = shown.attr("descr").unwrap();
+    assert!(text.chars().count() <= 2000 && text.ends_with('…'));
+}
+
+#[test]
+fn a_chart_stands_where_a_picture_does() {
+    let c = format!(r#"{{"type": "chart", {TWO}, "width": "3cm", "height": "2cm"}}"#);
+    let p = document(&format!(
+        r#""content": [["in the ", {c}, " line"],
+          {{"type": "table", "rows": [[{{"content": [{c}]}}]]}},
+          {{"type": "figure", "caption": "One", "content": [{c}]}},
+          {{"type": "chart", {TWO}, "width": "50%", "wrap": "square", "x": "right", "y": 0}}]"#
+    ))
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    p.assert_sound();
+    assert_eq!(p.document().descendants("c:chart").len(), 4);
+    assert_eq!(p.document().descendants("wp:anchor").len(), 1);
+    assert!(p.parts.contains_key("word/charts/chart4.xml"));
+    assert!(
+        p.parts
+            .contains_key("word/embeddings/Microsoft_Excel_Worksheet4.xlsx")
+    );
+}
+
+#[test]
+fn values_come_from_data() {
+    let p = document(
+        r#""data": {"rows": [{"m": "Jan", "v": 3}, {"m": "Feb", "v": 4}], "list": [5, 6]},
+        "content": [{"type": "chart", "labels": ["{{rows.0.m}}", "{{rows.1.m}}"],
+          "series": [{"name": "a", "values": ["{{rows.0.v}}", "{{rows.1.v}}"]}, {"name": "b", "values": "{{list}}"}]}]"#,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let x = xml(&p);
+    assert!(
+        x.contains("<c:v>Feb</c:v>") && x.contains("<c:v>4</c:v>") && x.contains("<c:v>6</c:v>")
+    );
+}
+
+#[test]
+fn mistakes_are_named() {
+    refused(r#""series": []"#, "at least one series");
+    refused(r#""series": [{"values": [1]}]"#, "needs labels");
+    refused(
+        r#""labels": ["a", "b"], "series": [{"values": [1]}]"#,
+        "there are 2 labels but 1 values",
+    );
+    refused(
+        r#""labels": ["a"], "series": [{"values": [1]}, {"name": "b", "values": [2]}]"#,
+        "/content/0/series/0/name: several series need names",
+    );
+    refused(
+        r#""kind": "pie", "labels": ["a"], "series": [{"name": "x", "values": [1]}, {"name": "y", "values": [2]}]"#,
+        "a pie shows one series",
+    );
+    refused(
+        r#""kind": "pie", "labels": ["a", "b"], "series": [{"values": [1, -1]}]"#,
+        "never below zero",
+    );
+    refused(
+        &format!(r#""kind": "pie", {TWO}, "value_axis": {{}}"#),
+        "no axes",
+    );
+    refused(
+        &format!(r#""kind": "pie", {TWO}, "stacked": true"#),
+        "stand on each other",
+    );
+    refused(&format!(r#"{TWO}, "hole": 50"#), "belongs to a \"donut\"");
+    refused(&format!(r#"{TWO}, "smooth": true"#), "belongs to lines");
+    refused(&format!(r#"{TWO}, "format": "curency:EUR""#), "currency");
+    refused(
+        &format!(r#"{TWO}, "format": "numbr:0""#),
+        "not a way to write numbers",
+    );
+    refused(&format!(r#"{TWO}, "format": "currency""#), "needs its code");
+    refused(
+        &format!(r#"{TWO}, "format": "currency:\"x""#),
+        "needs its code",
+    );
+    refused(
+        &format!(r#"{TWO}, "value_axis": {{"min": 3, "max": 2}}"#),
+        "below its end",
+    );
+    refused(
+        &format!(r#"{TWO}, "label_axis": {{"min": 3}}"#),
+        "names on it",
+    );
+    refused(
+        &format!(r#"{TWO}, "value_axis": {{}}, "y_axis": {{}}"#),
+        "given twice",
+    );
+    refused(&format!(r#"{TWO}, "y2_axis": {{}}"#), "no series uses");
+    refused(
+        &format!(r#"{TWO}, "categories": ["a", "b"]"#),
+        "the same as \"labels\"",
+    );
+    refused(&format!(r#"{TWO}, "x": 3"#), "floating chart");
+    refused(&format!(r#"{TWO}, "width": "1mm""#), "half an inch");
+    refused(
+        r#""kind": "scatter", "series": [{"points": [[1, 2, 3]]}]"#,
+        "/content/0/series/0/points/0: a point is written as [x, y]",
+    );
+    refused(
+        r#""labels": ["a"], "series": [{"values": [1e16]}]"#,
+        "too large to be exact",
+    );
+    refused(
+        r#""labels": ["a", "b"], "series": [{"values": [0, 5]}], "value_axis": {"log": 10}"#,
+        "no place for zero",
+    );
+    refused(
+        r#""kind": "bar", "labels": ["a"], "series": [{"name": "x", "values": [1]}, {"name": "y", "kind": "line", "values": [1]}]"#,
+        "go together",
+    );
+    refused(
+        &format!(r#"{TWO}, "labels": {{"position": "above"}}"#).replacen(
+            "\"labels\"",
+            "\"categories\"",
+            1,
+        ),
+        "no place \"above\"",
+    );
+    let long = vec!["1"; 5000].join(",");
+    refused(
+        &format!(r#""kind": "scatter", "series": [{{"values": [{long}], "x": [{long}]}}]"#),
+        "holds at most",
+    );
+}
+
+#[test]
+fn not_in_headers_and_notes() {
+    for rest in [
+        format!(r#""page": {{"header": [{{"type": "chart", {TWO}}}]}}, "content": ["x"]"#),
+        format!(
+            r#""content": [["x", {{"type": "footnote", "content": [{{"type": "chart", {TWO}}}]}}]]"#
+        ),
+    ] {
+        let found = document(&rest).err().unwrap_or_default();
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains("a chart cannot stand in a")),
+            "{found:?}"
+        );
+    }
+}
+
+// ----- charts in files that are changed -----
+
+const BOOK: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+fn workbook(parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut zip = ZipWriter::new();
+    zip.add(
+        "[Content_Types].xml",
+        format!(r#"{HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>"#).as_bytes(),
+    )
+    .unwrap();
+    for (name, text) in parts {
+        zip.add(name, text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap()
+}
+
+/// A file with one chart, whose relationships and workbook are given.
+fn with_chart(title: &str, link: &str, kind: &str, book: &[u8]) -> Vec<u8> {
+    let mut raw = Raw::new(&format!(
+        r#"{}<w:p><w:r><w:drawing><wp:inline><wp:extent cx="900000" cy="900000"/><wp:docPr id="1" name="c"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId7"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+        p("old text {{n}}")
+    ))
+    .link("rId7", "chart", "charts/chart1.xml", false);
+    raw.types = format!(
+        r#"<Default Extension="xlsx" ContentType="{kind}"/><Override PartName="/word/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>"#
+    );
+    let raw = raw
+        .part(
+            "word/charts/chart1.xml",
+            &format!(
+                r#"{HEAD}<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" {NS}><c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>{title}</a:t></a:r></a:p></c:rich></c:tx></c:title></c:chart><c:externalData r:id="rId1"/></c:chartSpace>"#
+            ),
+        )
+        .part(
+            "word/charts/_rels/chart1.xml.rels",
+            &format!(
+                r#"{HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{link}</Relationships>"#
+            ),
+        );
+    let file = raw.file();
+    let mut zip = ZipWriter::new();
+    for entry in read(&file, ZipLimits::default()).unwrap() {
+        zip.add(&entry.name, &entry.data).unwrap();
+    }
+    zip.add("word/embeddings/book.xlsx", book).unwrap();
+    zip.finish().unwrap()
+}
+
+fn own() -> String {
+    format!(r#"<Relationship Id="rId1" Type="{REL}/package" Target="../embeddings/book.xlsx"/>"#)
+}
+
+fn change(file: Vec<u8>) -> Result<Package, Vec<String>> {
+    let mut files = Files::new();
+    files.insert("f.docx", file);
+    let options = Options {
+        files,
+        ..Options::default()
+    };
+    hieratic::render(
+        br#"{"hieratic": 1, "edit": "f.docx", "data": {"n": 1}, "changes": [{"replace": {"old text": "new text"}}, {"fill": true}]}"#,
+        &options,
+    )
+    .map(|bytes| Package::open(&bytes))
+    .map_err(|e| e.problems().iter().map(ToString::to_string).collect())
+}
+
+#[test]
+fn a_file_with_a_chart_is_changed() {
+    let book = workbook(&[("xl/workbook.xml", "<workbook/>")]);
+    let p = change(with_chart("Title", &own(), BOOK, &book)).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(p.text().contains("new text"));
+    // The chart and its numbers are passed on as they were.
+    assert_eq!(p.parts["word/embeddings/book.xlsx"], book);
+    assert!(xml(&p).contains("Title"));
+    // What Hieratic writes itself can be changed as well.
+    let made = hieratic::render(
+        format!(
+            r#"{{"hieratic": 1, "content": ["old text {{{{n}}}}", {{"type": "chart", {TWO}}}]}}"#
+        )
+        .as_bytes(),
+        &Options::default(),
+    )
+    .unwrap();
+    assert!(change(made).is_ok());
+}
+
+#[test]
+fn a_workbook_that_is_more_than_numbers_is_refused() {
+    let plain = workbook(&[("xl/workbook.xml", "<workbook/>")]);
+    let check = |title: &str, link: &str, kind: &str, book: &[u8], piece: &str| {
+        let found = change(with_chart(title, link, kind, book))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            found.len() == 1 && found[0].contains(piece),
+            "expected \"{piece}\" in {found:?}"
+        );
+    };
+    // Numbers from a file elsewhere.
+    let outside = format!(
+        r#"<Relationship Id="rId1" Type="{REL}/oleObject" Target="file:///C:/x.xlsx" TargetMode="External"/>"#
+    );
+    check(
+        "t",
+        &outside,
+        BOOK,
+        &plain,
+        "other than a workbook of its own",
+    );
+    let outside = outside.replace("oleObject", "package");
+    check(
+        "t",
+        &outside,
+        BOOK,
+        &plain,
+        "other than a workbook of its own",
+    );
+    // Something that is not said to be a plain workbook.
+    check(
+        "t",
+        &own(),
+        "application/x-odd",
+        &plain,
+        "other than a workbook of its own",
+    );
+    check(
+        "t",
+        &own(),
+        "application/vnd.ms-excel.sheet.macroEnabled.12",
+        &plain,
+        "macros",
+    );
+    // What the workbook holds.
+    let rels = |kind: &str, target: &str, mode: &str| {
+        format!(
+            r#"{HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/{kind}" Target="{target}"{mode}/></Relationships>"#
+        )
+    };
+    for (name, text, piece) in [
+        ("xl/vbaProject.bin", String::new(), "macros or controls"),
+        (
+            "xl/externalLinks/externalLink1.xml",
+            "<a/>".into(),
+            "from elsewhere",
+        ),
+        ("xl/connections.xml", "<a/>".into(), "from elsewhere"),
+        ("xl/embeddings/x.bin", String::new(), "from elsewhere"),
+        (
+            "xl/_rels/workbook.xml.rels",
+            rels("externalLink", "l.xml", ""),
+            "from elsewhere",
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            rels(
+                "image",
+                "http://evil.example/x.png",
+                r#" TargetMode="External""#,
+            ),
+            "from elsewhere",
+        ),
+        (
+            "xl/worksheets/_rels/s.xml.rels",
+            rels("hyperlink", "file:///c:/x", r#" TargetMode="External""#),
+            "from elsewhere",
+        ),
+    ] {
+        check("t", &own(), BOOK, &workbook(&[(name, &text)]), piece);
+    }
+    check("t", &own(), BOOK, b"no archive", "cannot be read");
+    // A placeholder that stays would be seen by a reader.
+    check(
+        "Sales {{year}}",
+        &own(),
+        BOOK,
+        &plain,
+        "{{year}} in a chart",
+    );
+    // Only charts bring a workbook.
+    let raw = Raw::new(&p("old text"))
+        .link("rId5", "package", "embeddings/book.xlsx", false)
+        .part("word/embeddings/book.xlsx", "x");
+    let found = change(raw.file()).err().unwrap_or_default();
+    assert!(
+        found.len() == 1 && found[0].contains("embedded object"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn workbooks_share_one_limit() {
+    // A workbook that unpacks to far more than the limit of the file.
+    let zeros = " ".repeat(60 << 20);
+    let book = workbook(&[
+        ("xl/a.xml", &zeros),
+        ("xl/b.xml", &zeros),
+        ("xl/c.xml", &zeros),
+    ]);
+    let found = change(with_chart("t", &own(), BOOK, &book))
+        .err()
+        .unwrap_or_default();
+    assert!(
+        found.len() == 1 && found[0].contains("cannot be read"),
+        "{found:?}"
+    );
+}
