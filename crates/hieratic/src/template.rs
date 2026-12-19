@@ -520,7 +520,10 @@ pub struct Template {
     /// The colours and fonts of the theme.
     pub theme_model: Theme,
     /// The table of fonts.
-    pub fonts: Option<String>,
+    pub fonts: Option<Element>,
+    /// The fonts stored in the template, as far as their makers let them
+    /// stand in documents that are worked on.
+    pub stored_fonts: Vec<crate::font::Font>,
     /// The settings.
     pub settings: Option<Element>,
     /// The page setup of the last section.
@@ -546,6 +549,47 @@ pub struct ListStyle {
     pub definition: u32,
     /// The levels, as `w:lvl`.
     pub levels: Vec<Element>,
+}
+
+/// The fonts stored in a file. One that cannot be read, that may not stand
+/// in a new document or that holds only the letters of the old text is left
+/// out, and Word goes by its name as before.
+fn stored_fonts(
+    files: &BTreeMap<String, Vec<u8>>,
+    part: &str,
+    table: &Element,
+) -> Result<Vec<crate::font::Font>, String> {
+    let mut out: Vec<crate::font::Font> = Vec::new();
+    let rels = rels_of(files, part)?;
+    for entry in table.elements().filter(|e| e.name == "w:font") {
+        let faces = entry
+            .elements()
+            .filter(|e| e.name.starts_with("w:embed"))
+            .filter(|e| {
+                !e.attr("w:subsetted")
+                    .is_some_and(|v| v != "0" && v != "false")
+            });
+        for face in faces {
+            if out.len() >= crate::font::MAX_FONTS {
+                return Ok(out);
+            }
+            let font = face.attr("r:id").zip(face.attr("w:fontKey"));
+            let font = font.and_then(|(id, key)| {
+                let rel = rels.iter().find(|r| r.id == id && !r.external)?;
+                let data = files.get(&resolve(part, &rel.target)?)?;
+                crate::font::Font::unscramble(data, key)
+            });
+            let Some(font) = font else { continue };
+            let there = out.iter().any(|f| {
+                crate::font::same(&f.family, &font.family)
+                    && (f.bold, f.italic) == (font.bold, font.italic)
+            });
+            if !there {
+                out.push(font);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The definition behind a list style: the one its list leads to, or the one
@@ -2269,7 +2313,13 @@ impl Template {
             && let Some(mut fonts) = parse(&name)?
         {
             expect_root(&fonts, "w:fonts", "the fonts")?;
-            // Without the stored fonts the part points at nothing.
+            out.stored_fonts = stored_fonts(&files, &name, &fonts)?;
+            // They are written anew: without them the table points at
+            // nothing.
+            each_mut(&mut fonts, &mut |e| {
+                e.children
+                    .retain(|n| !matches!(n, Node::Element(c) if c.name.starts_with("w:embed")));
+            });
             fonts.attrs.retain(|(k, _)| k == "xmlns:w");
             let mut plain = true;
             each(&fonts, |e| {
@@ -2279,15 +2329,8 @@ impl Template {
                         .all(|(k, _)| k.starts_with("w:") || k == "xmlns:w");
                 Ok(())
             })?;
-            // Fonts stored in the template are not carried over.
-            each_mut(&mut fonts, &mut |e| {
-                e.children
-                    .retain(|n| !matches!(n, Node::Element(c) if c.name.starts_with("w:embed")));
-            });
             if plain {
-                let mut text = String::from(xml::DECLARATION);
-                fonts.write(&mut text);
-                out.fonts = Some(text);
+                out.fonts = Some(fonts);
             }
         }
 

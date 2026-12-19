@@ -93,6 +93,10 @@ pub struct Cx {
     pub refs: Vec<(String, String)>,
     /// The pictures the document may name, and their limits.
     pub pictures: Pictures,
+    /// The fonts the document brings along: where, and the family.
+    pub brought_fonts: Vec<(String, String)>,
+    /// The fonts that are named anywhere, in lower case.
+    pub named_fonts: std::collections::BTreeSet<String>,
     /// Whether a figure is being read.
     pub in_figure: bool,
     /// Whether the text a comment is about is being read.
@@ -209,6 +213,8 @@ impl Cx {
             max_output: 128 << 20,
             binds: crate::control::Binds::default(),
             diagrams: Vec::new(),
+            brought_fonts: Vec::new(),
+            named_fonts: std::collections::BTreeSet::new(),
             pictures: Pictures {
                 max_bytes: 32 << 20,
                 max_side: 20_000,

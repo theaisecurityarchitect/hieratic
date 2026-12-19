@@ -420,6 +420,13 @@ fn the_documents_in_the_description_work() {
         assert!(files.insert("letterhead.docx", example("letterhead")));
         assert!(files.insert("order.docx", form.clone()));
         assert!(files.insert("offer.docx", offer.clone()));
+        for (name, look) in [("Example-Regular.ttf", 0x40), ("Example-Bold.ttf", 0x20)] {
+            let font = common::fonts::Made {
+                look,
+                ..common::fonts::Made::new("Example Sans")
+            };
+            assert!(files.insert(name, font.font()));
+        }
         // Other pictures for the ones in the offer.
         if block.contains("new-logo.svg") {
             let read = |name: &str| {

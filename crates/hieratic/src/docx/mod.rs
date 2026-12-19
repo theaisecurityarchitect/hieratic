@@ -96,6 +96,9 @@ pub mod rel {
     /// The font table.
     pub const FONTS: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable";
+    /// A font that travels inside the document.
+    pub const FONT: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/font";
     /// A header.
     pub const HEADER: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header";
@@ -326,6 +329,23 @@ pub fn write(
         doc_rels.add(rel::NUMBERING, "numbering.xml", false);
     }
 
+    // The table of fonts, with those that travel in the file. A font of the
+    // document goes before the same one of its template.
+    let mut font_table = template
+        .and_then(|t| t.fonts.clone())
+        .unwrap_or_else(|| font_table(doc));
+    let mut fonts: Vec<&crate::font::Font> = doc.fonts.0.iter().map(|f| &**f).collect();
+    for font in template.iter().flat_map(|t| &t.stored_fonts) {
+        let own = doc.fonts.0.iter().any(|f| {
+            crate::font::same(&f.family, &font.family)
+                && (f.bold, f.italic) == (font.bold, font.italic)
+        });
+        if !own {
+            fonts.push(font);
+        }
+    }
+    let fonts = crate::font::embed(&mut font_table, &fonts);
+
     // [Content_Types].xml
     let mut ct = Xml::new();
     ct.open(
@@ -364,6 +384,12 @@ pub fn write(
     }
     if !body.charts.is_empty() {
         formats.insert(("xlsx", WORKBOOK));
+    }
+    if !fonts.is_empty() {
+        formats.insert((
+            "odttf",
+            "application/vnd.openxmlformats-officedocument.obfuscatedFont",
+        ));
     }
     for (extension, content_type) in formats {
         ct.empty(
@@ -503,12 +529,20 @@ pub fn write(
             body.even_headers,
             !body.footnotes.items.is_empty(),
             !body.endnotes.items.is_empty(),
+            !fonts.is_empty(),
         )
         .as_bytes(),
     )?;
-    match template.and_then(|t| t.fonts.as_ref()) {
-        Some(fonts) => zip.add("word/fontTable.xml", fonts.as_bytes())?,
-        None => zip.add("word/fontTable.xml", font_table(doc).as_bytes())?,
+    let mut table = String::from(crate::xml::DECLARATION);
+    font_table.write(&mut table);
+    zip.add("word/fontTable.xml", table.as_bytes())?;
+    if !fonts.is_empty() {
+        let mut rels = Rels::default();
+        for (name, font) in &fonts {
+            rels.add(rel::FONT, name, false);
+            zip.add(&format!("word/{name}"), &font.scrambled())?;
+        }
+        zip.add("word/_rels/fontTable.xml.rels", rels.write().as_bytes())?;
     }
     match theme_part {
         Some((xml, _)) => zip.add("word/theme/theme1.xml", xml.as_bytes())?,
@@ -681,6 +715,7 @@ fn settings(
     even_headers: bool,
     footnotes: bool,
     endnotes: bool,
+    fonts: bool,
 ) -> String {
     // What the template says about a setting is written in its place.
     let carry = |x: &mut Xml, name: &str| -> bool {
@@ -707,6 +742,10 @@ fn settings(
     {
         // Without this Word keeps the colour of the paper to itself.
         x.empty("w:displayBackgroundShape", &[]);
+    }
+    if fonts {
+        // Word keeps the fonts then when it saves the file.
+        x.empty("w:embedTrueTypeFonts", &[]);
     }
     if doc.page.two_sided == Some(true) {
         x.empty("w:mirrorMargins", &[]);
@@ -855,28 +894,31 @@ fn fonts(doc: &Document) -> (String, String) {
     (heading.to_owned(), body.to_owned())
 }
 
-fn font_table(doc: &Document) -> String {
+fn font_table(doc: &Document) -> crate::xml::Element {
     let (heading, body) = fonts(doc);
-    let mut x = Xml::new();
-    x.open(
-        "w:fonts",
-        &[(
-            "xmlns:w",
-            "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+    let mut table = crate::xml::Element {
+        name: "w:fonts".to_owned(),
+        attrs: vec![(
+            "xmlns:w".to_owned(),
+            "http://schemas.openxmlformats.org/wordprocessingml/2006/main".to_owned(),
         )],
-    );
-    let mut names = vec![body, heading, "Courier New".to_owned()];
-    names.dedup();
+        children: Vec::new(),
+    };
     let mut seen: Vec<String> = Vec::new();
-    for name in names {
+    for name in [body, heading, "Courier New".to_owned()] {
         if seen.contains(&name) {
             continue;
         }
-        x.open("w:font", &[("w:name", &name)]).close("w:font");
+        table
+            .children
+            .push(crate::xml::Node::Element(crate::xml::Element {
+                name: "w:font".to_owned(),
+                attrs: vec![("w:name".to_owned(), name.clone())],
+                children: Vec::new(),
+            }));
         seen.push(name);
     }
-    x.close("w:fonts");
-    x.finish()
+    table
 }
 
 fn theme(doc: &Document) -> String {

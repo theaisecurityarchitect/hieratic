@@ -74,6 +74,7 @@ hieratic check minutes.json          # lists what is wrong, writes nothing
 | `info` | `title`, `subject`, `author`, `keywords`, `description`, `category`, `company`, `date`. Stored as document properties. No date is stored unless one is given, so that the same input gives the same bytes. `custom` holds properties of your own, see below. |
 | `page` | The page setup, see [Pages](#pages). |
 | `theme` | `body_font`, `heading_font`, the colours `dark1`, `light1`, `dark2`, `light2`, `accent1` to `accent6`, `hyperlink`, `followed_hyperlink`, and a `name`. |
+| `fonts` | Font files that travel inside the document, see [Fonts](#fonts). |
 | `styles` | Styles by name, see [Styles](#styles). |
 | `footnotes`, `endnotes` | How the notes are numbered and where they stand, see [Notes](#notes). |
 | `protect` | What readers may still do: `"read_only"`, `"comments"`, `"tracked_changes"` or `"forms"`. `{"allow": "read_only", "password": "…"}` makes Word ask for a password (1 to 15 characters) before it ends the protection. It keeps a reader from changing the document by accident. It is not a way to keep something secret or unchanged: the text stays readable, and other programs can take the protection out, with or without a password. For secrets see [Passwords](#passwords). |
@@ -96,6 +97,37 @@ shows one in the text. A document has at most 200 of them; a name and a text
 have up to 255 characters, and names that differ only in capital letters are
 one name to Word. Very large and very small numbers are written with an
 exponent, as `1e300`.
+
+### Fonts
+
+A font is named by its family, `"font": "Arial"`, and has to be installed where
+the document is opened. Word takes another one otherwise, and lines and pages
+break elsewhere. A font that travels inside the document is there everywhere:
+
+```json
+{"hieratic": 1,
+ "fonts": ["Example-Regular.ttf", "Example-Bold.ttf"],
+ "theme": {"body_font": "Example Sans"},
+ "content": ["In the font of the house."]}
+```
+
+`fonts` names files that were handed over like a picture. The text goes on
+naming the family, as Word shows it. A font no text names is reported, with the
+name its family has.
+
+- Word takes TrueType fonts (`.ttf`). Fonts with PostScript outlines (most
+  `.otf`), collections, variable fonts and fonts for web pages are refused with a
+  word on what to take instead, and so are names of families longer than 31
+  characters, which Word does not find again.
+- What the maker of the font allows stands in the font, and is kept to: one that
+  may not be embedded, or only in documents that nobody changes any more, is
+  refused. Whether its licence allows passing it on is for you to know.
+- A document takes up to 32 fonts, each of them whole. They count towards the
+  size of the document.
+- Word for Windows shows each face from its own file. Word for Mac shows the
+  letters of the regular face, and makes bold and italic ones from it. When
+  Word saves the document, it stores the other fonts it uses as well, which can
+  make the file larger.
 
 ## Text properties
 
@@ -1381,7 +1413,9 @@ library. The document is written into it:
   style the template lacks comes from Hieratic. From the styles only what
   says how text looks is taken; anything else in that part stays behind.
 - **Theme and fonts.** The colours and fonts of the theme are the
-  template's, so `"color": "accent1"` is the company colour.
+  template's, so `"color": "accent1"` is the company colour. [Fonts](#fonts)
+  stored in the template come along, but for those that hold only some
+  letters or that their maker keeps out of documents that are changed.
 - **Page.** Paper size, margins, gutter, the number of columns of equal
   width and the space between them, and the distances of header and footer
   come from the last section of the template. What `page` says goes on top.
@@ -1403,7 +1437,7 @@ library. The document is written into it:
   the compatibility mode, the language of the theme fonts, decimal sign.
 
 What stays behind: the text of the template, its macros, comments, document
-properties, protection, fonts stored in the file, bullets drawn from
+properties, protection, bullets drawn from
 pictures, and everything else that is not named above.
 
 With a template the looks are the template's. `theme`, text and paragraph

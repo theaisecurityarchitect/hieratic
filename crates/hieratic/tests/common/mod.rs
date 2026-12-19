@@ -2,6 +2,7 @@
 //! tests that look at a finished file.
 #![allow(dead_code)]
 
+pub mod fonts;
 pub mod raw;
 
 use std::collections::{BTreeMap, BTreeSet};

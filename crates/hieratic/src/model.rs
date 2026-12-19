@@ -39,11 +39,12 @@ impl Decode for FontName {
             );
             return None;
         }
+        cx.named_fonts.insert(t.to_lowercase());
         Some(Self(t.to_owned()))
     }
 
     fn schema(_: &mut Defs) -> Value {
-        json!({ "type": "string", "description": "The family name of a font, such as \"Arial\". The font must be installed where the document is opened; Word substitutes another one otherwise." })
+        json!({ "type": "string", "description": "The family name of a font, such as \"Arial\". The font must be installed where the document is opened, or come along with the document (\"fonts\"); Word substitutes another one otherwise." })
     }
 }
 
@@ -6621,6 +6622,8 @@ object! {
         pub page: PageSetup,
         /// The colours and fonts of the theme.
         pub theme: Theme,
+        /// Font files (TrueType) that travel inside the document, by the names they were handed over under, so that it looks the same where they are not installed. In the text a font is named by its family, as always.
+        pub fonts: crate::font::Fonts,
         /// Styles by name.
         pub styles: BTreeMap<String, Style>,
         /// How footnotes are numbered and where they stand.
@@ -7902,6 +7905,7 @@ const DOCUMENT_KEYS: &[&str] = &[
     "info",
     "page",
     "theme",
+    "fonts",
     "styles",
     "footnotes",
     "endnotes",
@@ -8012,6 +8016,20 @@ impl Document {
         cx.key("content", |cx| doc.check_sections(cx));
         cx.check_refs();
         doc.draw_diagrams(cx);
+        // A template can name a font the document does not.
+        if doc.template.is_none() {
+            for (path, family) in std::mem::take(&mut cx.brought_fonts) {
+                if !cx.named_fonts.contains(&family.to_lowercase()) {
+                    cx.error_at(
+                        path,
+                        format!("no text uses the font \"{}\"", shorten(&family)),
+                        Some(format!(
+                            "name it, for example \"theme\": {{\"body_font\": \"{family}\"}}, or leave it out"
+                        )),
+                    );
+                }
+            }
+        }
         // A field names a property that the document has.
         for (path, name) in std::mem::take(&mut cx.property_fields) {
             let lower = name.to_lowercase();

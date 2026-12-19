@@ -34,6 +34,7 @@ pub mod decode;
 pub mod diagram;
 pub mod docx;
 pub mod edit;
+pub mod font;
 mod formfield;
 mod graft;
 mod imagery;

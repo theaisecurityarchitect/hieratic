@@ -33,7 +33,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Boxes, padding, stacks, grids with room between the cells, lists of terms, leaders across a line (the words of Medu; seen in Word)
 - [x] Text boxes, in the text and floating
 - [x] Large first letters (drop caps)
-- [ ] Fonts embedded in the document
+- [x] Fonts embedded in the document, also those of a template (seen in Word for Mac; not yet in Word for Windows)
 
 ## 3. Page
 - [x] Sections with paper size, orientation, margins, columns
@@ -75,7 +75,7 @@ exported to PDF by Word, and the pages looked at.
 
 ## 6. Templates and existing files
 - [x] Company templates: start from a given DOCX or DOTX and use its styles, theme, fonts, lists, page setup, headers and footers with their pictures
-- [ ] Templates: headers and footers that hold charts, diagrams or text boxes with pictures of their own; picture bullets; fonts stored in the template; more than the last section of the template
+- [ ] Templates: headers and footers that hold charts, diagrams or text boxes with pictures of their own; picture bullets; more than the last section of the template
 - [x] Data in a document written as JSON, in the language of Medu and read by its crate `medu-template`: placeholders, calculating, formats by language, `let`, `each`, `if`, components, data and tables from outside (`--data`, `--csv`), `expand`, within limits
 - [x] Change an existing DOCX and leave everything else in it untouched (`edit`, `changes`): fill the placeholders in its text with the same language, repeat rows, paragraphs and whole parts, keep or leave out parts by condition; exchange texts and keep their format
 - [x] Changes that name a place in the file: the text of a bookmark, of a content control by its tag or title (text, choice, tick), of the cells of a table row; rows added and taken out; the text of a paragraph, paragraphs added in the look of another, paragraphs and tables taken out
