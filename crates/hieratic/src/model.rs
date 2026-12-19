@@ -6201,6 +6201,76 @@ keyword! {
     }
 }
 
+object! {
+    /// A protection that says more than what stays allowed.
+    pub struct ProtectSetup {
+        /// What readers may still do.
+        pub allow: Option<Protect>,
+        /// The password Word asks for before it ends the protection: 1 to 15 characters. It keeps nothing secret.
+        pub password: Option<String>,
+    }
+}
+
+/// What readers may still do, and who may change that.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Protection {
+    /// What readers may still do.
+    pub allow: Protect,
+    /// What Word asks for before it ends the protection.
+    pub password: Option<String>,
+}
+
+// The password is not for logs.
+impl std::fmt::Debug for Protection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Protection")
+            .field("allow", &self.allow)
+            .field("password", &self.password.as_ref().map(|_| "…"))
+            .finish()
+    }
+}
+
+impl Decode for Protection {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let Value::Object(map) = v else {
+            return Protect::decode(v, cx).map(|allow| Self {
+                allow,
+                password: None,
+            });
+        };
+        let setup: ProtectSetup = decode_map(map, cx, &[]);
+        if let Some(password) = &setup.password {
+            cx.key("password", |cx| {
+                let most = crate::lock::MAX_PASSWORD;
+                if !(1..=most).contains(&password.encode_utf16().count()) {
+                    cx.error(
+                        format!("the password of a protection has 1 to {most} characters: Word looks at no more"),
+                        None,
+                    );
+                } else if password.chars().any(char::is_control) {
+                    cx.error("the password holds a sign that nobody can type", None);
+                }
+            });
+        }
+        if !map.contains_key("allow") {
+            cx.error_hint(
+                "the protection does not say what stays allowed",
+                "write {\"allow\": \"read_only\", \"password\": \"…\"}",
+            );
+        }
+        Some(Self {
+            allow: setup.allow?,
+            password: setup.password,
+        })
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        let word = Protect::schema(defs);
+        let setup = ProtectSetup::schema(defs);
+        json!({ "anyOf": [word, setup] })
+    }
+}
+
 /// A date and time as Word stores it: `2026-01-31T12:00:00Z`.
 pub fn normal_date(s: &str) -> Option<String> {
     let b = s.as_bytes();
@@ -6433,8 +6503,8 @@ object! {
         pub footnotes: NoteSetup,
         /// How endnotes are numbered and where they stand.
         pub endnotes: NoteSetup,
-        /// What readers may still do: "read_only", "comments", "tracked_changes" or "forms". It carries no password: it keeps honest readers from changing the document by accident, and anyone can switch it off in Word.
-        pub protect: Option<Protect>,
+        /// What readers may still do: "read_only", "comments", "tracked_changes" or "forms". {"allow": "read_only", "password": "…"} makes Word ask for a password before it ends the protection. It keeps readers from changing the document by accident; it is no encryption, and who knows how can take it out.
+        pub protect: Option<Protection>,
         /// Whether Word tracks every change made from now on. With "edit": whether the changes of this request are shown as tracked, so that a reader can accept or reject them; {"author": "Ada Lovelace", "date": "2026-01-31"} says who made them, and when.
         pub track_changes: Option<TrackChanges>,
         /// A Word file to write the document into, by the name it was handed over under: its styles, theme, fonts, lists, page setup, headers and footers are taken over.

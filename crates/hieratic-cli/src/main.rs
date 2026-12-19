@@ -37,6 +37,10 @@ Options:
   --decimal <. or ,>    the sign before the decimal places of numbers in these
                         tables; without it, numbers that could be read in two
                         ways stay texts
+  --password-file <f>   a text file with a password on its only line: render
+                        encrypts the document with it, and a template, a file
+                        to change or one to inspect that is encrypted is
+                        opened with it
   --json                report problems as JSON, for programs; on standard
                         error if the document itself goes to standard output
   -h, --help            show this text
@@ -55,6 +59,7 @@ struct Args {
     data: Option<String>,
     tables: Vec<String>,
     decimal: Option<char>,
+    password: Option<String>,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -67,6 +72,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         data: None,
         tables: Vec::new(),
         decimal: None,
+        password: None,
     };
     let mut it = args.iter();
     let mut only_names = false;
@@ -116,6 +122,20 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                     return Err("--data needs a file name".into());
                 }
                 out.data = Some(name.to_owned());
+            }
+            "--password-file" => {
+                out.password = Some(
+                    it.next()
+                        .ok_or_else(|| format!("{arg} needs a file name"))?
+                        .clone(),
+                );
+            }
+            flag if flag.starts_with("--password-file=") => {
+                let name = &flag["--password-file=".len()..];
+                if name.is_empty() {
+                    return Err("--password-file needs a file name".into());
+                }
+                out.password = Some(name.to_owned());
             }
             "--csv" => out.tables.push(
                 it.next()
@@ -169,6 +189,45 @@ fn read_input(path: &str, limit: usize) -> Result<Vec<u8>, String> {
             .map_err(|e| format!("cannot read {path}: {e}"))?;
     }
     Ok(data)
+}
+
+/// Reads a password from a file, where other users of the computer do not see
+/// it as they would see an argument. A line end after it does not count, nor
+/// does the mark some editors put at the beginning of a file.
+fn read_password(path: &str) -> Result<String, String> {
+    if path == "-" {
+        return Err("--password-file cannot read standard input".into());
+    }
+    let bytes = read_input(path, 4096)?;
+    if bytes.len() > 4096 {
+        return Err(format!("{path} holds more than a password"));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| format!("{path} is not text in UTF-8"))?;
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.contains(char::is_control) {
+        return Err(format!(
+            "{path} has to hold the password alone, on one line and without control characters"
+        ));
+    }
+    if !(1..=office_lock::MAX_PASSWORD).contains(&text.encode_utf16().count()) {
+        return Err(format!(
+            "the password in {path} has to have 1 to {} characters",
+            office_lock::MAX_PASSWORD
+        ));
+    }
+    Ok(text.to_owned())
+}
+
+/// Opens a file that is encrypted; any other stays as it is.
+fn opened(data: Vec<u8>, path: &str, password: Option<&str>) -> Result<Vec<u8>, String> {
+    match password {
+        Some(password) if office_lock::is_locked(&data) => {
+            office_lock::unlock(&data, password).map_err(|e| format!("cannot open {path}: {e}"))
+        }
+        _ => Ok(data),
+    }
 }
 
 /// Reads the data handed over: a JSON file, and tables that are added to
@@ -225,7 +284,11 @@ const MAX_FILES_BYTES: usize = 512 * 1024 * 1024;
 /// its file name. A later file under the same name takes the place of the
 /// earlier one. A file larger than a picture may be is refused unread, and
 /// a path named twice is read once.
-fn load_files(specs: &[String], limits: &Limits) -> Result<hieratic::Files, String> {
+fn load_files(
+    specs: &[String],
+    limits: &Limits,
+    password: Option<&str>,
+) -> Result<hieratic::Files, String> {
     let mut files = hieratic::Files::new();
     let mut read: std::collections::BTreeMap<&str, std::sync::Arc<[u8]>> =
         std::collections::BTreeMap::new();
@@ -279,7 +342,7 @@ fn load_files(specs: &[String], limits: &Limits) -> Result<hieratic::Files, Stri
                         "the files handed over have more than {MAX_FILES_BYTES} bytes together"
                     ));
                 }
-                let data: std::sync::Arc<[u8]> = data.into();
+                let data: std::sync::Arc<[u8]> = opened(data, path, password)?.into();
                 read.insert(path, data.clone());
                 data
             }
@@ -396,7 +459,12 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     if args.decimal.is_some() && args.tables.is_empty() {
         return Err("--decimal goes with --csv".into());
     }
-    options.files = load_files(&args.files, &options.limits)?;
+    if args.password.is_some() && matches!(args.command.as_str(), "schema" | "expand") {
+        return Err(format!("{} takes no password", args.command));
+    }
+    let password = args.password.as_deref().map(read_password).transpose()?;
+    let password = password.as_deref();
+    options.files = load_files(&args.files, &options.limits, password)?;
     options.data = load_data(&args, &options.limits)?;
     let limits: &Limits = &options.limits;
     match args.command.as_str() {
@@ -433,6 +501,11 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             let data = read_input(&input, limits.max_input_bytes)?;
             match hieratic::render(&data, &options) {
                 Ok(bytes) => {
+                    let bytes = match password {
+                        Some(password) => office_lock::lock(&bytes, password)
+                            .map_err(|e| format!("cannot encrypt the document: {e}"))?,
+                        None => bytes,
+                    };
                     if to_stdout {
                         let mut out = std::io::stdout().lock();
                         out.write_all(&bytes)
@@ -472,6 +545,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 return Err("inspect takes one Word file and nothing else".into());
             }
             let file = read_input(&input, limits.max_input_bytes)?;
+            let file = opened(file, &input, password)?;
             match hieratic::inspect(&file, limits) {
                 Ok(found) => {
                     print(&format!("{found:#}\n"))?;

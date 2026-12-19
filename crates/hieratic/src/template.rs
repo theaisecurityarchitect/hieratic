@@ -1829,7 +1829,7 @@ impl Template {
         }
         if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
             return Err(
-                "the template is an old Word file (.doc or .dot) or is protected with a password; save it as .docx or .dotx without a password"
+                "the template is an old Word file (.doc or .dot) or is encrypted with a password; hand over the password with --password-file, or save it as .docx or .dotx without one"
                     .into(),
             );
         }

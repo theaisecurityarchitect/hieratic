@@ -38,6 +38,7 @@ mod graft;
 mod imagery;
 pub mod index;
 pub mod literature;
+mod lock;
 pub mod math;
 pub mod model;
 pub mod numbering;

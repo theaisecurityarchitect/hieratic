@@ -2,7 +2,8 @@
 
 /// `cargo deny` cannot name a folder of this machine as an allowed source,
 /// so this is checked here: everything comes from crates.io, but for the
-/// layer shared with Kheru, and that at one fixed commit.
+/// layer shared with Kheru and the encryption shared with Heseb, each at one
+/// fixed commit.
 #[test]
 fn only_known_sources() {
     let lock = include_str!("../../../Cargo.lock");
@@ -13,7 +14,11 @@ fn only_known_sources() {
             continue;
         }
         let commit = source
-            .strip_prefix("git+file://~/Projekte/kheru?rev=")
+            .strip_prefix("git+file://~/Projekte/")
+            .and_then(|rest| {
+                rest.strip_prefix("kheru?rev=")
+                    .or(rest.strip_prefix("heseb?rev="))
+            })
             .and_then(|rest| rest.split_once('#'));
         assert!(
             commit.is_some_and(|(rev, at)| rev == at && rev.len() == 40),
@@ -21,5 +26,5 @@ fn only_known_sources() {
         );
         shared += 1;
     }
-    assert_eq!(shared, 1);
+    assert_eq!(shared, 2);
 }

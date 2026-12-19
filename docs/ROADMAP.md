@@ -63,7 +63,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Comments with authors, dates, answers and "resolved"
 - [x] Tracked changes in the text: inserted and deleted words
 - [x] Tracked changes of whole paragraphs, lists and tables, of table rows, and of the look of text and paragraphs
-- [ ] Protection with a password
+- [x] Protection with a password, as Word stores it (not a secret: the text stays readable)
 - [x] Content controls in the line: text, choice, combo, date, check box, with title, tag, placeholder and lock
 - [x] Content controls around blocks, also with fixed text around places to fill in; parts and table rows the reader can repeat; controls bound to data that the document carries as XML; the words of empty controls in the language of the document
 - [x] Document properties
@@ -88,5 +88,5 @@ exported to PDF by Word, and the pages looked at.
 
 ## 7. Quality
 - [ ] Accessibility: headings, table headers, alternative text, language (headings, repeated table headers and language are there; a check that reports what is missing is not)
-- [ ] Encryption with a password
+- [x] Encryption with a password, writing and reading (`--password-file`; AES-256 through the crate `office-lock` of Heseb)
 - [ ] A picture test: the pages of the examples compared with kept pictures

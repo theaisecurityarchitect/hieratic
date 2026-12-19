@@ -20,6 +20,8 @@ miniz_oxide = { version = "0.9", default-features = false, features = ["with-all
 # The shared layer of the sibling project Kheru, of which only the charts are
 # used here. Pinned to one commit, taken from the copy on this machine.
 kheru-ooxml = { version = "0.0.1", git = "file://~/Projekte/kheru", rev = "149b49388a354f073dec9071ae4327d877f8637b" }
+# SHA-512 in pure Rust, for the password that ends a protection.
+sha2 = { version = "0.11", default-features = false }
 
 [lints]
 workspace = true

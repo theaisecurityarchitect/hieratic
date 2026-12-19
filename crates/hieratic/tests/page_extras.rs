@@ -370,3 +370,49 @@ fn protection_and_tracking() {
         "read_only",
     );
 }
+
+#[test]
+fn a_protection_can_ask_for_a_password() {
+    let made = |text: &str| {
+        render(&format!(
+            r#"{{"hieratic": 1, "protect": {{"allow": "comments", "password": "open-sesame"}}, "content": ["{text}"]}}"#
+        ))
+    };
+    let read = |p: &common::Package| {
+        let settings = p.xml("word/settings.xml");
+        let e = settings.child("w:documentProtection").unwrap();
+        [
+            "w:edit",
+            "w:cryptAlgorithmSid",
+            "w:cryptSpinCount",
+            "w:hash",
+            "w:salt",
+        ]
+        .map(|k| e.attr(k).unwrap().to_owned())
+    };
+    let (a, b) = (made("one"), made("two"));
+    let (first, second) = (read(&a), read(&b));
+    assert_eq!(first[..3], ["comments", "14", "100000"]);
+    assert_eq!((first[3].len(), first[4].len()), (88, 24));
+    // The same input gives the same file, another text another salt.
+    assert_eq!(first, read(&made("one")));
+    assert_ne!(first[3..], second[3..]);
+    assert!(
+        !a.parts
+            .iter()
+            .any(|(_, d)| d.windows(11).any(|w| w == b"open-sesame"))
+    );
+    let wrong = |protect: &str, says: &str| {
+        refused(
+            &format!(r#"{{"hieratic": 1, "protect": {protect}, "content": []}}"#),
+            says,
+        );
+    };
+    wrong(r#"{"password": "x"}"#, "what stays allowed");
+    wrong(r#"{"allow": "read_only", "password": ""}"#, "1 to 15");
+    wrong(
+        r#"{"allow": "read_only", "password": "1234567890123456"}"#,
+        "1 to 15",
+    );
+    wrong(r#"{"allow": "read_only", "passwort": "x"}"#, "password");
+}

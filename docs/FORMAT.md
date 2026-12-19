@@ -76,7 +76,7 @@ hieratic check minutes.json          # lists what is wrong, writes nothing
 | `theme` | `body_font`, `heading_font`, the colours `dark1`, `light1`, `dark2`, `light2`, `accent1` to `accent6`, `hyperlink`, `followed_hyperlink`, and a `name`. |
 | `styles` | Styles by name, see [Styles](#styles). |
 | `footnotes`, `endnotes` | How the notes are numbered and where they stand, see [Notes](#notes). |
-| `protect` | What readers may still do: `"read_only"`, `"comments"`, `"tracked_changes"` or `"forms"`. It carries no password: it keeps a reader from changing the document by accident, and anyone can switch it off in Word. It is not a way to keep something secret or unchanged. |
+| `protect` | What readers may still do: `"read_only"`, `"comments"`, `"tracked_changes"` or `"forms"`. `{"allow": "read_only", "password": "…"}` makes Word ask for a password (1 to 15 characters) before it ends the protection. It keeps a reader from changing the document by accident. It is not a way to keep something secret or unchanged: the text stays readable, and other programs can take the protection out, with or without a password. For secrets see [Passwords](#passwords). |
 | `track_changes` | `true` makes Word track every change made from now on. With `edit`, the changes of the request themselves are shown as tracked, see [Changes shown as tracked](#changes-shown-as-tracked). |
 | `template` | A Word file to write the document into, see [Templates](#templates). |
 | `data`, `let`, `components` | Values for placeholders, values calculated from them, and pieces to use many times, see [Data](#data). |
@@ -1912,6 +1912,26 @@ drawing carries of itself, which nothing here looks into.
 A part that is changed is written anew from what was read: its text and
 order are the same, but remarks in its XML are not kept, and the way it
 quotes and spaces may differ. A part nothing changes stays byte for byte.
+
+## Passwords
+
+`hieratic render`, `check` and `inspect` take `--password-file <file>`, a text
+file with the password on its only line. `render` encrypts the document with
+it, and a template, a file to change or one to inspect that is encrypted is
+opened with it; files that are not encrypted are read as ever. The password is
+not part of the JSON, and not an argument others could see in a list of
+running programs.
+
+The form is that of a current Office: AES with 256 bits, the password hashed
+100,000 times with SHA-512, and a seal that shows changes. Files encrypted by
+Office 2007 and 2010, which hash with SHA-1, are not opened. A lost password
+cannot be recovered. An encrypted file is different each time it is written,
+because its key is made of random numbers. This is done by the crate
+`office-lock` of Heseb, which programs that use Hieratic as a library call
+themselves, before or after Hieratic.
+
+`"protect"` with a password is something else: it only makes Word ask before
+it ends the protection, see [The document](#the-document).
 
 ## Limits
 

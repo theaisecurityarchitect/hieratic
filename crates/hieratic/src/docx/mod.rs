@@ -498,6 +498,7 @@ pub fn write(
         "word/settings.xml",
         settings(
             doc,
+            &document,
             template,
             body.even_headers,
             !body.footnotes.items.is_empty(),
@@ -675,6 +676,7 @@ pub fn note_props(x: &mut Xml, setup: &crate::model::NoteSetup) {
 
 fn settings(
     doc: &Document,
+    content: &str,
     template: Option<&crate::template::Template>,
     even_headers: bool,
     footnotes: bool,
@@ -717,18 +719,34 @@ fn settings(
     if doc.track_changes.as_ref().is_some_and(|t| t.on) {
         x.empty("w:trackRevisions", &[]);
     }
-    if let Some(protect) = doc.protect {
+    if let Some(protect) = &doc.protect {
         use crate::model::Protect as P;
-        let edit = match protect {
+        let edit = match protect.allow {
             P::ReadOnly => "readOnly",
             P::Comments => "comments",
             P::TrackedChanges => "trackedChanges",
             P::Forms => "forms",
         };
-        x.empty(
-            "w:documentProtection",
-            &[("w:edit", edit), ("w:enforcement", "1")],
-        );
+        let mut attrs = vec![("w:edit", edit), ("w:enforcement", "1")];
+        let rounds = crate::lock::ROUNDS.to_string();
+        let held = protect.password.as_ref().map(|password| {
+            let salt = crate::lock::salt(content.as_bytes());
+            let hash = crate::lock::hash(password, &salt, crate::lock::ROUNDS);
+            (crate::lock::base64(&hash), crate::lock::base64(&salt))
+        });
+        if let Some((hash, salt)) = &held {
+            attrs.extend([
+                ("w:cryptProviderType", "rsaAES"),
+                ("w:cryptAlgorithmClass", "hash"),
+                ("w:cryptAlgorithmType", "typeAny"),
+                // SHA-512.
+                ("w:cryptAlgorithmSid", "14"),
+                ("w:cryptSpinCount", &rounds),
+                ("w:hash", hash),
+                ("w:salt", salt),
+            ]);
+        }
+        x.empty("w:documentProtection", &attrs);
     }
     if !carry(&mut x, "w:defaultTabStop") {
         x.val("w:defaultTabStop", 720);

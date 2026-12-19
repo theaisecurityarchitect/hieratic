@@ -428,3 +428,58 @@ fn inspect_shows_what_a_word_file_holds() {
     assert_eq!(code, 2, "{err}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_password_encrypts_and_opens() {
+    let dir = std::env::temp_dir().join(format!("hieratic-cli-password-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    let (password, wrong, locked) = (path("p.txt"), path("w.txt"), path("locked.docx"));
+    std::fs::write(&password, "\u{feff}Öffne dich\r\n").unwrap();
+    std::fs::write(&wrong, "Bleib zu").unwrap();
+    let args = ["render", "-", "-o", &locked, "--password-file", &password];
+    let (code, _, err) = run(&args, GOOD);
+    assert_eq!(code, 0, "{err}");
+    let bytes = std::fs::read(&locked).unwrap();
+    assert!(bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]));
+    // Not without the password, and not with another one.
+    let (code, _, err) = run(&["inspect", &locked], b"");
+    assert_eq!(code, 1);
+    assert!(err.contains("--password-file"), "{err}");
+    let (code, _, err) = run(&["inspect", &locked, "--password-file", &wrong], b"");
+    assert_eq!(code, 2);
+    assert!(
+        err.contains("does not open") && !err.contains("Bleib"),
+        "{err}"
+    );
+    let (code, out, _) = run(&["inspect", &locked, "--password-file", &password], b"");
+    assert_eq!(code, 0);
+    assert!(String::from_utf8(out).unwrap().contains("Hello"));
+    // A file to change and a template are opened as well.
+    let file = format!("--file=f.docx={locked}");
+    for json in [
+        &br#"{"hieratic": 1, "edit": "f.docx", "changes": [{"replace": {"Hello": "Bye"}}]}"#[..],
+        br#"{"hieratic": 1, "template": "f.docx", "content": ["Bye"]}"#,
+    ] {
+        let key = format!("--password-file={password}");
+        let (code, out, err) = run(&["render", "-", "-o", "-", &file, &key], json);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]));
+        let (code, _, err) = run(&["check", "-", &file], json);
+        assert_eq!(code, 1);
+        assert!(err.contains("encrypted with a password"), "{err}");
+    }
+    for (text, says) in [
+        ("", "1 to 255"),
+        ("a\nb", "alone"),
+        (&*"x".repeat(5000), "more than"),
+    ] {
+        std::fs::write(&wrong, text).unwrap();
+        let (code, _, err) = run(&["render", "-", "-o", "-", "--password-file", &wrong], GOOD);
+        assert_eq!(code, 2);
+        assert!(err.contains(says), "{err}");
+    }
+    let (code, _, _) = run(&["schema", "--password-file", &password], b"");
+    assert_eq!(code, 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
