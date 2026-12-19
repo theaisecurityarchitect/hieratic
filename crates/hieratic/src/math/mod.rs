@@ -6,7 +6,7 @@
 mod parse;
 mod symbols;
 
-pub use parse::parse;
+pub use parse::{as_one, parse, plain};
 
 use crate::values::Color;
 

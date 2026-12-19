@@ -4,6 +4,8 @@
 //! language: there are no definitions, so a formula is never larger than its
 //! text makes it.
 
+use std::borrow::Cow;
+
 use super::symbols::{ACCENTS, ARROWS, COMMANDS, ENVIRONMENTS, NEGATED, OPERATORS, SYMBOLS};
 use super::{
     Alphabet, Class, ColumnAlign, Edge, Formula, Limits, Math, Size, Table, TextStyle, Variant,
@@ -699,6 +701,7 @@ impl Parser {
                         "{" | "}" | "%" | "$" | "&" | "#" | "_" => text.push_str(&name),
                         " " | "," | ";" | ":" | "quad" => text.push(' '),
                         "textbackslash" | "backslash" => text.push('\\'),
+                        "textasciitilde" => text.push('~'),
                         "euro" => text.push('€'),
                         _ => {
                             return wrong_hint(
@@ -1368,4 +1371,153 @@ fn length(s: &str) -> Option<(f64, bool)> {
         _ => return None,
     };
     (w.is_finite() && w.abs() <= 2000.0).then_some((w, points))
+}
+
+/// A number, or a part of a formula, as it stands after `before`: in `x^` and
+/// after a command only the first sign would count without braces.
+pub fn as_one<'t>(before: &str, text: &'t str) -> Cow<'t, str> {
+    let before = before.trim_end();
+    let name = before.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let command = name.len() < before.len() && name.ends_with('\\');
+    if text.chars().nth(1).is_some() && (command || before.ends_with(['^', '_', '}', ']'])) {
+        return format!("{{{text}}}").into();
+    }
+    text.into()
+}
+
+/// A text from the data as it stands in a formula after `before`, so that it
+/// is shown as it is and commands in it mean nothing.
+pub fn plain<'t>(before: &str, text: &'t str) -> Cow<'t, str> {
+    // Which of the open braces hold text. A dollar sign in text begins a
+    // formula, which ends with the next one.
+    let mut open: Vec<bool> = Vec::new();
+    // Whether the innermost braces hold plain characters, such as a colour.
+    let mut raw = false;
+    let mut command = "";
+    let mut rest = before;
+    while let Some(c) = rest.chars().next() {
+        let in_text = open.last().copied().unwrap_or(false);
+        let mut len = c.len_utf8();
+        match c {
+            '\\' => {
+                let name = &rest[1..];
+                let letters = name.bytes().take_while(u8::is_ascii_alphabetic).count();
+                let letters = if letters == 0 {
+                    name.chars().next().map_or(0, char::len_utf8)
+                } else {
+                    letters
+                };
+                command = &name[..letters];
+                len += letters;
+            }
+            '{' => {
+                let text = matches!(
+                    command,
+                    "text"
+                        | "textrm"
+                        | "textnormal"
+                        | "mbox"
+                        | "textup"
+                        | "textbf"
+                        | "textit"
+                        | "emph"
+                        | "texttt"
+                );
+                raw = matches!(
+                    command,
+                    "operatorname" | "textcolor" | "begin" | "end" | "hspace" | "mspace"
+                );
+                open.push(text || in_text);
+                command = "";
+            }
+            '}' => {
+                open.pop();
+                raw = false;
+                command = "";
+            }
+            '$' if in_text => open.push(false),
+            '$' => {
+                open.pop();
+            }
+            '*' | ' ' => {}
+            _ => command = "",
+        }
+        rest = &rest[len..];
+    }
+    let in_text = open.last().copied().unwrap_or(false);
+    // Numbers and names need nothing, and plain characters are read as they
+    // are up to the closing brace.
+    if (raw && !text.contains(['{', '}', '\\']))
+        || text.bytes().all(|b| b.is_ascii_alphanumeric())
+        || (!in_text
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b"+-.".contains(&b)))
+    {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    if !in_text {
+        out.push_str("{\\text{");
+    }
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\textbackslash{}"),
+            '~' => out.push_str("\\textasciitilde{}"),
+            '{' | '}' | '$' | '%' | '#' | '&' | '_' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    if !in_text {
+        out.push_str("}}");
+    }
+    Cow::Owned(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_is_plain_in_formulas() {
+        for (before, text, wanted) in [
+            ("x = ", "12.5", "12.5"),
+            ("x = ", "-3", "-3"),
+            ("x = ", "1.234,50 €", "{\\text{1.234,50 €}}"),
+            ("x_", "a b", "{\\text{a b}}"),
+            ("x = \\text{for ", "a_b $5", "a\\_b \\$5"),
+            ("\\text{if $x = ", "a b", "{\\text{a b}}"),
+            ("\\text{if $x$ is ", "a}b", "a\\}b"),
+            ("\\text {a} + ", "c d", "{\\text{c d}}"),
+            ("\\textcolor{", "#ff0000", "#ff0000"),
+            ("\\textcolor{red}{", "#1", "{\\text{\\#1}}"),
+            (
+                "",
+                "\\frac{1}{2}",
+                "{\\text{\\textbackslash{}frac\\{1\\}\\{2\\}}}",
+            ),
+        ] {
+            assert_eq!(plain(before, text), wanted, "{before}");
+        }
+        // Whatever stands there, it cannot leave its place.
+        let hostile = "}$%#&_~^\\\\{\\frac12 \u{0}\n[]é";
+        for (before, after) in [
+            ("\\frac{", "}{2}"),
+            ("x^", ""),
+            ("\\text{a", "}"),
+            ("\\sqrt[", "]{2}"),
+        ] {
+            let tex = format!("{before}{}{after}", plain(before, hostile));
+            let formula = format!("{:?}", parse(&tex).expect("readable"));
+            assert!(
+                !formula.contains("Fraction { above: Symbol('1'"),
+                "{formula}"
+            );
+        }
+        let tex = format!("\\textcolor{{{}}}{{x}}", plain("\\textcolor{", "red}{y}{"));
+        assert!(parse(&tex).is_err());
+    }
 }

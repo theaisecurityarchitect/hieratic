@@ -26,13 +26,11 @@ mod bound;
 pub mod chart;
 mod charting;
 pub mod control;
-pub mod csv;
 pub mod curve;
 pub mod data;
 pub mod decode;
 pub mod docx;
 pub mod edit;
-pub mod format;
 mod formfield;
 mod graft;
 mod imagery;
@@ -57,6 +55,7 @@ pub mod zip;
 use std::fmt;
 
 pub use decode::Problem;
+pub use medu_template::{csv, format};
 pub use model::Document;
 pub use picture::Files;
 
@@ -230,7 +229,7 @@ pub fn expand(
     data: Option<&serde_json::Value>,
     limits: &Limits,
 ) -> Result<serde_json::Value, Error> {
-    Ok(filled(read_json(json, limits)?, data, limits)?.0)
+    Ok(filled(read_json(json, limits)?, data, limits, deadline(limits))?.0)
 }
 
 /// The document with its data filled in, and the data.
@@ -238,14 +237,14 @@ fn filled(
     value: serde_json::Value,
     data: Option<&serde_json::Value>,
     limits: &Limits,
+    deadline: Option<std::time::Instant>,
 ) -> Result<(serde_json::Value, Option<serde_json::Value>), Error> {
-    match &value {
-        serde_json::Value::Object(map) if data::uses_data(map) || data.is_some() => {
-            let (doc, data) = data::expand(map, data, &limits.data).map_err(Error::Invalid)?;
-            Ok((serde_json::Value::Object(doc), Some(data)))
-        }
-        _ => Ok((value, None)),
+    if value.is_object() && (data::uses_data(&value) || data.is_some()) {
+        let (doc, data) =
+            data::expand(&value, data, limits.data, deadline).map_err(Error::Invalid)?;
+        return Ok((doc, Some(data)));
     }
+    Ok((value, None))
 }
 
 fn parse_until(
@@ -255,7 +254,7 @@ fn parse_until(
     data: Option<&serde_json::Value>,
     deadline: Option<std::time::Instant>,
 ) -> Result<Document, Error> {
-    let (value, data) = filled(read_json(json, limits)?, data, limits)?;
+    let (value, data) = filled(read_json(json, limits)?, data, limits, deadline)?;
     let mut cx = decode::Cx::new(limits.max_depth, limits.max_elements);
     cx.data = data.map(std::sync::Arc::new);
     cx.data_limits = limits.data;

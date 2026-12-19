@@ -8209,7 +8209,6 @@ impl Document {
         let data = cx.data.clone().unwrap_or(empty);
         let limits = cx.data_limits;
         let lang = self.props.lang.as_ref().map_or("en", |l| l.0.as_str());
-        let locale = crate::data::locale_of_lang(lang);
         let mut job = crate::edit::Job::default();
         for (i, change) in changes.iter().enumerate() {
             let path = format!("/changes/{i}");
@@ -8218,7 +8217,7 @@ impl Document {
                 job.fill = Some((
                     crate::edit::Fill {
                         data: &data,
-                        locale,
+                        lang,
                         limits: &limits,
                     },
                     format!("{path}/fill"),

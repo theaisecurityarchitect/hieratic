@@ -250,6 +250,7 @@ fn load_data(args: &Args, limits: &Limits) -> Result<Option<serde_json::Value>, 
     let options = hieratic::csv::CsvOptions {
         decimal: args.decimal,
         delimiter: None,
+        texts: Vec::new(),
     };
     for table in &args.tables {
         let (name, path) = table
@@ -268,8 +269,8 @@ fn load_data(args: &Args, limits: &Limits) -> Result<Option<serde_json::Value>, 
                 limits.max_input_bytes
             ));
         }
-        let rows =
-            hieratic::csv::read(&bytes, options).map_err(|e| format!("--csv {path}: {e}"))?;
+        let rows = hieratic::csv::read(&bytes, options.clone())
+            .map_err(|e| format!("--csv {path}: {e}"))?;
         map.insert(name.to_owned(), rows);
     }
     Ok(data)

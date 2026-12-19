@@ -23,14 +23,12 @@
 //! something. Parts of the file that nothing changes are copied byte for
 //! byte.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
 use crate::data::{DataLimits, Scope, is_a_name};
 use crate::docx::WORKBOOK;
-use crate::format::Locale;
 
 use crate::places::{Places, Step, Story};
 use crate::template::{
@@ -84,8 +82,8 @@ pub struct EditLimits {
 pub struct Fill<'a> {
     /// The values by name.
     pub data: &'a Value,
-    /// The language whose formats numbers and dates take.
-    pub locale: Locale,
+    /// The language whose formats numbers and dates take, as in `lang`.
+    pub lang: &'a str,
     /// What calculating may cost.
     pub limits: &'a DataLimits,
 }
@@ -677,15 +675,15 @@ enum Item {
 }
 
 /// One time a part is written.
-enum Round<'d> {
+enum Round {
     /// As it stands.
     Plain,
     /// For an entry of a list, with its number from 1.
-    Entry(Cow<'d, Value>, usize),
+    Entry(Value, usize),
 }
 
-pub(crate) struct Filler<'d> {
-    scope: Scope<'d>,
+pub(crate) struct Filler {
+    scope: Scope,
     /// Where the change that asks for filling stands in the request.
     path: String,
     pub troubles: Vec<Trouble>,
@@ -735,7 +733,7 @@ fn holds_tags(root: &Element) -> bool {
     false
 }
 
-impl<'d> Filler<'d> {
+impl Filler {
     pub fn trouble(&mut self, trouble: Trouble) {
         let trouble = trouble.at(&self.path);
         if self.troubles.len() < MAX_TROUBLES && !self.troubles.contains(&trouble) {
@@ -907,7 +905,7 @@ impl<'d> Filler<'d> {
     }
 
     /// How often a part is written, and with what entry each time.
-    fn rounds(&mut self, tag: &Tag) -> Vec<Round<'d>> {
+    fn rounds(&mut self, tag: &Tag) -> Vec<Round> {
         self.filled += 1;
         if tag.kind == Kind::If {
             return match self.scope.test(&tag.name) {
@@ -949,7 +947,7 @@ impl<'d> Filler<'d> {
             if let Round::Entry(entry, number) = entry {
                 self.scope.name(&tag.entry, entry);
                 if let Some(index) = &tag.index {
-                    self.scope.name(index, Cow::Owned(Value::from(number)));
+                    self.scope.name(index, Value::from(number));
                 }
             }
             let mut written = body(self, inner.to_vec());
@@ -3882,8 +3880,16 @@ pub fn edit(
     }
     let mut troubles = Vec::new();
     if let Some((fill, path)) = &job.fill {
+        let scope =
+            Scope::new(fill.data, fill.lang, *fill.limits, bounds.deadline).map_err(|fault| {
+                one(Trouble {
+                    path: path.clone(),
+                    message: fault.0,
+                    hint: fault.1,
+                })
+            })?;
         let mut filler = Filler {
-            scope: Scope::new(fill.data, fill.locale, fill.limits),
+            scope,
             path: path.clone(),
             troubles: Vec::new(),
             budget: bounds.max_nodes,

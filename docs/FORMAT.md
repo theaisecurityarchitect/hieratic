@@ -1322,7 +1322,8 @@ anywhere:
 
 A document may carry `data`, and its strings may hold placeholders. The
 layout is written once, the data changes. This is the same small language
-as in Medu, so one set of data serves a PDF and a Word file alike. A
+as in Medu, read by the same code (the crate `medu-template`), so one set of
+data serves a PDF and a Word file alike. A
 document without `data`, `let` or `components`, and without data handed
 over from outside, is never searched for placeholders.
 
@@ -1372,18 +1373,28 @@ lists. A string that is nothing but one placeholder keeps the kind of the
 value: `"columns": "{{cols}}"` may give a list, `"level": "{{n}}"` a number.
 Write `\\{{` for two braces that are meant as text. A value that does not
 exist is an error, unless a default stands in: `{{ note | default:'' }}`.
-The default is the first format after the value. What the data contains is
+What the data contains is
 never read as a placeholder, and in a text it is text: it cannot bring an
 element or a field into the document. A value from the data that looks like
 one, an object with a `type`, is an error where it would stand as content;
-what the document itself hands to a component with `with` may hold elements.
+only the `sources` of a bibliography may be such objects. What the document
+itself hands to a component with `with` may hold elements.
+
+In a formula a text from the data stays a text as well: in
+`"tex": "x = {{name}}"` signs like `\` and `_` in the data are shown as
+they are, and a number such as 12 in `x^{{n}}` stays together. Only where the
+placeholder is the whole formula (`"tex": "{{formula}}"`) is the data read as
+one.
 
 **Calculating.** `+ - * /`, brackets, comparisons (`== != < <= > >=`),
 `and`, `or`, `not`. Numbers are decimal: `0.1 + 0.2` is `0.3`, and rounding
 is commercial. `items.*.price` is the list of all prices; lists can be
 calculated with entry by entry (`items.*.qty * items.*.price`). Functions:
 `sum`, `avg`, `min`, `max`, `count`, `round(value, places)`, `abs`,
-`join(list, ', ')`. `+` also joins two texts. A number is kept with 12
+`join(list, ', ')`. `+` also joins two texts. `round` works on a list entry by
+entry, dividing by zero is an error, and an entry that lacks the field asked
+for is one too, so that no price is forgotten in a sum; in a test, in `count`
+and before a `default` it is left out instead. A number is kept with 12
 decimal places; one that is too large to calculate with (more than 24
 digits) is an error and can be given as a text.
 
@@ -1397,6 +1408,15 @@ digits) is an error and can be given as a text.
 | `{{ 0.19 \| percent }}` | 19% | 19 % |
 | `{{ d \| date }}` (also `date:short`, `medium`, `long`, `full`, `iso`, `date:'DD.MM.YYYY'`) | December 18, 2026 | 18. Dezember 2026 |
 | `upper`, `lower`, `default:value` | | |
+
+`currency:EUR:0` and `percent:1` say how many decimal places there are;
+`currency:EUR:auto` writes more than the two usual ones where an amount has
+them, at most six. A pattern for dates is made of `D` `DD`, `M` `MM` `MMM`
+`MMMM`, `YY` `YYYY` and `ddd` `dddd` for the day of the week; words in it stand
+between apostrophes. Languages known for this are `de`, `en`, `fr`, `es`, `it`,
+`nl`, `pt`, `pl`, `sv`, `da` and `nb`; others are written as in English.
+Countries with ways of their own, such as Austria, Switzerland, Britain,
+Canada or Brazil, are known as well.
 
 **`let`** names values that are calculated once, at the top of the document
 or for every round of an `each`. They may build on each other in any order.

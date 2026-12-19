@@ -91,7 +91,7 @@ fn long_values_in_parts_inside_parts_stop_at_the_limit() {
         .err()
         .unwrap_or_default();
     assert!(
-        found.len() == 1 && found[0].contains("the filled file would be too large"),
+        found.len() == 1 && found[0].contains("would be too large"),
         "{found:?}"
     );
     assert!(
@@ -106,7 +106,7 @@ fn long_values_in_parts_inside_parts_stop_at_the_limit() {
         .err()
         .unwrap_or_default();
     assert!(
-        found.len() == 1 && found[0].contains("the filled file would be too large"),
+        found.len() == 1 && found[0].contains("more than 67108864 bytes"),
         "{found:?}"
     );
 }

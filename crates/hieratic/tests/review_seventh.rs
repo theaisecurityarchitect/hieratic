@@ -737,7 +737,6 @@ fn numbers_and_formats_say_what_is_wrong() {
         ("1 | currency:123", "is not a currency"),
         ("1 | currency:''", "is not a currency"),
         ("1 | currency:'<b>'", "is not a currency"),
-        ("e | default", "default needs the value"),
     ] {
         let found = shown(expression).err().unwrap_or_default();
         assert!(
