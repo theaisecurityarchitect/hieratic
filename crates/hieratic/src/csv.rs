@@ -171,13 +171,13 @@ impl Lines<'_> {
             let mut row = Vec::new();
             loop {
                 let more = self.cell(&mut row)?;
-                if !more {
-                    break;
-                }
                 if row.len() > max_columns {
                     return Err(format!(
                         "line {line} of the table has more than {max_columns} cells"
                     ));
+                }
+                if !more {
+                    break;
                 }
             }
             if row.len() > 1 || row.iter().any(|c| !c.is_empty()) {

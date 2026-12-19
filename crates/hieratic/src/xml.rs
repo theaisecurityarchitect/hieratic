@@ -590,6 +590,23 @@ pub fn parse_bytes(src: &[u8], limits: XmlLimits) -> Result<Element, String> {
         return Err("the XML is stored as UTF-16; only UTF-8 is read".to_owned());
     }
     let s = std::str::from_utf8(src).map_err(|_| "the XML is not UTF-8".to_owned())?;
+    // Read by another table of letters, the same bytes say something else.
+    if let Some(head) = s
+        .trim_start_matches('\u{feff}')
+        .strip_prefix("<?xml")
+        .and_then(|rest| rest.split_once("?>"))
+        .map(|(head, _)| head)
+        && let Some((_, value)) = head.split_once("encoding")
+    {
+        let value = value.trim_start().trim_start_matches('=').trim();
+        let name = value
+            .strip_prefix(['"', '\''])
+            .and_then(|v| v.split(['"', '\'']).next())
+            .unwrap_or_default();
+        if !name.eq_ignore_ascii_case("utf-8") && !name.eq_ignore_ascii_case("us-ascii") {
+            return Err("the XML says it is stored in another way than UTF-8".to_owned());
+        }
+    }
     parse(s, limits)
 }
 

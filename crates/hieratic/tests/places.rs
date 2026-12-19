@@ -679,7 +679,6 @@ fn a_change_says_one_thing() {
         "/changes/0/text: \"text\" needs a place",
     );
     wrong(r#"{"after": 1}"#, "nothing is added");
-    wrong(r#"{"add": []}"#, "nothing is added");
     wrong(
         r#"{"block": 1, "text": "a\u0000b"}"#,
         "holds a sign that cannot be seen",

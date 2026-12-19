@@ -757,15 +757,18 @@ lists. A string that is nothing but one placeholder keeps the kind of the
 value: `"columns": "{{cols}}"` may give a list, `"level": "{{n}}"` a number.
 Write `\\{{` for two braces that are meant as text. A value that does not
 exist is an error, unless a default stands in: `{{ note | default:'' }}`.
-What the data contains is never read as a placeholder, and in a text it is
-text: it cannot bring an element or a field into the document.
+The default is the first format after the value. What the data contains is
+never read as a placeholder, and in a text it is text: it cannot bring an
+element or a field into the document.
 
 **Calculating.** `+ - * /`, brackets, comparisons (`== != < <= > >=`),
 `and`, `or`, `not`. Numbers are decimal: `0.1 + 0.2` is `0.3`, and rounding
 is commercial. `items.*.price` is the list of all prices; lists can be
 calculated with entry by entry (`items.*.qty * items.*.price`). Functions:
 `sum`, `avg`, `min`, `max`, `count`, `round(value, places)`, `abs`,
-`join(list, ', ')`.
+`join(list, ', ')`. `+` also joins two texts. A number is kept with 12
+decimal places; one that is too large to calculate with (more than 24
+digits) is an error and can be given as a text.
 
 **Formats**, by the language of the document (`lang`, such as `en-GB` or
 `de-DE`):
@@ -836,8 +839,9 @@ with its data filled in, without writing a file: the places named in
 problems are places in that document.
 
 Filling in data is bounded: the filled document may consist of 2 000 000
-values and hold 64 MiB of text, and looking up and calculating may take
-50 000 000 steps. It is then checked like any other document, and held to
+values and hold 64 MiB of text, what `let` calculates may hold as much, one
+calculated text is at most 1 MiB long, and looking up and calculating may
+take 50 000 000 steps. It is then checked like any other document, and held to
 all other limits as well.
 
 ## Changing a file
@@ -1001,22 +1005,25 @@ style, and the text the format of the first text that stood there. A line
 end in the text is a line break, a tab a tab. The text is always text: it
 is not read as a placeholder or as markup. A paragraph, a cell, a bookmark
 or a content control that holds more than text, such as a picture, a link, a
-field, a footnote, a comment, a tracked change or a content control inside
-it, is not given a new text, because the new text would wipe that out: the
+field, a formula, a symbol, a footnote, a comment, a tracked change, a
+section break or a content control inside it, is not given a new text, because the new text would wipe that out: the
 change is an error that says what is in the way. Use `replace` to exchange
 only the words.
 
 | Change | What it does |
 | --- | --- |
 | `bookmark`, `text` | Puts the text between the two ends of the bookmark, in place of what stands there. The bookmark stays, so the place can be changed again. Its two ends must lie in one paragraph. An empty bookmark gets the look of the text beside it. |
-| `control`, `text` | Puts the text into every content control that has this tag, or, if none has, this title. A control with a list of choices takes one of them, named by what is shown or by what is stored; a list that also takes other text takes any. The words that ask for input go, and the text looks as text put in by a reader. |
+| `control`, `text` | Puts the text into every content control that has this tag, or, if none has, this title. A control with a list of choices takes one of them, named by what is shown or by what is stored; a list that also takes other text takes any. If it held several paragraphs, one is left, which looks like the first. The words that ask for input go, and the text looks as text put in by a reader. |
 | `control`, `checked` | Ticks a checkbox, or takes the tick away. |
 | `table`, `row`, `cells` | Gives the cells of the row new texts, in their order; `null` leaves a cell as it is, and cells behind the last text are left alone. Cells that are joined count as one. |
-| `table`, `row`, `remove` | Takes the row out. A table keeps at least one row; cells that were joined with a cell of the row downwards stay joined. |
-| `table`, `add`, `after_row` | New rows, each a list of texts. They go behind row `after_row`, at the start with 0, and at the end without it, and look like the row they follow; behind a heading row, like the row below it. Rows added behind the same row stand in the order of the changes. |
+| `table`, `row`, `remove` | Takes the row out. A table keeps at least one row; cells that were joined with a cell of the row downwards stay joined, and keep its text. |
+| `table`, `add`, `after_row` | New rows, each a list of texts. They go behind row `after_row`, at the start with 0, and at the end without it, and look like the row they follow; behind a heading row, like the row below it. Rows added behind the same row stand in the order of the changes. Where cells are joined downwards over the place, they are joined over the new row too, and its text for them is `null`. |
 | `block`, `text` | Gives a paragraph a new text. A table is changed through its rows. |
 | `block`, `remove` | Takes a paragraph or a table out. A paragraph that ends a section, or that keeps two tables apart, stays: give it an empty text instead. |
 | `add`, `after` | New paragraphs: texts, or `{"text": …, "like": n}`. They go behind block `after`, at the start with 0, and at the end without it. A new paragraph looks like the paragraph it follows, or like block `like`: a heading is added by naming a heading. |
+
+The list in `add` may be empty, as it can come from data, and a number may
+stand where a text is meant.
 
 Bookmarks and content controls are found in the text, the headers, the
 footers and the notes. A content control that is locked against changes, or
@@ -1055,14 +1062,19 @@ do:
   for inserting. A field is read as Word reads it, with a tab or a line
   break as a space and with and without what a tracked change deleted; a
   field whose name is worked out by another field is refused, and so are
-  fields that stand more than 32 deep. Fields are known by the English
+  fields that stand more than 32 deep, and fields whose pieces stand in
+  different surroundings, some of which Word may leave out. Fields are known by the English
   names Word usually writes; a field stored under a translated name is
   refused as unknown.
 
+These checks cover every part of the file that holds Word's text language,
+also parts that nothing points at.
+
 A few things are taken out, in every file that is changed: the name of the
 template the file was made from, which Word stores as a path on the machine
-of its author, and the packed copy that an old drawing carries of itself,
-which nothing here looks into. Word does without both.
+of its author; the data source of a mail merge, which is a path or a
+connection to a database (its fields stay); and the packed copy that an old
+drawing carries of itself, which nothing here looks into.
 
 A part that is changed is written anew from what was read: its text and
 order are the same, but remarks in its XML are not kept, and the way it

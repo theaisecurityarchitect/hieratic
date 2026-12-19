@@ -5127,9 +5127,19 @@ const CHANGE_FORMS: &str = "a change is one of: {\"fill\": true}, {\"replace\": 
 /// A text that a change puts into the file: a line end in it is a line
 /// break, a tab a tab.
 fn change_text(v: &Value, cx: &mut Cx) -> Option<String> {
-    let Value::String(text) = v else {
-        cx.expected("a text", v);
-        return None;
+    // A lone placeholder keeps the kind of its value, so a number may
+    // come where a text is meant.
+    let number;
+    let text = match v {
+        Value::String(text) => text,
+        Value::Number(n) => {
+            number = n.to_string();
+            &number
+        }
+        _ => {
+            cx.expected("a text", v);
+            return None;
+        }
     };
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     if text.chars().count() > MAX_REPLACE_NEW {
@@ -5540,10 +5550,9 @@ impl Decode for Changes {
                                     "write {\"after\": 3, \"add\": [\"A new paragraph\"]}",
                                 ),
                             }
-                            if cx.is_ok() && !paragraphs.is_empty() {
+                            // The list may be empty: it can come from data.
+                            if cx.is_ok() {
                                 change.place = Some(Step::AddBlocks { after, paragraphs });
-                            } else if cx.is_ok() && has("add") {
-                                wrong(cx, "nothing is added", "give at least one text in \"add\"");
                             }
                         }
                         None => {}
@@ -5714,7 +5723,7 @@ impl Document {
                 );
             });
         }
-        if !map.contains_key("content") {
+        if map.get("content").is_none_or(Value::is_null) {
             cx.error_hint(
                 "Document needs the property \"content\"",
                 "give the content as \"content\": […], or name a file to change with \"edit\"",
@@ -5810,6 +5819,18 @@ impl Document {
                     Some(format!("write \"hieratic\": {FORMAT_VERSION}")),
                 );
             });
+        }
+        // "null" stands for "not given", and then there is no file or no
+        // change: that must not end in an empty document.
+        for (key, example) in [
+            ("edit", "name the file to change: \"edit\": \"letter.docx\""),
+            ("changes", "say what to do: \"changes\": [{\"fill\": true}]"),
+        ] {
+            if map.get(key).is_some_and(Value::is_null) {
+                cx.key(key, |cx| {
+                    cx.error_hint(format!("\"{key}\" holds nothing"), example);
+                });
+            }
         }
         let Some(edit) = &mut self.edit else {
             return;

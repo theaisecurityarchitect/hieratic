@@ -197,6 +197,11 @@ fn load_data(args: &Args, limits: &Limits) -> Result<Option<serde_json::Value>, 
             .split_once('=')
             .filter(|(name, path)| !name.is_empty() && !path.is_empty())
             .ok_or_else(|| format!("--csv {table} should be written as name=file.csv"))?;
+        if !hieratic::data::is_a_name(name) {
+            return Err(format!(
+                "--csv {table}: \"{name}\" cannot name a value; a name is made of letters, digits and _"
+            ));
+        }
         let bytes = read_input(path, limits.max_input_bytes)?;
         if bytes.len() > limits.max_input_bytes {
             return Err(format!(

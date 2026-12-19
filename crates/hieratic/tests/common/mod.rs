@@ -2,6 +2,8 @@
 //! tests that look at a finished file.
 #![allow(dead_code)]
 
+pub mod raw;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use hieratic::xml::{Element, XmlLimits, parse_bytes};

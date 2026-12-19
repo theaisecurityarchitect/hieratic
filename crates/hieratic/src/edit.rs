@@ -1984,6 +1984,9 @@ fn check_fields(root: &Element, fills: bool) -> Result<(), Trouble> {
                 FieldFault::MadeUpName => {
                     "the file holds a field whose name is worked out by another field"
                 }
+                FieldFault::Torn => {
+                    "the file holds a field whose pieces are spread over different surroundings"
+                }
             },
             REMOVE,
         )
@@ -2187,6 +2190,58 @@ fn refused_kind(kind: &str) -> Option<Trouble> {
     }
 }
 
+/// Whether text in the language of Word documents may stand in bytes that
+/// cannot be read as XML.
+fn may_be_word_text(bytes: &[u8]) -> bool {
+    // Also in two bytes for each letter, and with letters written as
+    // numbers.
+    let text: Vec<u8> = bytes.iter().copied().filter(|b| *b != 0).collect();
+    let start = text
+        .iter()
+        .position(|b| !matches!(b, 0xEF | 0xBB | 0xBF | 0xFF | 0xFE) && !b.is_ascii_whitespace());
+    start.is_some_and(|i| text[i] == b'<')
+        && (text.windows(16).any(|w| w == b"wordprocessingml")
+            || text.windows(2).any(|w| w == b"&#"))
+}
+
+/// Whether a part says anywhere that it speaks the language of Word
+/// documents.
+fn speaks_word(root: &Element) -> bool {
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        if e.attrs.iter().any(|(k, v)| {
+            k.starts_with("xmlns") && v.to_ascii_lowercase().contains("wordprocessingml")
+        }) {
+            return true;
+        }
+        stack.extend(e.elements());
+    }
+    false
+}
+
+/// Takes out of the settings of a file what reaches outside it: the
+/// template it was made from, and the data source of a mail merge.
+fn strip_settings(root: &mut Element) -> bool {
+    let mut stripped = false;
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        let before = e.children.len();
+        e.children.retain(|n| {
+            !matches!(n, Node::Element(e) if matches!(
+                e.name.rsplit(':').next(),
+                Some("attachedTemplate" | "mailMerge")
+            ))
+        });
+        stripped |= e.children.len() != before;
+        for child in &mut e.children {
+            if let Node::Element(child) = child {
+                stack.push(child);
+            }
+        }
+    }
+    stripped
+}
+
 /// A Word file, read and checked.
 struct Opened {
     /// The names of the parts in the order of the package.
@@ -2298,10 +2353,6 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
         }
     }
     let main_rels = read_rels(&main)?;
-    let settings = main_rels
-        .iter()
-        .find(|r| r.kind.ends_with("/settings") && !r.external)
-        .and_then(|r| resolve(&main, &r.target));
     let rels_names: Vec<String> = files
         .keys()
         .filter(|n| n.ends_with(".rels"))
@@ -2366,39 +2417,52 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
             changed.insert(name.clone(), text.into_bytes());
         }
     }
-    if let Some(settings) = &settings
-        && let Some(bytes) = files.get(settings)
-        && bytes.windows(16).any(|w| w == b"attachedTemplate")
-    {
-        let mut root = parse(settings, bytes)?;
-        // Wherever it stands.
-        let mut stack = vec![&mut root];
-        while let Some(e) = stack.pop() {
-            e.children.retain(
-                |n| !matches!(n, Node::Element(e) if e.name.ends_with(":attachedTemplate") || e.name == "attachedTemplate"),
-            );
-            for child in &mut e.children {
-                if let Node::Element(child) = child {
-                    stack.push(child);
-                }
-            }
+    for (name, bytes) in &files {
+        // Every part is looked at, also one that nothing points at, or
+        // that is pointed at in a way only Word understands.
+        if name.ends_with(".rels") || name == "[Content_Types].xml" {
+            continue;
         }
-        let mut text = String::from(xml::DECLARATION);
-        root.write(&mut text);
-        changed.insert(settings.clone(), text.into_bytes());
-    }
-
-    // A part that links to web addresses must use them as links,
-    // whatever its name says about what it holds.
-    for (name, ids) in &addresses {
-        let Some(bytes) = changed.get(name).or_else(|| files.get(name)) else {
+        if bounds
+            .deadline
+            .is_some_and(|d| std::time::Instant::now() >= d)
+        {
+            return Err(one(Trouble::new("reading the file takes too long")));
+        }
+        let first = bytes.iter().find(|b| {
+            !matches!(b, 0 | 0xEF | 0xBB | 0xBF | 0xFF | 0xFE) && !b.is_ascii_whitespace()
+        });
+        let links = addresses.get(name);
+        if first != Some(&b'<') && links.is_none() {
+            continue;
+        }
+        let Ok(mut root) = xml::parse_bytes(bytes, limits()) else {
+            if links.is_some() || may_be_word_text(bytes) {
+                return Err(one(odd_file()));
+            }
             continue;
         };
-        let root = parse(name, bytes)?;
+        let word = speaks_word(&root);
+        if !word && links.is_none() {
+            continue;
+        }
         if !usual_prefixes(&root) {
             return Err(one(odd_file()));
         }
-        check_link_uses(&root, ids).map_err(one)?;
+        if word && strip_settings(&mut root) {
+            let mut text = String::from(xml::DECLARATION);
+            root.write(&mut text);
+            changed.insert(name.clone(), text.into_bytes());
+        }
+        // A part that links to web addresses must use them as links,
+        // whatever its name says about what it holds.
+        if let Some(links) = links {
+            check_link_uses(&root, links).map_err(one)?;
+        }
+        if word {
+            check_fields(&root, false).map_err(one)?;
+            check_content(&root).map_err(one)?;
+        }
     }
 
     // The parts that hold text: the document, its headers, footers and
@@ -2411,13 +2475,15 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
         if rel.external {
             continue;
         }
-        let Some(name) = resolve(&main, &rel.target) else {
+        let ends = |tails: &[&str]| tails.iter().any(|t| rel.kind.ends_with(t));
+        let name = resolve(&main, &rel.target).filter(|n| files.contains_key(n));
+        let Some(name) = name else {
+            // Word may still find it, and show text that was not changed.
+            if ends(&["/header", "/footer", "/footnotes", "/endnotes", "/comments"]) {
+                return Err(one(odd_file()));
+            }
             continue;
         };
-        if !files.contains_key(&name) {
-            continue;
-        }
-        let ends = |tails: &[&str]| tails.iter().any(|t| rel.kind.ends_with(t));
         if ends(&["/header", "/footer", "/footnotes", "/endnotes"]) {
             names.push((name, false));
         } else if ends(&["/comments"]) {

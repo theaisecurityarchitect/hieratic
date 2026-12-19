@@ -195,11 +195,25 @@ fn mark_rows(e: &mut Element, row: &mut usize) {
     }
 }
 
+/// Whether all that stood in a content control was taken out. An empty
+/// one is of no use, and Word may not like it.
+fn emptied(e: &Element) -> bool {
+    matches!(e.name.as_str(), "w:sdt" | "w:customXml" | "w:sdtContent") && {
+        let mut inner = e
+            .elements()
+            .filter(|c| !matches!(c.name.as_str(), "w:sdtPr" | "w:sdtEndPr" | "w:customXmlPr"))
+            .peekable();
+        inner.peek().is_some() && inner.all(|c| c.name == GONE || emptied(c))
+    }
+}
+
 /// Takes the marks out again, and what stands for removed places.
 pub(crate) fn unmark(root: &mut Element) {
     let mut stack = vec![root];
     while let Some(e) = stack.pop() {
         e.attrs.retain(|(k, _)| !k.starts_with('\u{1}'));
+        e.children
+            .retain(|n| !matches!(n, Node::Element(c) if emptied(c)));
         e.children
             .retain(|n| !matches!(n, Node::Element(c) if c.name == GONE));
         stack.extend(e.children.iter_mut().filter_map(el_mut));
@@ -265,14 +279,117 @@ fn more_than_text(e: &Element) -> Option<&'static str> {
             "w:br" if matches!(e.attr("w:type"), Some("page" | "column")) => {
                 "a page break or a column break"
             }
-            _ => {
+            "w:sectPr" => "a section break",
+            "w:sym" => "a symbol",
+            "w:ruby" => "a reading aid",
+            "w:delText" => "deleted text",
+            name if name.starts_with("m:") => "a formula",
+            name if is_mark(name) => continue,
+            name if name.contains("Range") => "the start or the end of a marked range",
+            "w:p"
+            | "w:r"
+            | "w:t"
+            | "w:tab"
+            | "w:br"
+            | "w:cr"
+            | "w:noBreakHyphen"
+            | "w:softHyphen"
+            | "w:lastRenderedPageBreak"
+            | "w:proofErr"
+            | "w:smartTag"
+            | "w:smartTagPr"
+            | "w:customXml"
+            | "w:customXmlPr"
+            | "w:bdo"
+            | "w:dir" => {
+                if e.name == "w:p"
+                    && e.child("w:pPr")
+                        .is_some_and(|p| p.child("w:sectPr").is_some())
+                {
+                    return Some("a section break");
+                }
                 stack.extend(e.elements());
                 continue;
             }
+            _ => "more than plain text",
         };
         return Some(what);
     }
     None
+}
+
+/// A mark between pieces of text that says where something starts or
+/// ends. A new text leaves it there.
+fn is_mark(name: &str) -> bool {
+    matches!(
+        name,
+        "w:bookmarkStart" | "w:bookmarkEnd" | "w:permStart" | "w:permEnd"
+    )
+}
+
+/// A new piece of text in place of what `old` holds, with the marks that
+/// stood in it: those before all of the old text stay before the new one,
+/// those behind it behind.
+///
+/// Marks in the middle of the old text enclose the new one: starts go
+/// before it and ends behind it. Only what starts in the middle and ends
+/// elsewhere, or ends in the middle and started elsewhere, would grow by
+/// that, and stays on its own side.
+fn in_place_of(old: &[&Element], new: Option<Node>) -> Vec<Node> {
+    /// A mark and whether there is text before it.
+    fn marks<'a>(e: &'a Element, seen: &mut usize, out: &mut Vec<(&'a Element, usize)>) {
+        match e.name.as_str() {
+            "w:pPr" | "w:rPr" | "w:tcPr" => {}
+            "w:t" | "w:tab" | "w:br" | "w:cr" | "w:noBreakHyphen" | "w:softHyphen" => *seen += 1,
+            name if is_mark(name) => out.push((e, *seen)),
+            _ => {
+                for child in e.elements() {
+                    marks(child, seen, out);
+                }
+            }
+        }
+    }
+    fn key(e: &Element) -> (bool, &str) {
+        (
+            e.name.starts_with("w:perm"),
+            e.attr("w:id").unwrap_or_default(),
+        )
+    }
+    let mut seen = 0;
+    let mut found = Vec::new();
+    for e in old {
+        marks(e, &mut seen, &mut found);
+    }
+    let is_start = |e: &Element| e.name.ends_with("Start");
+    let starts: BTreeSet<(bool, &str)> = found
+        .iter()
+        .filter(|(e, _)| is_start(e))
+        .map(|(e, _)| key(e))
+        .collect();
+    let ends: BTreeSet<(bool, &str)> = found
+        .iter()
+        .filter(|(e, _)| !is_start(e))
+        .map(|(e, _)| key(e))
+        .collect();
+    let mut before = Vec::new();
+    let mut behind = Vec::new();
+    for (e, at) in &found {
+        let first = if *at == 0 && seen > 0 {
+            true
+        } else if *at == seen {
+            // With no old text at all, the new one goes into what is
+            // marked: between its start and its end.
+            seen == 0 && is_start(e)
+        } else if is_start(e) {
+            ends.contains(&key(e))
+        } else {
+            !starts.contains(&key(e))
+        };
+        if first { &mut before } else { &mut behind }.push(Node::Element((*e).clone()));
+    }
+    before.extend(new);
+    before.extend(behind);
+    before
 }
 
 /// What stands in the way of taking something out, if anything.
@@ -285,21 +402,20 @@ fn held_by_others(e: &Element) -> Option<&'static str> {
             "w:commentRangeStart" | "w:commentRangeEnd" | "w:commentReference" => {
                 return Some("a comment");
             }
-            "w:bookmarkStart" => {
-                starts.insert(e.attr("w:id").unwrap_or_default());
+            "w:bookmarkStart" | "w:permStart" => {
+                starts.insert((e.name.len() - 5, e.attr("w:id").unwrap_or_default()));
             }
-            "w:bookmarkEnd" => {
-                ends.insert(e.attr("w:id").unwrap_or_default());
+            "w:bookmarkEnd" | "w:permEnd" => {
+                ends.insert((e.name.len() - 3, e.attr("w:id").unwrap_or_default()));
             }
-            "w:moveFromRangeStart"
-            | "w:moveFromRangeEnd"
-            | "w:moveToRangeStart"
-            | "w:moveToRangeEnd" => return Some("a tracked move"),
+            name if name.ends_with("RangeStart") || name.ends_with("RangeEnd") => {
+                return Some("a tracked change");
+            }
             _ => {}
         }
         stack.extend(e.elements());
     }
-    (starts != ends).then_some("the start or the end of a bookmark")
+    (starts != ends).then_some("the start or the end of a bookmark or a marked range")
 }
 
 /// The runs of a paragraph in order, without those of paragraphs inside
@@ -381,7 +497,7 @@ fn new_run(props: Option<&Element>, text: &str) -> Option<Node> {
 }
 
 /// Gives a paragraph a new text. The paragraph keeps how it looks, and
-/// the bookmarks that start or end in it.
+/// the marks that stand in it.
 fn set_paragraph_text(
     p: &mut Element,
     text: &str,
@@ -391,31 +507,38 @@ fn set_paragraph_text(
         return Err(what);
     }
     let own = run_look(p);
-    let props = props.or(own.as_ref());
-    let mut starts = Vec::new();
-    let mut ends = Vec::new();
-    let mut stack: Vec<&Element> = p.elements().collect();
-    stack.reverse();
-    while let Some(e) = stack.pop() {
-        match e.name.as_str() {
-            "w:bookmarkStart" => starts.push(Node::Element(e.clone())),
-            "w:bookmarkEnd" => ends.push(Node::Element(e.clone())),
-            _ => {
-                let mut inner: Vec<&Element> = e.elements().collect();
-                inner.reverse();
-                stack.extend(inner);
-            }
-        }
-    }
+    let run = new_run(props.or(own.as_ref()), text);
     let mut children = Vec::new();
     if let Some(ppr) = p.child("w:pPr") {
         children.push(Node::Element(ppr.clone()));
     }
-    children.extend(starts);
-    children.extend(new_run(props, text));
-    children.extend(ends);
+    children.extend(in_place_of(&[&*p], run));
     p.children = children;
     Ok(())
+}
+
+/// Puts one paragraph with a new text in place of all that `e` holds. It
+/// looks as the first one did, and the marks of all of them stay.
+fn one_paragraph(
+    e: &Element,
+    text: &str,
+    props: Option<&Element>,
+) -> Result<Element, &'static str> {
+    if let Some(what) = more_than_text(e) {
+        return Err(what);
+    }
+    let first = e.child("w:p");
+    let own = first.and_then(run_look);
+    let mut children = Vec::new();
+    if let Some(ppr) = first.and_then(|p| p.child("w:pPr")) {
+        children.push(Node::Element(ppr.clone()));
+    }
+    children.extend(in_place_of(&[e], new_run(props.or(own.as_ref()), text)));
+    Ok(Element {
+        name: "w:p".into(),
+        attrs: first.map(|p| p.attrs.clone()).unwrap_or_default(),
+        children,
+    })
 }
 
 /// The cells of a row in order.
@@ -450,20 +573,27 @@ fn rows<'a>(e: &'a Element, out: &mut Vec<&'a Element>) {
     }
 }
 
+/// The ways to the rows of a table, in the order of [`rows`].
+fn row_ways(e: &Element, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+    for (i, child) in e.children.iter().enumerate() {
+        let Some(child) = el(child) else { continue };
+        path.push(i);
+        if child.name == "w:tr" || child.name == GONE {
+            out.push(path.clone());
+        } else if wrapper(&child.name) {
+            row_ways(child, path, out);
+        }
+        path.pop();
+    }
+}
+
 /// Gives a cell a new text: one paragraph that looks as its first did.
 fn set_cell_text(
     tc: &mut Element,
     text: &str,
     props: Option<&Element>,
 ) -> Result<(), &'static str> {
-    if let Some(what) = more_than_text(tc) {
-        return Err(what);
-    }
-    let mut p = tc.child("w:p").cloned().unwrap_or_else(|| Element {
-        name: "w:p".into(),
-        ..Element::default()
-    });
-    set_paragraph_text(&mut p, text, props)?;
+    let p = one_paragraph(tc, text, props)?;
     let mut children = Vec::new();
     if let Some(tcpr) = tc.child("w:tcPr") {
         children.push(Node::Element(tcpr.clone()));
@@ -539,8 +669,9 @@ fn row_like(model: &Element, texts: &[Option<String>]) -> Result<Element, usize>
     })
 }
 
-/// The columns at which the cells of a row start a merge downwards.
-fn merge_starts(row: &Element) -> Vec<usize> {
+/// The cells of a row that start a merge downwards: the column of each,
+/// and what it holds.
+fn merge_starts(row: &Element) -> Vec<(usize, Vec<Node>)> {
     let mut out = Vec::new();
     let mut col = grid_before(row);
     let mut found = Vec::new();
@@ -548,11 +679,72 @@ fn merge_starts(row: &Element) -> Vec<usize> {
     for cell in found {
         let tcpr = cell.child("w:tcPr");
         if tcpr.and_then(|p| val(p, "w:vMerge")) == Some("restart") {
-            out.push(col);
+            let content = cell
+                .children
+                .iter()
+                .filter(|n| !matches!(n, Node::Element(e) if e.name == "w:tcPr"))
+                .cloned()
+                .collect();
+            out.push((col, content));
         }
         col = col.saturating_add(span(tcpr));
     }
     out
+}
+
+/// The columns at which the cells of a row go on with a merge from above,
+/// with how many columns each is wide.
+fn merges_going_on(row: &Element) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut col = grid_before(row);
+    let mut found = Vec::new();
+    cells(row, &mut found);
+    for cell in found {
+        let tcpr = cell.child("w:tcPr");
+        let wide = span(tcpr);
+        if tcpr
+            .and_then(|p| p.child("w:vMerge"))
+            .is_some_and(|m| m.attr("w:val") != Some("restart"))
+        {
+            out.push((col, wide));
+        }
+        col = col.saturating_add(wide);
+    }
+    out
+}
+
+/// Lets the cells of a new row be part of the merges it stands in. Gives
+/// back the number of a cell that was to hold a text but cannot.
+fn join_merges(row: &mut Element, merges: &[(usize, usize)]) -> Result<(), usize> {
+    let mut col = grid_before(row);
+    let mut found = Vec::new();
+    cells_mut(row, &mut found);
+    for (i, cell) in found.into_iter().enumerate() {
+        let wide = span(cell.child("w:tcPr"));
+        if merges.contains(&(col, wide)) {
+            if cell.child("w:p").is_some_and(|p| p.child("w:r").is_some()) {
+                return Err(i + 1);
+            }
+            if cell.child("w:tcPr").is_none() {
+                cell.children.insert(0, empty("w:tcPr"));
+            }
+            if let Some(tcpr) = child_mut(cell, "w:tcPr") {
+                let to = tcpr
+                    .children
+                    .iter()
+                    .rposition(|n| {
+                        matches!(n, Node::Element(e) if matches!(
+                            e.name.as_str(),
+                            "w:cnfStyle" | "w:tcW" | "w:gridSpan" | "w:hMerge"
+                        ))
+                    })
+                    .map_or(0, |i| i + 1);
+                tcpr.children.insert(to, empty("w:vMerge"));
+            }
+        }
+        col = col.saturating_add(wide);
+    }
+    Ok(())
 }
 
 fn grid_before(row: &Element) -> usize {
@@ -569,19 +761,23 @@ fn span(tcpr: Option<&Element>) -> usize {
         .max(1)
 }
 
-/// Lets the cells of a row start the merges that the row above started.
-fn start_merges(row: &mut Element, columns: &[usize]) {
+/// Lets the cells of a row start the merges that the row above started,
+/// and hold what stood there.
+fn start_merges(row: &mut Element, starts: &[(usize, Vec<Node>)]) {
     let mut col = grid_before(row);
     let mut found = Vec::new();
     cells_mut(row, &mut found);
     for cell in found {
         let wide = span(cell.child("w:tcPr"));
-        if columns.contains(&col)
+        if let Some((_, content)) = starts.iter().find(|(c, _)| *c == col)
             && let Some(tcpr) = child_mut(cell, "w:tcPr")
             && let Some(merge) = child_mut(tcpr, "w:vMerge")
             && merge.attr("w:val") != Some("restart")
         {
             set_attr(merge, "w:val", "restart".into());
+            cell.children
+                .retain(|n| matches!(n, Node::Element(e) if e.name == "w:tcPr"));
+            cell.children.extend(content.iter().cloned());
         }
         col = col.saturating_add(wide);
     }
@@ -761,7 +957,9 @@ impl Places {
                 }
                 Err(Trouble::hint(
                     format!("the file has no bookmark \"{}\"", shorten(name)),
-                    if names.is_empty() {
+                    if self.removed {
+                        "it may have stood in a block that an earlier change took out; change the text first".to_owned()
+                    } else if names.is_empty() {
                         "it has no bookmarks at all; set one in Word (Insert, Bookmark)".to_owned()
                     } else {
                         format!("it has: {}", listed(&names))
@@ -846,7 +1044,15 @@ impl Places {
                         "give it an empty text instead: {\"block\": …, \"text\": \"\"}",
                     ));
                 }
-                list[i] = gone(BLOCK, *block);
+                let mut left = gone(BLOCK, *block);
+                // A later change that names the table learns what became
+                // of it.
+                if let (Some(table), Some(left)) =
+                    (e.attr(TABLE).map(str::to_owned), el_mut(&mut left))
+                {
+                    set_attr(left, TABLE, table);
+                }
+                list[i] = left;
                 self.removed = true;
                 Ok(())
             }
@@ -984,16 +1190,16 @@ impl Places {
                     .iter()
                     .skip_while(|r| !std::ptr::eq(**r, e))
                     .skip(1)
-                    .find(|r| r.name == "w:tr")
-                    .and_then(|r| r.attr(ROW).map(str::to_owned));
+                    .position(|r| r.name == "w:tr");
                 if !starts.is_empty()
                     && let Some(next) = next
                 {
-                    let mut below = Vec::new();
-                    find(tbl, ROW, &next, &mut Vec::new(), &mut below);
-                    if let [below] = below.as_slice() {
+                    let mut ways = Vec::new();
+                    row_ways(tbl, &mut Vec::new(), &mut ways);
+                    let here = all.iter().position(|r| std::ptr::eq(*r, e));
+                    if let Some(way) = here.and_then(|here| ways.get(here + 1 + next)) {
                         let mut full = table_path.clone();
-                        full.extend(below);
+                        full.extend(way);
                         if let Some(below) = at_mut(body, &full) {
                             start_merges(below, &starts);
                         }
@@ -1055,6 +1261,12 @@ impl Places {
                     (_, Some(above), None) => *above,
                     _ => return Err(Trouble::new(format!("table {table} has no rows"))),
                 };
+                // Cells that are joined over the place where the new rows
+                // go are joined over the new rows as well.
+                let merges = match below {
+                    Some(below) if anchor.is_some() => merges_going_on(below),
+                    _ => Vec::new(),
+                };
                 let mut new = Vec::with_capacity(new_rows.len());
                 let number = after.unwrap_or(usize::MAX);
                 for texts in new_rows {
@@ -1065,6 +1277,14 @@ impl Places {
                                 texts.len()
                             ),
                             "give at most one text for each cell; cells that are joined count as one",
+                        )
+                    })?;
+                    join_merges(&mut row, &merges).map_err(|cell| {
+                        Trouble::hint(
+                            format!(
+                                "cell {cell} of the new row of table {table} is joined with the cell above it and cannot hold a text of its own"
+                            ),
+                            "give null for that cell",
                         )
                     })?;
                     set_attr(&mut row, AFTER, number.to_string());
@@ -1172,6 +1392,12 @@ impl Places {
             // From the end, so that a control inside another is set
             // before the one around it.
             for path in paths.into_iter().rev() {
+                if let Some(what) = not_for_text(&story.root, &path) {
+                    return Err(Trouble::hint(
+                        format!("the content control \"{}\" stands in {what}", shorten(name)),
+                        "accept or refuse the tracked change in Word first, or change it there",
+                    ));
+                }
                 let Some(sdt) = at_mut(&mut story.root, &path) else {
                     continue;
                 };
@@ -1242,6 +1468,41 @@ fn bookmark_path(e: &Element, name: &str, path: &mut Vec<usize>) -> bool {
     false
 }
 
+/// What a place stands in that takes no plain text, if anything.
+fn not_for_text(root: &Element, path: &[usize]) -> Option<&'static str> {
+    let mut e = root;
+    for &i in path {
+        match e.name.as_str() {
+            "w:del" | "w:moveFrom" => return Some("text that was deleted or moved away"),
+            "w:ruby" => return Some("a reading aid"),
+            name if name.starts_with("m:") => return Some("a formula"),
+            _ => {}
+        }
+        e = el(e.children.get(i)?)?;
+    }
+    None
+}
+
+/// Whether a place stands among the runs of a paragraph, and not among
+/// paragraphs, rows or cells.
+fn among_runs(root: &Element, path: &[usize]) -> bool {
+    let mut inside = false;
+    let mut e = root;
+    for &i in path {
+        inside = match e.name.as_str() {
+            "w:p" => true,
+            "w:sdt" | "w:sdtContent" | "w:customXml" | "w:smartTag" | "w:hyperlink" | "w:ins"
+            | "w:moveTo" | "w:bdo" | "w:dir" | "w:fldSimple" => inside,
+            _ => false,
+        };
+        match e.children.get(i).and_then(el) {
+            Some(next) => e = next,
+            None => return false,
+        }
+    }
+    inside
+}
+
 /// Puts a new text between the two ends of a bookmark. Says whether the
 /// part has the bookmark.
 fn set_bookmark(root: &mut Element, name: &str, text: &str) -> Result<bool, Trouble> {
@@ -1256,6 +1517,13 @@ fn set_bookmark(root: &mut Element, name: &str, text: &str) -> Result<bool, Trou
             "set the bookmark around words of one paragraph, in Word; whole paragraphs are changed with \"block\"",
         )
     };
+    if let Some(what) = not_for_text(root, &path) {
+        return Err(Trouble::hint(
+            format!("the bookmark \"{shown}\" stands in {what}"),
+            "set the bookmark around plain text, in Word",
+        ));
+    }
+    let in_text = among_runs(root, &path);
     let Some((list, i)) = slot(root, &path) else {
         return Err(lost());
     };
@@ -1276,7 +1544,6 @@ fn set_bookmark(root: &mut Element, name: &str, text: &str) -> Result<bool, Trou
     };
     let end = i + 1 + end;
     // What stands between the two: runs of text, and marks that stay.
-    let mut kept = Vec::new();
     let mut props = None;
     for node in &list[i + 1..end] {
         let Some(e) = el(node) else { continue };
@@ -1294,8 +1561,8 @@ fn set_bookmark(root: &mut Element, name: &str, text: &str) -> Result<bool, Trou
                     props = Some(e.child("w:rPr").map(look));
                 }
             }
-            "w:bookmarkStart" | "w:bookmarkEnd" => kept.push(node.clone()),
-            "w:proofErr" | "w:permStart" | "w:permEnd" => {}
+            "w:proofErr" => {}
+            name if is_mark(name) => {}
             "w:p" | "w:tbl" | "w:tr" | "w:tc" | "w:sectPr" => return Err(wide()),
             _ => {
                 let what = more_than_text(&Element {
@@ -1314,14 +1581,6 @@ fn set_bookmark(root: &mut Element, name: &str, text: &str) -> Result<bool, Trou
         }
     }
     // The start must stand among the runs of a paragraph.
-    let in_text = list
-        .iter()
-        .filter_map(el)
-        .any(|e| e.name == "w:r" || e.name == "w:pPr")
-        || !list
-            .iter()
-            .filter_map(el)
-            .any(|e| matches!(e.name.as_str(), "w:p" | "w:tbl" | "w:tr" | "w:tc"));
     if !in_text {
         return Err(wide());
     }
@@ -1337,8 +1596,8 @@ fn set_bookmark(root: &mut Element, name: &str, text: &str) -> Result<bool, Trou
             .and_then(|r| r.child("w:rPr"))
             .map(look),
     };
-    let mut new: Vec<Node> = new_run(props.as_ref(), text).into_iter().collect();
-    new.extend(kept);
+    let old: Vec<&Element> = list[i + 1..end].iter().filter_map(el).collect();
+    let new = in_place_of(&old, new_run(props.as_ref(), text));
     list.splice(i + 1..end, new);
     Ok(true)
 }
@@ -1426,6 +1685,12 @@ fn set_control(
     let Some(pr) = sdt.child("w:sdtPr") else {
         return Err(lost());
     };
+    if sdt.elements().filter(|e| e.name == "w:sdtPr").count() > 1 {
+        return Err(Trouble::hint(
+            format!("the content control \"{shown}\" says twice what it is"),
+            "open the file in Word and save it again",
+        ));
+    }
     if is_locked(pr) {
         return Err(Trouble::hint(
             format!("the content control \"{shown}\" is locked against changes"),
@@ -1494,9 +1759,11 @@ fn set_control(
                 "text" | "rich text" | "date" => {}
                 "choice" | "choice or text" => {
                     let all = choices(pr);
+                    // What the reader sees counts before what is stored.
                     match all
                         .iter()
-                        .find(|(shown, value)| shown == text || value == text)
+                        .find(|(shown, _)| shown == text)
+                        .or_else(|| all.iter().find(|(_, value)| value == text))
                     {
                         Some((shown, value)) => {
                             new_text_value = shown.clone();
@@ -1573,12 +1840,7 @@ fn set_control(
             set_cell_text(cell, &new_text_value, props_ref).map_err(wipes)?;
         }
     } else if has(content, "w:p") || has(content, "w:tbl") {
-        if let Some(what) = more_than_text(content) {
-            return Err(wipes(what));
-        }
-        let mut p = content.child("w:p").cloned().unwrap_or_default();
-        p.name = "w:p".into();
-        set_paragraph_text(&mut p, &new_text_value, props_ref).map_err(wipes)?;
+        let p = one_paragraph(content, &new_text_value, props_ref).map_err(wipes)?;
         content.children = vec![Node::Element(p)];
     } else {
         if let Some(what) = more_than_text(content) {
@@ -1595,7 +1857,7 @@ fn set_control(
                 .map(look)
         };
         let props = props_ref.or(own.as_ref());
-        content.children = new_run(props, &new_text_value).into_iter().collect();
+        content.children = in_place_of(&[&*content], new_run(props, &new_text_value));
     }
     let Some(pr) = child_mut(sdt, "w:sdtPr") else {
         return Err(lost());

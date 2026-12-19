@@ -989,6 +989,37 @@ pub(crate) enum FieldFault {
     Long,
     /// The name of a field is made up, or made longer, by another field.
     MadeUpName,
+    /// The pieces of a field stand in different surroundings, so that a
+    /// reader who leaves some of them out sees another field.
+    Torn,
+}
+
+/// What may stand around the pieces of one field without changing what a
+/// reader sees. Everything else may be left out by Word, such as an
+/// element of a language it does not know, or one of several versions of
+/// the same content.
+fn plain_surroundings(name: &str) -> bool {
+    matches!(
+        name,
+        "w:body"
+            | "w:p"
+            | "w:r"
+            | "w:tbl"
+            | "w:tr"
+            | "w:tc"
+            | "w:sdt"
+            | "w:sdtContent"
+            | "w:customXml"
+            | "w:smartTag"
+            | "w:hyperlink"
+            | "w:fldSimple"
+            | "w:ins"
+            | "w:del"
+            | "w:moveFrom"
+            | "w:moveTo"
+            | "w:bdo"
+            | "w:dir"
+    )
 }
 
 /// The most fields that may stand inside one another.
@@ -1005,6 +1036,7 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
         kept: String,
         deleted: bool,
         done: bool,
+        place: usize,
     }
     fn close(open: Open) -> FieldCode {
         let mut field = open.field;
@@ -1018,29 +1050,39 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
     }
     let mut out = Vec::new();
     let mut open: Vec<Open> = Vec::new();
-    let mut order: Vec<&Element> = Vec::new();
-    let mut stack = vec![root];
-    while let Some(e) = stack.pop() {
-        order.push(e);
-        let kids: Vec<&Element> = e.elements().collect();
-        stack.extend(kids.into_iter().rev());
-    }
-    let add = |open: &mut Vec<Open>, text: &str, deleted: bool| -> Result<(), FieldFault> {
-        let Some(top) = open.last_mut().filter(|o| !o.done) else {
-            return Ok(());
-        };
-        if top.field.code.len() + text.len() > 8192 {
-            return Err(FieldFault::Long);
-        }
-        top.field.code.push_str(text);
-        if deleted {
-            top.deleted = true;
+    // Each element with the number of the surroundings it stands in.
+    let mut order: Vec<(&Element, usize)> = Vec::new();
+    let mut stack = vec![(root, 0)];
+    while let Some((e, place)) = stack.pop() {
+        order.push((e, place));
+        let inner = if plain_surroundings(&e.name) {
+            place
         } else {
-            top.kept.push_str(text);
-        }
-        Ok(())
-    };
-    for e in order {
+            order.len()
+        };
+        let kids: Vec<&Element> = e.elements().collect();
+        stack.extend(kids.into_iter().rev().map(|k| (k, inner)));
+    }
+    let add =
+        |open: &mut Vec<Open>, text: &str, deleted: bool, place: usize| -> Result<(), FieldFault> {
+            let Some(top) = open.last_mut().filter(|o| !o.done) else {
+                return Ok(());
+            };
+            if top.place != place {
+                return Err(FieldFault::Torn);
+            }
+            if top.field.code.len() + text.len() > 8192 {
+                return Err(FieldFault::Long);
+            }
+            top.field.code.push_str(text);
+            if deleted {
+                top.deleted = true;
+            } else {
+                top.kept.push_str(text);
+            }
+            Ok(())
+        };
+    for (e, place) in order {
         match e.name.as_str() {
             "w:fldSimple" => out.push(FieldCode {
                 code: e.attr("w:instr").unwrap_or_default().to_owned(),
@@ -1065,24 +1107,31 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
                         kept: String::new(),
                         deleted: false,
                         done: false,
+                        place,
                     });
                 }
                 Some("separate") => {
                     if let Some(top) = open.last_mut() {
+                        if top.place != place {
+                            return Err(FieldFault::Torn);
+                        }
                         top.done = true;
                     }
                 }
                 Some("end") => {
                     if let Some(top) = open.pop() {
+                        if top.place != place {
+                            return Err(FieldFault::Torn);
+                        }
                         out.push(close(top));
                     }
                 }
                 _ => {}
             },
-            "w:instrText" => add(&mut open, &e.text(), false)?,
-            "w:delInstrText" => add(&mut open, &e.text(), true)?,
+            "w:instrText" => add(&mut open, &e.text(), false, place)?,
+            "w:delInstrText" => add(&mut open, &e.text(), true, place)?,
             "w:tab" | "w:br" | "w:cr" | "w:noBreakHyphen" | "w:softHyphen" => {
-                add(&mut open, " ", false)?;
+                add(&mut open, " ", false, place)?;
             }
             "w:t" | "w:delText" => {
                 let text = e.text();
@@ -1090,7 +1139,7 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
                     && let Some(top) = open.last_mut().filter(|o| !o.done)
                 {
                     top.field.holds_text = true;
-                    add(&mut open, &text, e.name == "w:delText")?;
+                    add(&mut open, &text, e.name == "w:delText", place)?;
                 }
             }
             _ => {}
@@ -1129,6 +1178,9 @@ fn check_fields(root: &Element, what: &str) -> Result<(), String> {
         FieldFault::Long => format!("{what} of the template holds a field that is too long"),
         FieldFault::MadeUpName => format!(
             "{what} of the template holds a field whose name is worked out by another field; such templates are not taken"
+        ),
+        FieldFault::Torn => format!(
+            "{what} of the template holds a field whose pieces are spread over different surroundings; such templates are not taken"
         ),
     })?;
     for field in &codes {

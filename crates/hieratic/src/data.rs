@@ -55,6 +55,8 @@ enum Val<'a> {
     Null,
     Bool(bool),
     Num(Decimal),
+    /// A number with more digits than can be calculated with.
+    Huge,
     Str(Cow<'a, str>),
     /// A list or an object.
     Json(Cow<'a, Value>),
@@ -65,7 +67,7 @@ impl<'a> Val<'a> {
         match v {
             Value::Null => Self::Null,
             Value::Bool(b) => Self::Bool(*b),
-            Value::Number(n) => number_of(n).map_or(Self::Null, Self::Num),
+            Value::Number(n) => number_of(n).map_or(Self::Huge, Self::Num),
             Value::String(s) => Self::Str(Cow::Borrowed(s)),
             other => Self::Json(Cow::Borrowed(other)),
         }
@@ -75,7 +77,7 @@ impl<'a> Val<'a> {
         match v {
             Value::Null => Val::Null,
             Value::Bool(b) => Val::Bool(b),
-            Value::Number(n) => number_of(&n).map_or(Val::Null, Val::Num),
+            Value::Number(n) => number_of(&n).map_or(Val::Huge, Val::Num),
             Value::String(s) => Val::Str(Cow::Owned(s)),
             other => Val::Json(Cow::Owned(other)),
         }
@@ -86,6 +88,7 @@ impl<'a> Val<'a> {
             Self::Null => false,
             Self::Bool(b) => *b,
             Self::Num(n) => !n.is_zero(),
+            Self::Huge => true,
             Self::Str(s) => !s.is_empty(),
             Self::Json(v) => match v.as_ref() {
                 Value::Array(a) => !a.is_empty(),
@@ -100,6 +103,7 @@ impl<'a> Val<'a> {
             Self::Null => "nothing",
             Self::Bool(_) => "true or false",
             Self::Num(_) => "a number",
+            Self::Huge => "a number that is too large",
             Self::Str(_) => "text",
             Self::Json(v) if v.is_array() => "a list",
             Self::Json(_) => "an object",
@@ -112,13 +116,15 @@ impl<'a> Val<'a> {
             Self::Str(s) => {
                 Decimal::parse(s).ok_or_else(|| format!("\"{}\" is not a number", clip(s)))
             }
+            Self::Huge => Err(TOO_LARGE.into()),
             other => Err(format!("expected a number, found {}", other.kind())),
         }
     }
 
     fn into_json(self) -> Value {
         match self {
-            Self::Null => Value::Null,
+            // A number that is too large never leaves "evaluate".
+            Self::Null | Self::Huge => Value::Null,
             Self::Bool(b) => Value::Bool(b),
             Self::Num(n) => json_number(n),
             Self::Str(s) => Value::String(s.into_owned()),
@@ -127,9 +133,38 @@ impl<'a> Val<'a> {
     }
 }
 
+const TOO_LARGE: &str =
+    "the number is too large to calculate with; write it as a text in the data to show it as it is";
+
+/// The longest text an expression may make.
+const MAX_TEXT: usize = 1024 * 1024;
+
+/// How much a value holds, in steps of work: its parts and its text.
+fn weigh(v: &Value) -> usize {
+    let mut stack = vec![v];
+    let mut total = 0_usize;
+    while let Some(v) = stack.pop() {
+        total += 1;
+        match v {
+            Value::String(s) => total += s.len() / 16,
+            Value::Array(a) => stack.extend(a),
+            Value::Object(o) => {
+                for (k, v) in o {
+                    total += k.len() / 16;
+                    stack.push(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    total
+}
+
 fn number_of(n: &serde_json::Number) -> Option<Decimal> {
     if let Some(i) = n.as_i64() {
         Some(Decimal::from_int(i))
+    } else if let Some(u) = n.as_u64() {
+        Decimal::parse(&u.to_string())
     } else {
         Decimal::from_f64(n.as_f64()?).ok()
     }
@@ -140,7 +175,18 @@ pub(crate) fn json_number(n: Decimal) -> Value {
     if let Ok(i) = text.parse::<i64>() {
         return Value::from(i);
     }
+    if let Ok(u) = text.parse::<u64>() {
+        return Value::from(u);
+    }
     serde_json::Number::from_f64(n.to_f64()).map_or(Value::Null, Value::Number)
+}
+
+/// Refuses a number that is too large: without it, it would vanish.
+fn checked(v: Val<'_>) -> Result<Val<'_>, String> {
+    match v {
+        Val::Huge => Err(TOO_LARGE.into()),
+        other => Ok(other),
+    }
 }
 
 fn clip(s: &str) -> String {
@@ -531,6 +577,8 @@ struct Expander<'a> {
     nodes: usize,
     bytes: usize,
     work: usize,
+    /// What the calculated values in force hold, see [`Self::keep`].
+    kept: usize,
     depth: usize,
     path: Vec<String>,
     problems: Vec<Problem>,
@@ -555,6 +603,7 @@ impl<'a> Expander<'a> {
             nodes: 0,
             bytes: 0,
             work: 0,
+            kept: 0,
             depth: 0,
             path: Vec::new(),
             problems: Vec::new(),
@@ -603,6 +652,24 @@ impl<'a> Expander<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// A calculated value that gets a name and stays in memory. All of
+    /// them together hold no more than the filled document may.
+    fn keep(&mut self, value: Val<'a>) -> Result<Value, Fail> {
+        let size = match &value {
+            Val::Json(v) => weigh(v),
+            Val::Str(s) => 1 + s.len() / 16,
+            _ => 1,
+        };
+        self.spend(size)?;
+        self.kept = self.kept.saturating_add(size);
+        if self.kept > self.limits.max_nodes {
+            return Err(Fail::Other(
+                "the calculated values hold more than a document may".into(),
+            ));
+        }
+        Ok(value.into_json())
     }
 
     /// Counts a value of the result against the budget.
@@ -675,6 +742,7 @@ impl<'a> Expander<'a> {
         match start {
             Cow::Borrowed(v) => self.walk(v, &segs[1..], first),
             Cow::Owned(v) => {
+                self.spend(weigh(&v))?;
                 // A loop variable that was itself calculated: its parts are
                 // copied out.
                 let found = self.walk(&v, &segs[1..], first)?;
@@ -713,7 +781,11 @@ impl<'a> Expander<'a> {
                     let rest = &segs[i + 1..];
                     let mut out = Vec::with_capacity(a.len().min(1024));
                     for item in a {
-                        out.push(self.walk(item, rest, name)?.into_json());
+                        let found = self.walk(item, rest, name)?;
+                        if let Val::Json(v) = &found {
+                            self.spend(weigh(v))?;
+                        }
+                        out.push(checked(found)?.into_json());
                     }
                     return Ok(Val::Json(Cow::Owned(Value::Array(out))));
                 }
@@ -736,7 +808,7 @@ impl<'a> Expander<'a> {
                 }
             }
         }
-        Ok(Val::from_json(v))
+        Ok(checked(Val::from_json(v))?)
     }
 
     // ---- calculating
@@ -762,6 +834,13 @@ impl<'a> Expander<'a> {
                         if *op == "+"
                             && let (Val::Str(x), Val::Str(y)) = (&left, &right)
                         {
+                            let size = x.len() + y.len();
+                            if size > MAX_TEXT {
+                                return Err(Fail::Other(
+                                    "\"+\" gives more than 1 MB of text".into(),
+                                ));
+                            }
+                            self.spend(size / 16)?;
                             return Ok(Val::Str(Cow::Owned(format!("{x}{y}"))));
                         }
                         self.arithmetic(op, &left, &right)?
@@ -983,10 +1062,11 @@ impl<'a> Expander<'a> {
                         out.push_str(&sep);
                     }
                     out.push_str(&self.display(&Val::from_json(item))?);
-                    if out.len() > 1024 * 1024 {
+                    if out.len() > MAX_TEXT {
                         return Err(Fail::Other("join() gives more than 1 MB of text".into()));
                     }
                 }
+                self.spend(out.len() / 16)?;
                 Ok(Val::Str(Cow::Owned(out)))
             }
             other => Err(Fail::Other(format!(
@@ -1006,6 +1086,7 @@ impl<'a> Expander<'a> {
             Val::Null => String::new(),
             Val::Bool(b) => b.to_string(),
             Val::Num(n) => n.to_string(),
+            Val::Huge => return Err(Fail::Other(TOO_LARGE.into())),
             Val::Str(s) => s.to_string(),
             Val::Json(_) => {
                 return Err(Fail::Other(format!(
@@ -1045,6 +1126,22 @@ impl<'a> Expander<'a> {
             }
         };
         let text = |s: String| Val::Str(Cow::Owned(s));
+        let takes = match filter.name.as_str() {
+            "upper" | "lower" => 0,
+            "currency" => 2,
+            _ => 1,
+        };
+        if filter.args.len() > takes {
+            return Err(Fail::Other(format!(
+                "\"{}\" takes {}",
+                filter.name,
+                match takes {
+                    0 => "no value after it",
+                    1 => "one value after it",
+                    _ => "two values after it",
+                }
+            )));
+        }
         Ok(match filter.name.as_str() {
             "default" => {
                 if matches!(value, Val::Null) || matches!(&value, Val::Str(s) if s.is_empty()) {
@@ -1098,6 +1195,12 @@ impl<'a> Expander<'a> {
                     )));
                 };
                 let style = arg_text(0).unwrap_or_else(|| "long".into());
+                if !Locale::is_date_style(&style) {
+                    return Err(Fail::Other(format!(
+                        "there is no way of writing dates named \"{}\"; there are short, medium, long, full, iso, and patterns such as 'DD.MM.YYYY'",
+                        clip(&style)
+                    )));
+                }
                 text(self.locale.date(date, &style))
             }
             "upper" => text(self.display(&value)?.to_uppercase()),
@@ -1407,6 +1510,7 @@ impl<'a> Expander<'a> {
                 return;
             }
             let before = self.scope.len();
+            let kept = self.kept;
             self.scope.push((name.to_owned(), entry));
             if let Some(index) = index {
                 self.scope
@@ -1414,11 +1518,11 @@ impl<'a> Expander<'a> {
             }
             let mut failed = false;
             for (key, expr) in &lets {
-                match self.at("let", |e| e.at(key, |e| e.evaluate(expr))) {
-                    Ok((value, _)) => {
-                        self.scope
-                            .push(((*key).clone(), Cow::Owned(value.into_json())));
-                    }
+                let value = self.at("let", |e| {
+                    e.at(key, |e| e.evaluate(expr).and_then(|(v, _)| e.keep(v)))
+                });
+                match value {
+                    Ok(value) => self.scope.push(((*key).clone(), Cow::Owned(value))),
                     Err(fail) => {
                         self.at("let", |e| e.at(key, |e| e.report(fail)));
                         failed = true;
@@ -1432,6 +1536,7 @@ impl<'a> Expander<'a> {
             }
             self.body("content", map.get("content"), out);
             self.scope.truncate(before);
+            self.kept = kept;
         }
     }
 
@@ -1734,6 +1839,7 @@ pub fn expand(
     }
     let locale = locale_of(doc);
     let mut work = 0;
+    let mut kept = 0;
     // Calculated values join the data, one after the other.
     match doc.get("let") {
         None | Some(Value::Null) => {}
@@ -1759,12 +1865,14 @@ pub fn expand(
                 let mut expander = Expander::new(&data, None, locale, limits);
                 expander.work = work;
                 expander.path = vec!["let".to_owned(), name.clone()];
-                let result = expander.evaluate(expr).map(|(v, _)| v.into_json());
+                expander.kept = kept;
+                let result = expander.evaluate(expr).and_then(|(v, _)| expander.keep(v));
                 if let Err(fail) = result {
                     expander.report(fail);
                     return Err(expander.problems);
                 }
                 work = expander.work;
+                kept = expander.kept;
                 let Value::Object(map) = data else {
                     unreachable!("built as an object above")
                 };
@@ -1785,6 +1893,7 @@ pub fn expand(
     let data = Value::Object(merged);
     let mut expander = Expander::new(&data, components, locale, limits);
     expander.work = work;
+    expander.kept = kept;
     let mut out = Map::new();
     for (key, value) in doc {
         if key == "data" || key == "components" || key == "let" {
@@ -2207,5 +2316,82 @@ mod tests {
             let doc = json!({"data": {"x": [[1]]}, "content": [format!("{{{{{expr}}}}}")]});
             assert!(fill(doc).is_err(), "{expr}");
         }
+    }
+
+    #[test]
+    fn calculated_text_is_bounded() {
+        // A text that doubles with every value: a gigabyte from a kilobyte.
+        let mut lets = Map::new();
+        lets.insert("a0".into(), json!("s + s"));
+        for i in 1..40 {
+            lets.insert(format!("a{i}"), json!(format!("a{} + a{}", i - 1, i - 1)));
+        }
+        let problem = first_problem(json!({
+            "data": {"s": "x"}, "let": lets, "content": ["{{count(a39)}}"]
+        }));
+        assert!(problem.message.contains("1 MB"), "{}", problem.message);
+        // Copies of a large list, under a hundred names.
+        let mut lets = Map::new();
+        for i in 0..100 {
+            lets.insert(format!("c{i}"), json!("list"));
+        }
+        let list: Vec<u32> = (0..50_000).collect();
+        let problem = first_problem(json!({
+            "data": {"list": list}, "let": lets, "content": ["{{count(c9)}}"]
+        }));
+        assert!(
+            problem.message.contains("more than a document may"),
+            "{}",
+            problem.message
+        );
+    }
+
+    #[test]
+    fn numbers_do_not_vanish() {
+        for source in [
+            "{{n}}",
+            "{{n}} pieces",
+            "{{l.*}}",
+            "{{join(l)}}",
+            "{{sum(l)}}",
+        ] {
+            let problem = first_problem(json!({
+                "data": {"n": 1e30, "l": [1e30]}, "content": [source]
+            }));
+            assert!(
+                problem.message.contains("too large"),
+                "{source}: {}",
+                problem.message
+            );
+        }
+        let out = ok(json!({
+            "data": {"u": u64::MAX, "tiny": 1e-30, "third": 0.333_333_333_333_333_3},
+            "content": ["{{u}}", "{{u}}!", "{{tiny}}!", "{{third}}!"]
+        }));
+        assert_eq!(
+            out["content"],
+            json!([u64::MAX, "18446744073709551615!", "0!", "0.333333333333!"])
+        );
+    }
+
+    #[test]
+    fn formats_are_strict() {
+        for source in [
+            "{{d | date:nope}}",
+            "{{d | date:long:short}}",
+            "{{d | upper:1}}",
+            "{{t | date}}",
+            "{{n | number:2:3}}",
+        ] {
+            let filled = fill(json!({
+                "data": {"d": "2026-12-18", "t": "2026-12-18T99:99", "n": 1}, "content": [source]
+            }));
+            assert!(filled.is_err(), "{source}");
+        }
+        let out = ok(json!({
+            "lang": "es-ES",
+            "data": {"d": "2026-12-18T09:30:00+01:00"}, "content": ["{{d | date:'D de MMMM'}}"]
+        }));
+        assert_eq!(out["content"], json!(["18 de diciembre"]));
     }
 }
