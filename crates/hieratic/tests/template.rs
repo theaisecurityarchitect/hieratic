@@ -654,3 +654,87 @@ fn files_written_another_way_are_told_so() {
         Some("12240")
     );
 }
+
+#[test]
+fn list_styles_of_the_template_are_used_by_name() {
+    let options = |file: &[u8]| {
+        let mut files = hieratic::Files::new();
+        files.insert("t.docx", file.to_vec());
+        hieratic::Options {
+            files,
+            ..hieratic::Options::default()
+        }
+    };
+    let template = hieratic::render(
+        r#"{"hieratic": 1, "styles": {
+            "Clauses": {"kind": "list", "levels": [{"numbering": "§ 1"}, {"numbering": "(a)"}]}},
+            "content": []}"#
+            .as_bytes(),
+        &options(b""),
+    )
+    .unwrap();
+    // A paragraph style tied to the second level, as company templates do.
+    let template = common::in_part(&template, "word/numbering.xml", |text| {
+        let at = text.rfind("(%2)").unwrap();
+        let at = text[..at].rfind("<w:lvlText").unwrap();
+        format!("{}<w:pStyle w:val=\"Quote\"/>{}", &text[..at], &text[at..])
+    });
+    let made = |content: &str| {
+        let json = format!(r#"{{"hieratic": 1, "template": "t.docx", "content": {content}}}"#);
+        hieratic::render(json.as_bytes(), &options(&template))
+    };
+    let file = made(
+        r#"[{"type": "enum", "style": "Clauses", "items": ["a", ["b", {"type": "enum", "items": ["c"]}]]},
+            {"type": "enum", "style": "Clauses", "start": 4, "items": ["d"]}]"#,
+    )
+    .unwrap();
+    let p = common::Package::open(&file);
+    p.assert_sound();
+    let numbering = p.xml("word/numbering.xml");
+    let clauses: Vec<_> = numbering
+        .elements()
+        .filter(|e| e.name == "w:abstractNum" && e.child("w:styleLink").is_some())
+        .collect();
+    assert_eq!(clauses.len(), 1);
+    let id = clauses[0].attr("w:abstractNumId").unwrap();
+    let document = p.document();
+    let used: Vec<(String, String, String)> = document
+        .descendants("w:p")
+        .iter()
+        .filter_map(|p| {
+            let pr = p.child("w:pPr")?;
+            let num = pr.child("w:numPr")?;
+            let val = |e: Option<&hieratic::xml::Element>| {
+                e.and_then(|e| e.attr("w:val"))
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            Some((
+                val(num.child("w:numId")),
+                val(num.child("w:ilvl")),
+                val(pr.child("w:pStyle")),
+            ))
+        })
+        .collect();
+    assert_eq!(used.len(), 4);
+    assert_eq!(used[0].0, used[1].0);
+    assert_ne!(used[0].0, used[3].0);
+    assert_eq!((used[2].1.as_str(), used[2].2.as_str()), ("1", "Quote"));
+    // Each list leads to the definition of the template and begins anew.
+    for (list, start) in [(&used[0].0, "1"), (&used[3].0, "4")] {
+        let num = numbering
+            .elements()
+            .find(|e| e.name == "w:num" && e.attr("w:numId") == Some(list.as_str()))
+            .unwrap();
+        assert_eq!(
+            num.child("w:abstractNumId").unwrap().attr("w:val"),
+            Some(id)
+        );
+        let first = num.descendants("w:startOverride");
+        assert_eq!(first[0].attr("w:val"), Some(start));
+    }
+    let e = made(r#"[{"type": "paragraph", "style": "Clauses", "text": "x"}]"#).unwrap_err();
+    assert!(e.problems()[0].to_string().contains("is a list style"));
+    let e = made(r#"[{"type": "list", "style": "Nothing", "items": ["x"]}]"#).unwrap_err();
+    assert!(e.problems()[0].to_string().contains("no style named"));
+}

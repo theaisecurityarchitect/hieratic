@@ -24,7 +24,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Paragraph, character and table styles as real Word styles; built-in styles changed by name; inheritance
 - [x] Themes with colours and fonts
 - [x] List styles with the look of their marks; table styles with stripes, header, last row and outer columns as conditional formats
-- [ ] List styles of a template
+- [x] List styles of a template
 - [x] Emphasis, colours, highlighting, sub- and superscript, small capitals, spacing, language, right-to-left text
 - [x] Alignment, indents, spacing, tabs with leaders, borders, shading, keeping together, widow control
 - [x] Headings with numbering in several levels; bulleted, numbered and mixed lists with restarts

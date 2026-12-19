@@ -511,6 +511,8 @@ pub struct Template {
     pub default_kinds: BTreeSet<String>,
     /// The numbering definitions.
     pub numbering: Option<Element>,
+    /// The list styles by the name Word shows.
+    pub lists: BTreeMap<String, ListStyle>,
     /// The highest number of an abstract definition and of a list.
     pub numbering_top: (u32, u32),
     /// The theme, with its relationships.
@@ -534,6 +536,52 @@ pub struct Template {
 }
 
 impl Eq for Template {}
+
+/// A list style of a template.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListStyle {
+    /// The identifier of the style.
+    pub style: String,
+    /// The number of the definition with its levels.
+    pub definition: u32,
+    /// The levels, as `w:lvl`.
+    pub levels: Vec<Element>,
+}
+
+/// The definition behind a list style: the one its list leads to, or the one
+/// that says it belongs to the style.
+fn list_style(numbering: &Element, style: &str, list: Option<&str>) -> Option<ListStyle> {
+    let val = |e: &Element, name: &str| Some(e.child(name)?.attr("w:val")?.trim().to_owned());
+    let definitions = || numbering.elements().filter(|e| e.name == "w:abstractNum");
+    let own = || definitions().find(|e| val(e, "w:styleLink").as_deref() == Some(style));
+    let led = || {
+        let list = list?.trim();
+        let num = numbering
+            .elements()
+            .find(|e| e.name == "w:num" && e.attr("w:numId").map(str::trim) == Some(list))?;
+        let id = val(num, "w:abstractNumId")?;
+        let found = definitions()
+            .find(|e| e.attr("w:abstractNumId").map(str::trim) == Some(id.as_str()))?;
+        // It may only name the style whose definition counts.
+        match val(found, "w:numStyleLink") {
+            Some(other) => {
+                definitions().find(|e| val(e, "w:styleLink").as_deref() == Some(other.as_str()))
+            }
+            None => Some(found),
+        }
+    };
+    let found = own().or_else(led)?;
+    let levels: Vec<Element> = found
+        .elements()
+        .filter(|e| e.name == "w:lvl")
+        .cloned()
+        .collect();
+    (!levels.is_empty()).then_some(ListStyle {
+        style: style.to_owned(),
+        definition: found.attr("w:abstractNumId")?.trim().parse().ok()?,
+        levels,
+    })
+}
 
 fn limits() -> XmlLimits {
     XmlLimits {
@@ -1884,6 +1932,7 @@ impl Template {
         // The styles: the built-in ones get the identifiers Hieratic
         // uses, whatever the language of the Word that wrote the file.
         let mut renames: BTreeMap<String, String> = BTreeMap::new();
+        let mut lists: Vec<(String, String, Option<String>)> = Vec::new();
         if let Some(name) = part_of("/styles")
             && let Some(mut styles) = parse(&name)?
         {
@@ -2040,8 +2089,7 @@ impl Template {
                 let kind = match e.attr("w:type") {
                     Some("character") => StyleKind::Character,
                     Some("table") => StyleKind::Table,
-                    // A style for lists is not one a paragraph can have.
-                    Some("numbering") => continue,
+                    Some("numbering") => StyleKind::List,
                     _ => StyleKind::Paragraph,
                 };
                 // A name with signs that cannot be seen is not one to
@@ -2053,7 +2101,16 @@ impl Template {
                         .any(|c| c.is_control() || crate::model::hidden_sign(c))
                     && out.lower_names.insert(name.to_lowercase())
                 {
-                    out.style_names.insert(name, (id, kind));
+                    if kind == StyleKind::List {
+                        let list = e
+                            .child("w:pPr")
+                            .and_then(|p| p.child("w:numPr"))
+                            .and_then(|p| p.child("w:numId"))
+                            .and_then(|n| n.attr("w:val"));
+                        lists.push((name, id, list.map(str::to_owned)));
+                    } else {
+                        out.style_names.insert(name, (id, kind));
+                    }
                 }
             }
             out.styles = Some(styles);
@@ -2081,6 +2138,12 @@ impl Template {
             );
             if out.numbering_top.0 > 1_000_000 || out.numbering_top.1 > 1_000_000 {
                 return Err("the numbering of the template uses numbers that are too large".into());
+            }
+            for (name, id, list) in lists {
+                if let Some(list) = list_style(&numbering, &id, list.as_deref()) {
+                    out.style_names.insert(name.clone(), (id, StyleKind::List));
+                    out.lists.insert(name, list);
+                }
             }
             out.numbering = Some(numbering);
         }

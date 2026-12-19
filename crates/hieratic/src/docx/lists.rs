@@ -28,6 +28,9 @@ pub struct Level {
     pub space_after: bool,
     /// The look of the marker.
     pub look: crate::model::TextProps,
+    /// The level as a template says it. It is written as it is; the rest
+    /// only tells what has to be known about it.
+    pub raw: Option<crate::xml::Element>,
 }
 
 impl Level {
@@ -56,6 +59,8 @@ pub struct Abstract {
     pub levels: [Option<Level>; 9],
     /// The identifier of the list style it belongs to.
     pub style: Option<String>,
+    /// The definition of the template this is.
+    pub template: Option<u32>,
     /// Where a level begins to count, if not where its style says.
     pub starts: [Option<u32>; 9],
     /// The definition it goes on with, if it is only a list that begins
@@ -223,23 +228,32 @@ impl Numbering {
             })
             .collect();
         let filled: Vec<Vec<Level>> = defs.iter().map(|d| fill(d)).collect();
-        let mut unique: Vec<(&Vec<Level>, Option<&String>)> = Vec::new();
+        type Shape<'s> = (&'s Vec<Level>, Option<&'s String>, Option<u32>);
+        let mut unique: Vec<Shape> = Vec::new();
         let mut uses: Vec<usize> = Vec::new();
         let mut index: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
         let mut shape_of: Vec<usize> = Vec::with_capacity(filled.len());
         for (levels, def) in filled.iter().zip(&defs) {
-            let key = format!("{}{:?}{levels:?}", def.within, def.style);
+            let key = match def.template.filter(|_| def.within == 0) {
+                Some(id) => format!("template {id}"),
+                None => format!("{}{:?}{levels:?}", def.within, def.style),
+            };
             let i = *index.entry(key).or_insert_with(|| {
                 // A style belongs to one definition.
-                unique.push((levels, def.style.as_ref().filter(|_| def.within == 0)));
+                let style = def.style.as_ref().filter(|_| def.within == 0);
+                unique.push((levels, style, def.template.filter(|_| def.within == 0)));
                 uses.push(0);
                 unique.len() - 1
             });
             uses[i] += 1;
             shape_of.push(i);
         }
-        for (i, (levels, style)) in unique.iter().enumerate() {
+        for (i, (levels, style, template)) in unique.iter().enumerate() {
+            // It is there already.
+            if template.is_some() {
+                continue;
+            }
             let id = (i + first_shape).to_string();
             x.open("w:abstractNum", &[("w:abstractNumId", &id)]);
             x.val("w:multiLevelType", "multilevel");
@@ -255,7 +269,11 @@ impl Numbering {
         for (i, shape) in shape_of.iter().enumerate() {
             let num = (i + 1 + first_list).to_string();
             x.open("w:num", &[("w:numId", &num)]);
-            x.val("w:abstractNumId", shape + first_shape);
+            let template = unique[*shape].2;
+            x.val(
+                "w:abstractNumId",
+                template.map_or(shape + first_shape, |id| id as usize),
+            );
             // Lists that share a definition would count on from each
             // other; each one starts its numbered levels afresh.
             let def = &self.abstracts[i];
@@ -266,7 +284,9 @@ impl Numbering {
                 // Only levels the list really uses.
                 let used = own.is_some() || defs[i].levels[l].is_some();
                 let start = match &level.marker {
-                    Marker::Number(_, _, start) if uses[*shape] > 1 && used && l >= from => {
+                    Marker::Number(_, _, start)
+                        if (uses[*shape] > 1 || template.is_some()) && used && l >= from =>
+                    {
                         Some(def.starts[l].unwrap_or(*start))
                     }
                     _ => None,
@@ -305,6 +325,7 @@ fn fill(def: &Abstract) -> Vec<Level> {
                 style: None,
                 space_after: prev.space_after,
                 look: prev.look.clone(),
+                raw: None,
             },
             (None, None) => Level {
                 marker: Marker::Bullet(DEFAULT_BULLETS[0].into()),
@@ -313,6 +334,7 @@ fn fill(def: &Abstract) -> Vec<Level> {
                 style: None,
                 space_after: false,
                 look: Default::default(),
+                raw: None,
             },
         };
         out.push(level);
@@ -323,6 +345,16 @@ fn fill(def: &Abstract) -> Vec<Level> {
 /// Writes one level of a definition.
 fn write_level(x: &mut Xml, l: usize, level: &Level, theme: &crate::model::Theme) {
     let ilvl = l.to_string();
+    if let Some(raw) = &level.raw {
+        let mut raw = raw.clone();
+        // A paragraph style leads to one definition, that of the template.
+        raw.children
+            .retain(|n| !matches!(n, crate::xml::Node::Element(e) if e.name == "w:pStyle"));
+        let mut text = String::new();
+        raw.write(&mut text);
+        x.raw(&text);
+        return;
+    }
     x.open("w:lvl", &[("w:ilvl", &ilvl)]);
     match &level.marker {
         Marker::Bullet(b) => {
@@ -354,4 +386,56 @@ fn write_level(x: &mut Xml, l: usize, level: &Level, theme: &crate::model::Theme
         x.open("w:rPr", &[]).raw(&look.finish()).close("w:rPr");
     }
     x.close("w:lvl");
+}
+
+/// A level as a template says it.
+fn raw_level(e: &crate::xml::Element, depth: usize) -> Level {
+    let val = |name: &str| e.child(name).and_then(|c| c.attr("w:val"));
+    let indent = e.child("w:pPr").and_then(|p| p.child("w:ind"));
+    let twips = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| indent?.attr(k)?.trim().parse::<i32>().ok())
+            .map(|n| n.clamp(-31_680, 31_680))
+    };
+    let left = twips(&["w:left", "w:start"]).unwrap_or(720 * (depth as i32 + 1));
+    let hanging = twips(&["w:hanging"]).unwrap_or(0);
+    let pattern = Pattern::parse("1.").ok();
+    let marker = match (val("w:numFmt"), pattern) {
+        (Some("bullet" | "none"), _) | (_, None) => {
+            Marker::Bullet(val("w:lvlText").unwrap_or_default().to_owned())
+        }
+        (_, Some(pattern)) => {
+            let start = val("w:start").and_then(|v| v.trim().parse().ok());
+            Marker::Number(pattern, false, start.unwrap_or(1))
+        }
+    };
+    Level {
+        marker,
+        at: left - hanging,
+        body: hanging,
+        style: val("w:pStyle").map(str::to_owned),
+        space_after: false,
+        look: Default::default(),
+        raw: Some(e.clone()),
+    }
+}
+
+/// The definition of a list style of a template.
+pub fn of_template(list: &crate::template::ListStyle) -> Abstract {
+    let mut def = Abstract {
+        style: Some(list.style.clone()),
+        template: Some(list.definition),
+        ..Abstract::default()
+    };
+    for e in &list.levels {
+        let depth = e
+            .attr("w:ilvl")
+            .and_then(|v| v.trim().parse::<usize>().ok());
+        if let Some(depth) = depth.filter(|d| *d < 9)
+            && def.levels[depth].is_none()
+        {
+            def.levels[depth] = Some(raw_level(e, depth));
+        }
+    }
+    def
 }

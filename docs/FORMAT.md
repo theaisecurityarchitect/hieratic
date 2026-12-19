@@ -1228,7 +1228,9 @@ no difference whether the element is a `list` or an `enum`. A list inside is
 the next level of the style, unless it has a `marker`, a `numbering` or an
 `indent` of its own. `start` sets another first number for one list. `marker`,
 `numbering`, `full` and the indents cannot stand next to `style`, which says
-them already. List styles of a template cannot be named yet.
+them already. A list style of a [template](#templates) is named like one of
+the document; each list counts for itself, and a paragraph
+style it ties to a level is used for the entries of that level.
 
 ## Templates
 
@@ -1267,7 +1269,9 @@ library. The document is written into it:
   the template also stands in the place of the footer that `page.numbering`
   would write by itself.
 - **Lists.** The list definitions of the template stay, so that its styles
-  can use them; the lists of the document are added behind them.
+  can use them; the lists of the document are added behind them. Its list
+  styles can be used by their names: `{"type": "enum", "style": "Clauses",
+  "items": […]}`.
 - **Settings.** Only what says how text is set: tab stops, hyphenation,
   the compatibility mode, the language of the theme fonts, decimal sign.
 

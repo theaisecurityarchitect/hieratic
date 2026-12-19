@@ -437,6 +437,7 @@ impl<'a> Body<'a> {
                     style: Some(format!("Heading{}", l + 1)),
                     space_after: true,
                     look: TextProps::default(),
+                    raw: None,
                 });
             }
             let id = numbering.add(def);
@@ -451,6 +452,10 @@ impl<'a> Body<'a> {
                 styles.set_list(name, id);
                 list_styles.insert(name.clone(), def);
             }
+        }
+        for (name, list) in doc.template().iter().flat_map(|t| &t.lists) {
+            let def = crate::docx::lists::of_template(list);
+            list_styles.entry(name.clone()).or_insert(def);
         }
         let mut bookmarks = BTreeMap::new();
         let mut names = BookmarkNames::default();
@@ -1886,6 +1891,7 @@ impl<'a> Body<'a> {
                     style: None,
                     space_after: false,
                     look: TextProps::default(),
+                    raw: None,
                 })
             }
             Block::Enum(e) => {
@@ -1903,6 +1909,7 @@ impl<'a> Body<'a> {
                     style: None,
                     space_after: false,
                     look: TextProps::default(),
+                    raw: None,
                 })
             }
             _ => None,
@@ -2034,7 +2041,12 @@ impl<'a> Body<'a> {
             .numbering
             .level(num_id, depth)
             .map_or(720, Level::text_at);
-        let style = self.styles.id("list").to_owned();
+        // A template can tie a paragraph style to each level of a list style.
+        let level = self.numbering.level(num_id, depth);
+        let tied = level
+            .filter(|l| l.raw.is_some())
+            .and_then(|l| l.style.clone());
+        let style = tied.unwrap_or_else(|| self.styles.id("list").to_owned());
         let markers = match block {
             Block::List(l) if !l.marker.0.is_empty() => l.marker.0.clone(),
             _ => cx.markers.clone(),
@@ -4560,6 +4572,7 @@ fn styled_list(style: &crate::model::Style, id: &str) -> Abstract {
             style: None,
             space_after: false,
             look: l.props.clone(),
+            raw: None,
         };
         base = level.text_at() - 360;
         *place = Some(level);
