@@ -232,11 +232,15 @@ pub struct Line {
     pub letter: Option<char>,
 }
 
+/// The terms of an entry, from the main one down, each behind the key it is
+/// sorted by, and what to look up instead.
+type Sorted<'a> = (Vec<(String, &'a str)>, Option<&'a str>);
+
 /// The lines of the index: every term once, under the terms above it.
 pub fn lines<'a>(entries: impl Iterator<Item = &'a IndexEntry>) -> Vec<Line> {
     // Sorted by the keys of all levels, so that what lies below a term
     // follows it.
-    let mut sorted: Vec<(Vec<(String, &str)>, Option<&str>)> = entries
+    let mut sorted: Vec<Sorted> = entries
         .map(|e| {
             (
                 e.term.0.iter().map(|s| (key(s), s.as_str())).collect(),

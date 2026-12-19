@@ -1,0 +1,49 @@
+{
+  "hieratic": 1,
+  "lang": "en-GB",
+  "info": {"title": "From typesetting to programs", "author": "Ines Varga"},
+  "theme": {"accent1": "#1f5f8b"},
+  "styles": {
+    "normal": {"size": 11, "below": "8pt", "line_spacing": 1.2},
+    "heading": {"color": "accent1", "numbering": "1.1"}
+  },
+  "page": {"paper": "a4", "margin": "2.5cm", "footer": [[{"type": "tab"}, {"type": "page_number"}]]},
+  "content": [
+    {"type": "paragraph", "style": "title", "text": "From typesetting to programs"},
+    {"type": "toc", "title": "Contents", "depth": 2},
+    {"type": "heading", "text": "Setting books with a machine"},
+    [
+      "The story starts with ", {"type": "cite", "to": "texbook", "show": "prose"},
+      ". The way it breaks a whole paragraph into lines at once is still the measure today ",
+      {"type": "cite", "to": "texbook", "locator": "94-98", "prefix": "see"},
+      ". The programs were published in full ", {"type": "cite", "to": ["texbook", "typesetting"]},
+      ", and the notation of formulas was thought over as well ", {"type": "cite", "to": ["notation", "numbers"]}, "."
+    ],
+    {"type": "heading", "text": "Works from a file"},
+    [
+      "Older works are cited like new ones: a thesis ", {"type": "cite", "to": "genetics"},
+      ", a paper from proceedings ", {"type": "cite", "to": "attention"},
+      ", a page on the web ", {"type": "cite", "to": "rust"},
+      ". A citation may stand in a footnote too.",
+      {"type": "footnote", "text": ["For the proof ", {"type": "cite", "to": "numbers", "locator": "11", "locator_kind": "section"}, "."]}
+    ],
+    {"type": "heading", "text": "Works from the document"},
+    [
+      "A work can be described in the document itself ", {"type": "cite", "to": "grotesk"},
+      ". As early as ", {"type": "cite", "to": "numbers", "show": "year"}, ", ",
+      {"type": "cite", "to": "numbers", "show": "author"}, " wrote about machines that set characters."
+    ],
+    {
+      "type": "bibliography", "citation_style": "author-date", "title": "Works cited",
+      "sources": [
+        "literature.bib",
+        {
+          "key": "grotesk", "type": "chapter", "title": "Zur Geschichte der Grotesk",
+          "author": [{"family": "Müller", "given": "Jörg"}, {"family": "von der Heide", "given": "Anna"}],
+          "editor": "Schmidt, Petra", "container-title": "Handbuch der Gestaltung", "edition": 2,
+          "publisher": "Beispielverlag", "publisher-place": "München", "issued": "2011", "page": "12-47"
+        }
+      ]
+    }
+  ]
+}

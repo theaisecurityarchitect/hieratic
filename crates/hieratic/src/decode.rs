@@ -101,6 +101,16 @@ pub struct Cx {
     pub index_places: Vec<String>,
     /// Whether a term is marked for the index.
     pub indexed: bool,
+    /// The works that are cited: where, and by which key.
+    pub cited: Vec<(String, String)>,
+    /// The citations, in the order they were read.
+    pub cites: Vec<crate::literature::Cite>,
+    /// The citations in the text of shapes.
+    pub cite_shapes: Vec<String>,
+    /// Footnotes and citations, in the order they were read.
+    pub note_events: Vec<crate::literature::Event>,
+    /// Where the bibliography stands.
+    pub bibliography: Option<String>,
     /// The fields that show a property: where each stands and the
     /// property it names.
     pub property_fields: Vec<(String, String)>,
@@ -169,6 +179,11 @@ impl Cx {
             figure_lists: Vec::new(),
             index_places: Vec::new(),
             indexed: false,
+            cited: Vec::new(),
+            cites: Vec::new(),
+            cite_shapes: Vec::new(),
+            note_events: Vec::new(),
+            bibliography: None,
             property_fields: Vec::new(),
             template: None,
             template_failed: false,
@@ -242,6 +257,19 @@ impl Cx {
             self.timed_out = true;
         }
         self.timed_out
+    }
+
+    /// Runs `f` as if the value at this path were being read.
+    pub fn at<T>(&mut self, pointer: &str, f: impl FnOnce(&mut Self) -> T) -> T {
+        let path = pointer
+            .split('/')
+            .skip(1)
+            .map(|s| Seg::Key(s.replace("~1", "/").replace("~0", "~")))
+            .collect();
+        let before = std::mem::replace(&mut self.path, path);
+        let out = f(self);
+        self.path = before;
+        out
     }
 
     /// Records a problem at the current path.

@@ -55,7 +55,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Lists of figures and tables
 - [x] Index: terms marked in the text, several levels, references to other terms; worked out by Word
 - [x] Formulas in the notation of LaTeX, as formulas that can be changed in Word; in the line and on a line of their own, aligned, numbered and referred to
-- [ ] Citations and bibliography
+- [x] Citations and bibliography: works from BibTeX, CSL-JSON or the document; four styles and any style in CSL; citations in the text or in footnotes, linked to the list; the works in Word's list of sources
 
 ## 5. Working together
 - [x] Document protection without a password (read only, comments, tracked changes, forms); tracking switched on

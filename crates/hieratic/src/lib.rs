@@ -18,6 +18,7 @@
 //! limited by [`Limits`]. See `docs/ROADMAP.md` for what is done and what is
 //! planned.
 
+pub mod bib;
 pub mod chart;
 pub mod csv;
 pub mod curve;
@@ -27,6 +28,7 @@ pub mod docx;
 pub mod edit;
 pub mod format;
 pub mod index;
+pub mod literature;
 pub mod math;
 pub mod model;
 pub mod numbering;

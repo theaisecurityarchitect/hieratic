@@ -18,4 +18,6 @@ Decisions that hold until there is a good reason to change them.
    folder in `Cargo.toml` and in `deny.toml`.
    The notation of formulas (`src/math`) is taken over from Medu, so that a
    formula reads the same in both; what becomes of it in Word is our own.
+   So are the reading of sources and the citation styles (`src/bib`), with
+   their tests: the same works give the same texts in both.
 5. **Never execute or write macros.**

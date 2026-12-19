@@ -137,6 +137,12 @@ pub const BUILTIN_STYLES: &[(&str, &str, &str, StyleKind)] = &[
         StyleKind::Paragraph,
     ),
     (
+        "bibliography",
+        "Bibliography",
+        "Bibliography",
+        StyleKind::Paragraph,
+    ),
+    (
         "index_heading",
         "IndexHeading",
         "index heading",
@@ -727,6 +733,8 @@ pub enum Inl {
     RunningHeading(Box<RunningHeading>),
     /// A mark for the index.
     IndexEntry(Box<crate::index::IndexEntry>),
+    /// A citation.
+    Cite(Box<crate::literature::Cited>),
     /// A reference to a labelled element.
     Ref(Box<Ref>),
     /// A picture.
@@ -782,6 +790,7 @@ impl Inline {
                     | Inl::Chart(_)
                     | Inl::Shape(_)
                     | Inl::Group(_)
+                    | Inl::Cite(_)
                     | Inl::Ref(_) => {}
                 }
             }
@@ -2264,7 +2273,7 @@ impl Decode for LinkTo {
 
 /// Checks the address of a link and gives it back in the form it is
 /// stored in: letters outside ASCII are written as bytes with "%".
-fn link_address(to: &str) -> Result<String, &'static str> {
+pub(crate) fn link_address(to: &str) -> Result<String, &'static str> {
     const HINT: &str = "write an address that starts with https:, http:, mailto: or tel: and has no spaces, or \"#\" and a label of this document";
     let lower = to.to_ascii_lowercase();
     let Some(scheme) = LINK_SCHEMES.iter().find(|s| lower.starts_with(**s)) else {
@@ -2438,6 +2447,7 @@ const INLINE_ONLY: &[(&str, &str)] = &[
     ),
     ("ref", "A reference to a labelled element."),
     ("index_entry", "A mark for the index."),
+    ("cite", "A citation of works of the bibliography."),
     ("image", "A picture."),
     ("chart", "A chart that stays a chart in Word."),
     ("math", "A formula in a line of text."),
@@ -2467,6 +2477,10 @@ const BLOCK_ELEMENTS: &[(&str, &str)] = &[
     ("section", "A part of the document with its own page setup."),
     ("toc", "A table of contents."),
     ("index", "The index: the marked terms with their pages."),
+    (
+        "bibliography",
+        "The list of the works that are cited, and where they come from.",
+    ),
     ("quote", "A quotation set apart from the text."),
     ("code", "A block of code."),
     ("divider", "A horizontal line."),
@@ -2628,6 +2642,16 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
             }
             Some(Inl::RunningHeading(Box::new(h)))
         }
+        "cite" => {
+            if in_margin(cx) {
+                cx.error(
+                    "a citation cannot stand in a header or a footer",
+                    Some("move it into the text of the document".into()),
+                );
+                return None;
+            }
+            crate::literature::Cite::read(map, cx).map(|c| Inl::Cite(Box::new(c)))
+        }
         "index_entry" => {
             if cx.in_shape || in_margin(cx) {
                 cx.error_hint(
@@ -2766,6 +2790,7 @@ fn decode_note(map: &Map<String, Value>, cx: &mut Cx) -> Option<Note> {
         );
         return None;
     }
+    cx.note_events.push(crate::literature::Event::Note);
     cx.in_note = true;
     let mut note: Note = decode_map(map, cx, &["type", "text"]);
     if let Some(text) = map.get("text") {
@@ -2845,6 +2870,7 @@ impl Decode for Inline {
                     "running_heading" => RunningHeading::schema(defs),
                     "ref" => Ref::schema(defs),
                     "index_entry" => crate::index::IndexEntry::schema(defs),
+                    "cite" => crate::literature::Cite::schema(defs),
                     "image" => Image::schema(defs),
                     "chart" => crate::chart::Chart::schema(defs),
                     "math" => InlineMath::schema(defs),
@@ -2908,6 +2934,8 @@ pub enum Block {
     Toc(Toc),
     /// The index.
     Index(crate::index::Index),
+    /// The list of works.
+    Bibliography(Box<crate::literature::BibliographyBlock>),
     /// A quotation.
     Quote(Quote),
     /// A block of code.
@@ -4835,6 +4863,23 @@ fn par_of(text: Inline) -> Block {
     })
 }
 
+/// Whether a path leads to a block of the document or of a section.
+fn stands_at_top(path: &str) -> bool {
+    let mut rest = path;
+    for _ in 0..2 {
+        let Some(after) = rest.strip_prefix("/content") else {
+            return false;
+        };
+        rest = after.trim_start_matches(|c: char| c == '/' || c.is_ascii_digit());
+        if rest.is_empty() {
+            return true;
+        }
+        // What was cut off belongs to the next step.
+        rest = &after[after.len() - rest.len() - 1..];
+    }
+    false
+}
+
 fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
     let tag = tag_of(map, BLOCK_ALIASES, cx)?;
     if !is_block_tag(&tag) {
@@ -4990,6 +5035,34 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                 });
             }
             Block::Section(Box::new(s))
+        }
+        "bibliography" => {
+            let path = cx.pointer();
+            if !stands_at_top(&path) {
+                cx.error(
+                    "a bibliography stands in the content of the document or of a section",
+                    Some("move it out of the element it is in".into()),
+                );
+                return None;
+            }
+            if cx.bibliography.is_some() {
+                cx.error(
+                    "a document has one bibliography",
+                    Some("put all sources into the first one".into()),
+                );
+                return None;
+            }
+            cx.bibliography = Some(path);
+            let spec: crate::literature::Bibliography = decode_map(map, cx, skip);
+            if !(1..=9).contains(&spec.level) {
+                cx.key("level", |cx| {
+                    cx.error("the level of a heading is a number from 1 to 9", None);
+                });
+            }
+            Block::Bibliography(Box::new(crate::literature::BibliographyBlock {
+                spec,
+                title: None,
+            }))
         }
         "index" => {
             if in_margin(cx) {
@@ -5230,6 +5303,7 @@ fn block_schema(defs: &mut Defs) -> Value {
                 "section" => Section::schema(defs),
                 "toc" => Toc::schema(defs),
                 "index" => crate::index::Index::schema(defs),
+                "bibliography" => crate::literature::Bibliography::schema(defs),
                 "quote" => Quote::schema(defs),
                 "code" => Code::schema(defs),
                 "divider" => Divider::schema(defs),
@@ -5808,8 +5882,25 @@ object! {
         /// The content.
         pub content: Content,
     }
-    flatten(props: TextProps, par: ParProps)
+    flatten(props: TextProps, par: ParProps, derived: Derived)
     required(hieratic)
+}
+
+/// What was worked out when the whole document had been read. It is not part
+/// of the format.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Derived {
+    /// The citations and the list of works.
+    pub literature: Option<std::sync::Arc<crate::literature::Literature>>,
+}
+
+impl Object for Derived {
+    const NAME: &'static str = "Derived";
+    fn field_names(_: &mut Vec<&'static str>) {}
+    fn set_field(&mut self, _: &str, _: &Value, _: &mut Cx) -> bool {
+        false
+    }
+    fn field_schemas(_: &mut Defs, _: &mut Map<String, Value>) {}
 }
 
 /// A template, by the name of its file.
@@ -6563,6 +6654,7 @@ impl Document {
                 Some("mark terms in the text with {\"type\": \"index_entry\", \"text\": \"…\"}, or remove the index".into()),
             );
         }
+        doc.read_literature(cx);
         // A list of figures names a kind that the document has.
         let lists = std::mem::take(&mut cx.figure_lists);
         let lang = doc.props.lang.as_ref().map(|l| l.0.as_str());
@@ -6591,6 +6683,37 @@ impl Document {
             );
         }
         Some(doc)
+    }
+
+    /// Reads the works and writes the citations and the list.
+    fn read_literature(&mut self, cx: &mut Cx) {
+        let Some(path) = cx.bibliography.clone() else {
+            if let Some((path, _)) = cx.cited.first().cloned() {
+                cx.error_at(
+                    path,
+                    "there is a citation, but no \"bibliography\" that names the sources",
+                    Some("add {\"type\": \"bibliography\", \"sources\": […]} where the list is to stand".into()),
+                );
+            }
+            return;
+        };
+        fn find(blocks: &mut [Block]) -> Option<&mut crate::literature::BibliographyBlock> {
+            blocks.iter_mut().find_map(|b| match b {
+                Block::Bibliography(b) => Some(&mut **b),
+                Block::Section(s) => find(&mut s.content.0),
+                _ => None,
+            })
+        }
+        // Without all of the document the citations would come out wrong.
+        if !cx.is_ok() {
+            return;
+        }
+        let lang = self.props.lang.as_ref().map(|l| l.0.clone());
+        if let Some(block) = find(&mut self.content.0) {
+            self.derived.literature =
+                crate::literature::Bibliography::settle(block, &path, lang.as_deref(), cx)
+                    .map(std::sync::Arc::new);
+        }
     }
 
     /// The file that was changed, if the document is one made with "edit".

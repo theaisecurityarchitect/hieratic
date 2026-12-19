@@ -765,6 +765,10 @@ fn builtin(key: &str, id: &str, name: &str, kind: StyleKind, text_width: i32) ->
             d.quick = true;
             d.outline = Some(9);
         }
+        "bibliography" => {
+            d.priority = 37;
+            d.next = Some("normal".into());
+        }
         "index_heading" => {
             d.next = Some("index1".into());
             d.priority = 99;

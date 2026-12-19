@@ -636,7 +636,9 @@ impl Package {
                 if !overrides.contains(path.as_str()) && !defaults.contains(ext) {
                     out.push(format!("{name}: no content type"));
                 }
-                if ext == "xml" && !overrides.contains(path.as_str()) {
+                // Data of other programs is plain XML, as Word writes it.
+                let data = name.starts_with("customXml/item") && !name.contains("Props");
+                if ext == "xml" && !data && !overrides.contains(path.as_str()) {
                     out.push(format!("{name}: an XML part without an override"));
                 }
             }
@@ -675,8 +677,10 @@ impl Package {
                 let full = if dir.is_empty() {
                     target.to_owned()
                 } else if let Some(up) = target.strip_prefix("../") {
-                    let above = dir.rsplit_once('/').map_or("", |(above, _)| above);
-                    format!("{above}/{up}")
+                    match dir.rsplit_once('/') {
+                        Some((above, _)) => format!("{above}/{up}"),
+                        None => up.to_owned(),
+                    }
                 } else {
                     format!("{dir}/{target}")
                 };

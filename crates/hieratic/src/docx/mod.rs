@@ -81,6 +81,12 @@ pub mod rel {
     /// Numbering definitions.
     pub const NUMBERING: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
+    /// Data of other programs, such as the works that can be cited.
+    pub const DATA: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml";
+    /// What names such data.
+    pub const DATA_PROPS: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps";
     /// The theme.
     pub const THEME: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
@@ -294,6 +300,16 @@ pub fn write(
             &mut template_media,
         ))
     });
+    // The works, where Word looks for them.
+    let sources = doc
+        .derived
+        .literature
+        .as_ref()
+        .filter(|l| !l.works.is_empty())
+        .map(|l| body::literature::sources(&l.works));
+    if sources.is_some() {
+        doc_rels.add(rel::DATA, "../customXml/item1.xml", false);
+    }
     if has_numbering {
         doc_rels.add(rel::NUMBERING, "numbering.xml", false);
     }
@@ -411,6 +427,12 @@ pub fn write(
             format!("{CT_MAIN}.commentsExtended+xml"),
         ));
     }
+    if sources.is_some() {
+        overrides.push((
+            "/customXml/itemProps1.xml".into(),
+            "application/vnd.openxmlformats-officedocument.customXmlProperties+xml".into(),
+        ));
+    }
     for (name, kind) in &overrides {
         ct.empty("Override", &[("PartName", name), ("ContentType", kind)]);
     }
@@ -430,6 +452,13 @@ pub fn write(
     zip.add("_rels/.rels", root_rels.write().as_bytes())?;
     zip.add("word/document.xml", document.as_bytes())?;
     zip.add("word/_rels/document.xml.rels", doc_rels.write().as_bytes())?;
+    if let Some((works, props)) = &sources {
+        let mut rels = Rels::default();
+        rels.add(rel::DATA_PROPS, "itemProps1.xml", false);
+        zip.add("customXml/item1.xml", works.as_bytes())?;
+        zip.add("customXml/itemProps1.xml", props.as_bytes())?;
+        zip.add("customXml/_rels/item1.xml.rels", rels.write().as_bytes())?;
+    }
     zip.add("word/styles.xml", body.styles.write(doc).as_bytes())?;
     zip.add(
         "word/settings.xml",

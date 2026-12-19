@@ -152,6 +152,7 @@ code blocks.
 | `code` | `raw` | `text`; spaces and line breaks are kept |
 | `toc` | `outline`, `contents`, `table_of_contents` | `title`, `depth`, `target` |
 | `index` | | see [Index](#index) |
+| `bibliography` | | see [Literature](#literature) |
 | `figure` | | see [Figures and captions](#figures-and-captions) |
 | `image` | `img`, `picture` | see [Pictures](#pictures); also an inline element |
 | `chart` | | see [Charts](#charts); also an inline element |
@@ -266,6 +267,88 @@ one index. For an index in columns, put it into a `section` with `"page":
 {"columns": 2, "start": "continuous"}`. Word finds no marks in text boxes,
 headers and footers, so they are errors there. The looks are those of the
 styles `index_heading` and `index1` to `index9`.
+
+### Literature
+
+Works are cited with `cite`, and one `bibliography` in the document says where
+they come from, how they are cited, and where their list stands:
+
+```json
+["The method is old ", {"type": "cite", "to": "knuth84", "locator": "94-98"}, "."]
+
+{"type": "bibliography", "citation_style": "author-date", "sources": [
+  "works.bib",
+  {"key": "knuth84", "type": "book", "title": "The TeXbook",
+   "author": "Donald E. Knuth", "publisher": "Addison-Wesley", "issued": "1984"},
+  "@book{ct, title={Computers and Typesetting}, author={Knuth, Donald E.}, year=1984}"
+]}
+```
+
+**Sources.** `sources` is one of these, or a list of them: the name of a
+BibTeX/BibLaTeX or CSL-JSON file handed over, a text in BibTeX, or a work as an
+object. An object uses the names of CSL variables; persons and dates may be
+written as texts, such as `"von der Heide, Anna and Jörg Müller"` and
+`"2011-05"`. In a date `"2020/2022"` is a span, `"2020/"` one that goes on, and
+`"-44"` the year 44 BC; what is no date, such as `"in press"`, is shown as it
+is.
+
+In BibTeX, macros, accents, names with "von" and "Jr", "and others", `\url` and
+`\href`, and letters protected by braces are understood. An entry takes what it
+lacks from the entries named in `xdata` and `crossref`. Other commands of LaTeX
+are not run, and their arguments stay as text; formulas in titles are plain
+text. A field longer than 64 KB, and a value in a CSL-JSON file that cannot be
+read, are left out without a message.
+
+**Citations.** `to` is a key or a list of keys; works cited at one place belong
+into one list, because only then can the style sort and shorten them. In the
+list an entry may be an object with `key`, `locator`, `locator_kind`, `prefix`
+and `suffix`; for a single work these stand on the `cite` itself. Text
+properties may be added.
+
+| `show` | Result with `"author-date"` |
+| --- | --- |
+| `"normal"` | (Knuth, 1984) |
+| `"prose"` | Knuth (1984) |
+| `"author"` | Knuth |
+| `"year"` | 1984 |
+| `"full"` | the entry as in the list |
+| `"none"` | nothing; the work is only listed |
+
+`locator_kind` is `"page"` unless said otherwise: `"chapter"`, `"section"`,
+`"figure"`, `"volume"` and so on. The word for it comes from the style and the
+language.
+
+**Styles.** `citation_style` is `"numeric"` (the default), `"author-date"`,
+`"alphanumeric"`, `"notes"`, or the name of a file in CSL, the Citation Style
+Language, handed over like a picture. With `"notes"`, and other styles for
+notes, `"normal"` and `"prose"` become footnotes that are numbered together
+with the others; the space in front of the mark is taken away. The public CSL
+styles have a licence of their own (CC BY-SA) and do not come with Hieratic. Of
+CSL 1.0.2 these parts are missing: a style that only refers to another one is
+refused, so hand over that one; `line-spacing` and `entry-spacing` are not
+used; ordinals do not follow the gender of what they count; an attribute or
+term longer than 4096 bytes is refused. Words are built in for English, German,
+French, Spanish, Italian, Dutch, Portuguese, Polish, Swedish and Danish.
+
+| Property of the list | Meaning |
+| --- | --- |
+| `title` | The title; "Bibliography" in the language of the document by default, none with an empty text. It is a heading and stands in the table of contents. |
+| `level` | Its level as a heading, 1 by default. |
+| `all` | Whether works are listed that are not cited. |
+| `spacing` | The space between the entries. |
+| `label` | A name by which a `ref` leads to the title. |
+
+Every citation is a link to its entry, and addresses in an entry are links. The
+look is that of the style `bibliography`. A key that no source has, a key used
+twice, and a citation without a `bibliography` are errors. The list stands in
+the content of the document or of a section; citations stand anywhere except in
+headers, footers, comments and tracked changes, and with a style for notes not
+in shapes.
+
+The citations are text, not the citation fields of Word: Word works its fields
+out anew in its own styles when it opens the file, and would replace what the
+chosen style wrote. Word's list of sources is filled with the works all the
+same, so that more of them can be cited there by hand.
 
 ### Figures and captions
 
@@ -663,6 +746,7 @@ formula in an existing file is not changed.
 | `field` | | `name`, `format`, and text properties. See [Fields](#fields). |
 | `running_heading` | | `level`, `numbered`, and text properties. See [Fields](#fields). |
 | `index_entry` | | A mark for the index. See [Index](#index). |
+| `cite` | | A citation. See [Literature](#literature). |
 | `ref` | `reference` | `to`, `form`, and text properties. See [References](#references). |
 | `image` | `img`, `picture` | A picture in the line. See [Pictures](#pictures). |
 | `chart` | | A small chart in the line. See [Charts](#charts). |
@@ -977,7 +1061,7 @@ real Word style, so it shows up in the style gallery and can be changed there.
 
 - A style named like a built-in one changes it: `normal`, `title`, `subtitle`,
   `heading1` to `heading9`, `quote`, `code`, `caption`, `list`, `header`,
-  `footer`, `toc_heading`, `toc1` to `toc9`, `toc_figures`, `index_heading`, `index1` to `index9`, `footnote`,
+  `footer`, `toc_heading`, `toc1` to `toc9`, `toc_figures`, `index_heading`, `index1` to `index9`, `bibliography`, `footnote`,
   `endnote`, the character styles `strong`, `emph`, `link`, `code_inline`,
   `footnote_ref`, `endnote_ref`, and the table style `table`.
 - `heading` and `toc` set all levels at once; `paragraph` is another word for
@@ -1474,6 +1558,7 @@ quotes and spaces may differ. A part nothing changes stays byte for byte.
 | Pictures placed | 5 000 |
 | Length of a formula; depth of its parts | 100 000 bytes; 40 |
 | Columns of a matrix in a formula | 64 |
+| Works of a bibliography; works in one citation | 20 000; 1 000 |
 | Pieces of an outline | 5 000 |
 | A side of a drawing | 1584pt (22 inches) |
 | Groups inside one another | 8 |
@@ -1562,3 +1647,6 @@ Word document is:
   `section`, `tab`, `field`, `endnote`, the settings of notes,
   styles, the theme, headers for first and even pages, line numbers,
   `watermark`, `protect`, `track_changes`, and `custom` properties.
+- `cite` and `bibliography` say the same in both, and write the same texts. A
+  key that no source has is an error here, not a warning. The `label` of a
+  bibliography needs a title.

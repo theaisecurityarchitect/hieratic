@@ -8,7 +8,7 @@ use common::Package;
 /// The pictures of the examples, under their file names.
 fn assets() -> hieratic::Files {
     let mut files = hieratic::Files::new();
-    for name in ["logo.svg", "logo.png", "server-room.jpg"] {
+    for name in ["logo.svg", "logo.png", "server-room.jpg", "literature.bib"] {
         let path = format!(
             "{}/../../examples/assets/{name}",
             env!("CARGO_MANIFEST_DIR")
@@ -19,7 +19,8 @@ fn assets() -> hieratic::Files {
     files
 }
 
-const EXAMPLES: [&str; 16] = [
+const EXAMPLES: [&str; 17] = [
+    "literature",
     "brochure",
     "shapes",
     "formulas",

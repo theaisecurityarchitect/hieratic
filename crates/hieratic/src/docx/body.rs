@@ -20,6 +20,7 @@ use crate::values::{
 use crate::xml::Xml;
 
 mod index;
+pub mod literature;
 mod shapes;
 
 pub use shapes::{WPG, WPS};
@@ -254,6 +255,10 @@ pub struct Body<'a> {
     section: SectionRoom,
     /// Whether the paragraph written next keeps no space below it.
     no_gap: bool,
+    /// Whether the text of a link is being written: it holds no other.
+    in_link: bool,
+    /// Whether citations lead to their entry in the list.
+    lists_works: bool,
     /// The frame of the large first letter being written.
     frame: Option<(u32, bool, i32)>,
     // The place of bytes in memory names them only while they are kept:
@@ -275,6 +280,11 @@ pub(crate) fn walk<'d>(blocks: &'d [Block], f: &mut impl FnMut(&'d Block)) {
             Block::Par(p) => walk_notes(&p.text.0, f),
             Block::Heading(h) => walk_notes(&h.text.0, f),
             Block::Section(s) => walk(&s.content.0, f),
+            Block::Bibliography(b) => {
+                if let Some(title) = &b.title {
+                    walk(std::slice::from_ref(title), f);
+                }
+            }
             Block::Quote(q) => {
                 walk(&q.content.0, f);
                 if let Some(a) = &q.attribution {
@@ -611,6 +621,8 @@ impl<'a> Body<'a> {
             comments: Vec::new(),
             section: section_room(&doc.page),
             no_gap: false,
+            in_link: false,
+            lists_works: true,
             frame: None,
             media_by_place: BTreeMap::new(),
             media_by_content: BTreeMap::new(),
@@ -1258,6 +1270,10 @@ impl<'a> Body<'a> {
                     self.flush_breaks(x);
                     self.toc(x, t, cx);
                 }
+                Block::Bibliography(b) => {
+                    self.flush_breaks(x);
+                    self.bibliography(x, rels, b, cx);
+                }
                 Block::Index(i) => {
                     self.flush_breaks(x);
                     self.index(x, i, cx.avail);
@@ -1903,11 +1919,16 @@ impl<'a> Body<'a> {
             no_proof: style == Some("CodeChar"),
             ..RunExtra::default()
         };
-        for item in items {
+        for (at, item) in items.iter().enumerate() {
+            let next = items.get(at + 1);
             if self.tick(x) {
                 return;
             }
             match item {
+                // The mark of a note stands right at the word.
+                Inl::Text(t) if next.is_some_and(|n| self.is_note(n)) => {
+                    run_text(x, t.trim_end_matches([' ', '\u{a0}']), base, extra, theme);
+                }
                 Inl::Text(t) => run_text(x, t, base, extra, theme),
                 Inl::Span(span) => {
                     let (preset, preset_style) = Self::span_props(&span.kind);
@@ -1934,6 +1955,7 @@ impl<'a> Body<'a> {
                     let (code, shown, dirty) = field_code(f, self.doc);
                     field(x, &code, &shown, dirty, &props, extra, theme);
                 }
+                Inl::Cite(c) => self.cite(x, rels, c, base, style, next),
                 Inl::IndexEntry(e) => self.index_entry(x, e, base, extra),
                 Inl::RunningHeading(h) => {
                     // Built-in heading styles can be named by their level,
@@ -2786,7 +2808,9 @@ impl<'a> Body<'a> {
         attrs.push(("w:history", "1".into()));
         let attrs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
         x.open("w:hyperlink", &attrs);
+        let around = std::mem::replace(&mut self.in_link, true);
         self.inline(x, rels, &link.text.0, &props, Some("Hyperlink"));
+        self.in_link = around;
         x.close("w:hyperlink");
     }
 
