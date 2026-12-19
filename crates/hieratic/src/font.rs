@@ -295,9 +295,7 @@ fn family(names: &Bytes) -> Option<String> {
             continue;
         };
         let text = if platform == 3 {
-            let units = raw
-                .chunks_exact(2)
-                .map(|b| u16::from_be_bytes([b[0], b[1]]));
+            let units = raw.as_chunks().0.iter().map(|b| u16::from_be_bytes(*b));
             char::decode_utf16(units)
                 .collect::<Result<String, _>>()
                 .ok()

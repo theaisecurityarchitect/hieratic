@@ -571,13 +571,13 @@ impl Body<'_> {
         let template = self.doc.template().and_then(|t| t.styles.as_ref());
         let (size, _, font) = self.styles.letters("Normal", template);
         let font = font.or_else(|| self.doc.theme.body_font.as_ref().map(|f| f.0.clone()));
-        // A line of text is left for its caption.
-        let height = f64::from(self.section.height) / 20.0 - 40.0;
+        let height = crate::diagram::height_on(f64::from(self.section.height) / 20.0);
         let group = d.shapes(
             &self.doc.theme,
-            (room.width, height.max(100.0)),
+            (room.width, height),
             size.unwrap_or(11.0),
             font.as_deref().unwrap_or("Calibri"),
+            self.ground.or(self.doc.page.fill),
         );
         if let Some(group) = group {
             self.group(x, rels, &group);

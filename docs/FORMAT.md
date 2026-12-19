@@ -790,7 +790,7 @@ sister project for diagrams, reads and lays it out.
 | Property | Meaning |
 | --- | --- |
 | `source` | The notation of Mermaid, with `\n` between the lines, or an object in the JSON of Iteru. Flowcharts, sequences, classes, states, entities, plans (`gantt`), mind maps, pies, timelines and the other kinds of Mermaid are known. |
-| `width`, `height` | By default the letters are as large as those of the text around, and the diagram is made smaller if it does not fit. With both it is made as large as fits into them; it is never bent. |
+| `width`, `height` | By default the letters are as large as those of the document (from 6pt to 40pt), and the diagram is made smaller if it does not fit. With one of them the other follows, but not beyond the page; with both it is made as large as fits into them. It is never bent. |
 | `alt` | A description. Without one it is what the source says with `accTitle` and `accDescr`. |
 | `name`, `decorative`, `align`, `above`, `below` | As for a [picture](#pictures). |
 | `wrap`, `x`, `y` and so on | A diagram can float like a picture. |
@@ -802,11 +802,14 @@ refused there; nor does a `group` hold one.
 - The colours are those of the [theme](#the-document), unless the source names a
   `theme` of its own. Colours the source names itself stay as they are. Full
   colours follow when the theme is changed in Word; pale fills, which are mixed
-  from them, do not. Letters of the diagram's own choice are dark or light,
-  whichever reads better on what lies behind them.
+  from them, do not. Letters whose colour the source does not name are dark or
+  light, whichever reads better on what lies behind them. On a page or in a cell
+  with a dark `fill` the diagram brings a light ground along.
+- Of the text around only the font is taken over, not its indents, capitals or
+  colours.
 - A mistake in the source is reported with its line and column. So is a diagram
-  so wide that its letters would be smaller than 4.5pt on the widest page of the
-  document: let it run the other way (`TB` in place of `LR`), or split it. With a
+  so wide or so high that its letters would be smaller than 4.5pt on the largest
+  page of the document: let it run the other way, or split it. With a
   `width` or a `height` it is drawn all the same. In a narrow cell the letters
   get as small as the cell makes them.
 - Connections are lines. They do not follow when a box is moved in Word, but
@@ -814,11 +817,13 @@ refused there; nor does a `group` hold one.
 - A formula in a text is shown as plain words. Icons are `cloud`, `database`,
   `disk`, `internet`, `server` and those that Iteru knows besides; one it does
   not know is an error.
-- Links keep the rules of all [links](#inline-elements). Calls of scripts in the
-  source do nothing.
+- Links lead to `http:`, `https:` and `mailto:` and keep the rules of all
+  [links](#inline-elements); others are an error. Calls of scripts in the source
+  do nothing.
 - The source is not searched for [placeholders](#data), because `{{…}}` draws a
   hexagon there. Only a source that is one placeholder and nothing else,
-  `"source": "{{plan}}"`, is taken from the data.
+  `"source": "{{plan}}"`, is taken from the data. In the JSON of Iteru braces
+  mean nothing else, and placeholders in its texts are filled as everywhere.
 
 ### Formulas
 
@@ -2192,7 +2197,7 @@ it ends the protection, see [The document](#the-document).
 | Time | 30 seconds |
 | Size of one picture | 32 MiB |
 | Pixels along one side of a picture | 20 000 |
-| Pictures placed | 5 000 |
+| Pictures placed, those in diagrams included | 5 000 |
 | Length of a formula; depth of its parts | 100 000 bytes; 40 |
 | Columns of a matrix in a formula | 64 |
 | Works of a bibliography; works in one citation | 20 000; 1 000 |

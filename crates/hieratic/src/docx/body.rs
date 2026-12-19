@@ -220,6 +220,8 @@ pub struct Body<'a> {
     /// Whether nothing stands behind the last table but paragraphs that
     /// were added or taken out: one day they may be gone.
     bare: bool,
+    /// The colour of the cell that is being written.
+    ground: Option<Color>,
     /// The moment at which writing gives up.
     pub deadline: Option<std::time::Instant>,
     /// Whether writing gave up because it took too long.
@@ -639,6 +641,7 @@ impl<'a> Body<'a> {
             col_break: false,
             after_table: None,
             bare: false,
+            ground: None,
             deadline,
             timed_out,
             max_bytes: usize::MAX,
@@ -3944,7 +3947,10 @@ impl<'a> Body<'a> {
                         self.col_break = false;
                         self.after_table = None;
                         self.bare = false;
+                        let ground = self.ground;
+                        self.ground = fill.or(ground);
                         self.blocks(x, rels, &cell.content.0, &inner, None);
+                        self.ground = ground;
                         self.after_table = None;
                         (self.page_break, self.col_break) = breaks;
                         // A cell ends with a paragraph.

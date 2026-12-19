@@ -2182,7 +2182,7 @@ pub(crate) fn check_place_words(map: &Map<String, Value>, cx: &mut Cx) -> bool {
 }
 
 /// Counts a picture that is placed. Too many are reported once.
-fn count_picture(cx: &mut Cx) -> bool {
+pub(crate) fn count_picture(cx: &mut Cx) -> bool {
     cx.pictures.count += 1;
     if cx.pictures.count == cx.pictures.max_count + 1 {
         cx.error(
@@ -5247,6 +5247,12 @@ impl PageSetup {
         (w - m.left - m.right - gutter).max(720)
     }
 
+    /// The height between the margins in twips.
+    pub fn text_height(&self) -> i32 {
+        let m = self.margins();
+        (self.size().1 - m.top - m.bottom).max(720)
+    }
+
     /// The width of one text column in twips.
     pub fn column_width(&self) -> i32 {
         let n = i32::from(self.columns.unwrap_or(1).max(1));
@@ -8088,25 +8094,27 @@ impl Document {
 
     /// Draws the diagrams in the colours of the theme.
     fn draw_diagrams(&self, cx: &mut Cx) {
+        let of = |p: &PageSetup| (p.text_width(), p.text_height());
         let sections = self.content.0.iter().filter_map(|b| match b {
-            Block::Section(s) => Some(self.page.merged(&s.page).text_width()),
+            Block::Section(s) => Some(of(&self.page.merged(&s.page))),
             _ => None,
         });
         // New content for a file stands in its pages and cells.
-        let pieces = self.derived.pieces.iter();
-        let places = pieces.map(|(_, r)| r.cell.unwrap_or_else(|| r.page.text_width()));
-        let widest =
-            sections
-                .chain(places)
-                .max()
-                .unwrap_or(0)
-                .max(if self.derived.pieces.is_empty() {
-                    self.page.text_width()
-                } else {
-                    0
-                });
+        let pieces = self.derived.pieces.iter().map(|(_, r)| {
+            let (w, h) = of(&r.page);
+            (r.cell.unwrap_or(w), h)
+        });
+        let own = self.derived.pieces.is_empty().then(|| of(&self.page));
+        let (w, h) = sections
+            .chain(pieces)
+            .chain(own)
+            .fold((720, 720), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+        let room = (
+            f64::from(w) / 20.0,
+            crate::diagram::height_on(f64::from(h) / 20.0),
+        );
         let size = self.props.size.map_or(11.0, |s| s.0.0);
-        crate::diagram::settle(&self.theme, f64::from(widest) / 20.0, size, cx);
+        crate::diagram::settle(&self.theme, room, size, cx);
     }
 
     /// Reads the works and writes the citations and the list.

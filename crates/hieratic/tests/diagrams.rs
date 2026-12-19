@@ -349,3 +349,206 @@ fn all_diagrams_count_towards_one_limit() {
     let e = hieratic::render(json.as_bytes(), &options).unwrap_err();
     assert!(!e.problems().is_empty());
 }
+
+fn with(mut d: Value, more: Value) -> Value {
+    d.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    d
+}
+
+/// The largest letters, in points.
+fn letters(d: &Element) -> f64 {
+    let all = d.descendants("w:sz");
+    let sizes = all
+        .iter()
+        .map(|s| s.attr("w:val").unwrap().parse::<f64>().unwrap());
+    sizes.fold(0.0, f64::max) / 2.0
+}
+
+fn fill_of(s: &Element) -> String {
+    s.descendants("wps:spPr")[0]
+        .child("a:solidFill")
+        .unwrap()
+        .elements()
+        .next()
+        .unwrap()
+        .attr("val")
+        .unwrap()
+        .to_owned()
+}
+
+/// The seventeenth review, 1 and 2.
+#[test]
+fn letters_fit_their_boxes_whatever_side_is_given() {
+    let steps: Vec<String> = (0..12).map(|i| format!("S{i}[Step {i}]")).collect();
+    let down = format!("flowchart TB\n  {}", steps.join(" --> "));
+    for side in [json!({"width": "100%"}), json!({"width": "50cm"})] {
+        let d = render(&doc(json!([with(diagram(&down), side)]))).document();
+        let (_, high) = size(&d);
+        assert!(high < 702.0, "{high}");
+        let one = shape(&d, "Step 3").descendants("a:ext")[0];
+        let box_height = one.attr("cy").unwrap().parse::<f64>().unwrap() / 12700.0;
+        assert!(letters(&d) < box_height, "{} in {box_height}", letters(&d));
+    }
+    let steps: Vec<String> = (0..90).map(|i| format!("S{i}[Step {i}]")).collect();
+    let down = format!("flowchart TB\n  {}", steps.join(" --> "));
+    one_problem(
+        &doc(json!([diagram(&down)])),
+        &["/content/0/source", "so high", "LR in place of TB"],
+    );
+}
+
+/// The seventeenth review, 3 and 12.
+#[test]
+fn colours_the_source_names_stay() {
+    let source = "%%{init: {\"themeVariables\": {\"primaryColor\": \"#ff8800\", \
+                  \"primaryTextColor\": \"#003300\"}}}%%\nflowchart LR\n  A --> B";
+    let d = drawn(source).document();
+    let a = shape(&d, "A");
+    assert_eq!(fill_of(a), "FF8800");
+    assert_eq!(
+        a.descendants("w:color")
+            .last()
+            .unwrap()
+            .attr("w:val")
+            .unwrap()
+            .to_uppercase(),
+        "003300"
+    );
+    let source = "flowchart LR\n  A --> B\n  style A fill:#eeeeee,color:rgb(200, 200, 10)";
+    let d = drawn(source).document();
+    let color = shape(&d, "A").descendants("w:color");
+    assert_eq!(color.last().unwrap().attr("w:val"), Some("C8C80A"));
+}
+
+/// The seventeenth review, 4, 5 and 14.
+#[test]
+fn letters_can_be_read_on_any_ground() {
+    let map = "mindmap\n  root((Plan))\n    One\n    Two";
+    let json = json!({"hieratic": 1, "theme": {"accent1": "#ffee88", "accent2": "#ffffcc"},
+        "content": [diagram(map)]});
+    let d = render(&json.to_string()).document();
+    for text in ["Plan", "One", "Two"] {
+        let s = shape(&d, text);
+        if fill_of(s) == "accent1" || fill_of(s) == "accent2" {
+            let c = s.descendants("w:color");
+            assert_eq!(c.last().unwrap().attr("w:val"), Some("000000"), "{text}");
+        }
+    }
+    let map = "treemap-beta\n\"A\"\n  \"B\": 3\n  \"C\": 2";
+    let json = json!({"hieratic": 1, "theme": {"accent1": "#ffee88"}, "content": [diagram(map)]});
+    let d = render(&json.to_string()).document();
+    for s in d.descendants("a:srgbClr") {
+        assert_ne!(s.attr("val"), Some("80A1E3"));
+    }
+    // On a dark page or in a dark cell it brings light ground along.
+    let panels = |json: Value| {
+        let d = render(&json.to_string()).document();
+        let all = d.descendants("wps:cNvPr");
+        all.iter()
+            .filter(|p| p.attr("name") == Some("Background"))
+            .count()
+    };
+    let page = json!({"hieratic": 1, "page": {"fill": "#000000"}, "content": [diagram(FLOW)]});
+    assert_eq!(panels(page), 1);
+    let cell = json!({"hieratic": 1, "content": [{"type": "table", "rows": [
+        [{"fill": "#101010", "content": [diagram(FLOW)]}, {"fill": "#f0f0f0", "content": [diagram(FLOW)]}]]}]});
+    assert_eq!(panels(cell), 1);
+}
+
+/// The seventeenth review, 6.
+#[test]
+fn the_style_of_the_text_stays_outside() {
+    let json = json!({"hieratic": 1, "styles": {"normal": {"indent_end": "3cm", "tracking": "4pt",
+        "case": "upper", "fill": "#000000", "underline": true, "strike": true}},
+        "content": [diagram(FLOW)]});
+    let p = render(&json.to_string());
+    p.assert_sound();
+    let d = p.document();
+    let order = shape(&d, "Order");
+    let one = |name: &str, key: &str| {
+        order
+            .descendants(name)
+            .last()
+            .and_then(|e| e.attr(key))
+            .map(ToOwned::to_owned)
+    };
+    assert_eq!(one("w:ind", "w:right").as_deref(), Some("0"));
+    assert_eq!(one("w:shd", "w:fill").as_deref(), Some("auto"));
+    assert_eq!(one("w:caps", "w:val").as_deref(), Some("0"));
+    assert_eq!(one("w:strike", "w:val").as_deref(), Some("0"));
+    assert_eq!(one("w:u", "w:val").as_deref(), Some("none"));
+    assert_eq!(one("w:spacing", "w:val").as_deref(), Some("0"));
+}
+
+/// The seventeenth review, 8.
+#[test]
+fn links_that_cannot_stay_are_reported() {
+    for bad in ["tel:+49123", "javascript:alert(1)", "/local", "ftp://a.b/"] {
+        let source = format!("flowchart LR\n  A --> B\n  click A href \"{bad}\"");
+        one_problem(
+            &doc(json!([diagram(&source)])),
+            &["/content/0/source", "cannot be the target", "mailto:"],
+        );
+    }
+}
+
+/// The seventeenth review, 9.
+#[test]
+fn pictures_in_diagrams_count_as_pictures() {
+    let dot = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let source = format!(
+        "flowchart LR\n  A@{{ img: \"{dot}\", label: \"a\", w: 20, h: 20 }}\n  B@{{ img: \"{dot}\", label: \"b\", w: 20, h: 20 }}"
+    );
+    let json = doc(json!([diagram(&source), diagram(&source)]));
+    let with = |max_pictures| {
+        let limits = Limits {
+            max_pictures,
+            ..Limits::default()
+        };
+        hieratic::render(
+            json.as_bytes(),
+            &Options {
+                limits,
+                ..Options::default()
+            },
+        )
+    };
+    assert!(with(4).is_ok());
+    let e = with(3).unwrap_err().problems();
+    assert!(e[0].to_string().contains("at most 3 pictures"), "{e:?}");
+}
+
+/// The seventeenth review, 10, 11 and 13.
+#[test]
+fn small_things_of_the_seventeenth_review() {
+    let source = "flowchart LR\n  A --> B\n  style A fill:#ff000022,stroke:#000000";
+    let d = drawn(source).document();
+    let lines = d.descendants("a:ln");
+    let black = lines.iter().find(|l| {
+        l.descendants("a:srgbClr")
+            .iter()
+            .any(|c| c.attr("val") == Some("000000"))
+    });
+    assert!(black.unwrap().descendants("a:alpha").is_empty());
+
+    let source = "flowchart LR\n  accDescr {\n first line\n second line\n }\n  A --> B";
+    let d = drawn(source).document();
+    let alt = d.descendants("wp:docPr")[0].attr("descr").unwrap();
+    assert!(alt.contains("line second"), "{alt}");
+
+    let options = Options {
+        limits: Limits {
+            max_millis: 1,
+            ..Limits::default()
+        },
+        ..Options::default()
+    };
+    let json = doc(Value::Array(vec![diagram(FLOW); 400]));
+    if let Err(e) = hieratic::render(json.as_bytes(), &options) {
+        for p in e.problems() {
+            assert!(!p.to_string().contains("0 ms"), "{p}");
+        }
+    }
+}

@@ -161,6 +161,72 @@ fn report(e: iteru::Error, path: &str, cx: &mut Cx) {
     }
 }
 
+/// Whether the time for the document is up, which is then said once.
+fn out_of_time(path: &str, cx: &mut Cx) -> bool {
+    let known = cx.timed_out();
+    if cx.check_time() && !known {
+        cx.error_at(
+            path.to_owned(),
+            "reading the document takes too long",
+            Some("split the document, or draw fewer diagrams".into()),
+        );
+    }
+    cx.timed_out()
+}
+
+/// Whether all links of a diagram can be links. Iteru leaves out those it
+/// does not trust, so they are looked for before it draws.
+fn links_hold(document: &iteru::Document, path: &str, cx: &mut Cx) -> bool {
+    let Ok(all) = serde_json::from_str::<Value>(&document.to_json()) else {
+        return true;
+    };
+    let mut open = vec![&all];
+    while let Some(v) = open.pop() {
+        match v {
+            Value::Array(items) => open.extend(items),
+            Value::Object(map) => {
+                for (key, v) in map {
+                    let Value::String(to) = v else {
+                        open.push(v);
+                        continue;
+                    };
+                    let hint = match key.as_str() {
+                        "link" => link_fault(to.trim()),
+                        _ => None,
+                    };
+                    if let Some(hint) = hint {
+                        cx.error_at(
+                            path.to_owned(),
+                            format!(
+                                "\"{}\" cannot be the target of a link in a diagram",
+                                crate::decode::shorten(to)
+                            ),
+                            Some(hint.into()),
+                        );
+                        return false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+fn link_fault(to: &str) -> Option<&'static str> {
+    let lower = to.to_ascii_lowercase();
+    if !["http:", "https:", "mailto:"]
+        .iter()
+        .any(|s| lower.starts_with(s))
+    {
+        return Some("write an address that starts with https:, http: or mailto:");
+    }
+    if to.contains('\'') {
+        return Some("write \"'\" as %27");
+    }
+    crate::model::link_address(to).err()
+}
+
 /// Reads a diagram. As a block it also gives the properties of the
 /// paragraph that holds it.
 pub(crate) fn decode_diagram(
@@ -200,10 +266,15 @@ pub(crate) fn decode_diagram(
     let document = match iteru::read(&spec.source.0, &limits(cx)) {
         Ok(document) => document,
         Err(e) => {
-            report(e, &path, cx);
+            if !out_of_time(&path, cx) {
+                report(e, &path, cx);
+            }
             return None;
         }
     };
+    if !links_hold(&document, &path, cx) {
+        return None;
+    }
     let held = Arc::new(Held {
         named: named_colors(&spec.source.0),
         document,
@@ -228,15 +299,22 @@ pub struct Waiting {
 }
 
 /// Draws the diagrams of a document, now that its theme is known. `room` is
-/// the widest text of its pages and `size` that of its letters, in points.
-pub(crate) fn settle(theme: &Theme, room: f64, size: f64, cx: &mut Cx) {
+/// the widest and the highest text of its pages and `size` that of its
+/// letters, in points.
+pub(crate) fn settle(theme: &Theme, room: (f64, f64), size: f64, cx: &mut Cx) {
     for Waiting { path, sized, held } in std::mem::take(&mut cx.diagrams) {
+        if out_of_time(&path, cx) {
+            return;
+        }
         let limits = limits(cx);
         let mut doc = held.document.clone();
         let palette = dress(&mut doc, theme, &held.named);
         let drawn = match iteru::render_with(&doc, &[], &limits) {
             Ok(drawn) => drawn,
             Err(e) => {
+                if out_of_time(&path, cx) {
+                    return;
+                }
                 report(e, &path, cx);
                 continue;
             }
@@ -267,15 +345,32 @@ pub(crate) fn settle(theme: &Theme, room: f64, size: f64, cx: &mut Cx) {
         if !cx.count_elements(count(&scene.items)) {
             return;
         }
-        let zoom = zoom(&scene, size, room, f64::INFINITY);
+        for _ in 0..pictures(&scene.items) {
+            if !cx.at(&path, crate::model::count_picture) {
+                return;
+            }
+        }
+        let zoom = zoom(&scene, size, room.0, room.1);
         if !sized && TEXT * zoom < LEAST {
+            let wide = scene.width / room.0 > scene.height / room.1;
+            let (what, hint) = if wide {
+                (
+                    "wide",
+                    "let it run the other way (TB in place of LR), or split it; with \"width\" it is drawn as it is",
+                )
+            } else {
+                (
+                    "high",
+                    "let it run the other way (LR in place of TB), or split it; with \"height\" it is drawn as it is",
+                )
+            };
             cx.error_at(
                 path,
                 format!(
-                    "the diagram is so wide that its letters would be {:.1} points high",
+                    "the diagram is so {what} that its letters would be {:.1} points high",
                     TEXT * zoom
                 ),
-                Some("let it run the other way (TB in place of LR), or split it; with \"width\" it is drawn as it is".into()),
+                Some(hint.into()),
             );
             continue;
         }
@@ -284,12 +379,34 @@ pub(crate) fn settle(theme: &Theme, room: f64, size: f64, cx: &mut Cx) {
     }
 }
 
+/// The height a diagram may take of a page with this much text on it. A line
+/// is left for its caption.
+pub(crate) fn height_on(text: f64) -> f64 {
+    (text - 40.0).clamp(100.0, crate::shape::MAX_SIDE)
+}
+
 /// How large a diagram is drawn: with letters as large as the text around,
 /// or smaller if it does not fit.
 fn zoom(scene: &Scene, size: f64, width: f64, height: f64) -> f64 {
-    (size.clamp(6.0, 14.0) / TEXT)
+    (size.clamp(6.0, 40.0) / TEXT)
         .min(width / scene.width.max(1.0))
         .min(height / scene.height.max(1.0))
+}
+
+/// How many pictures stand in a drawing.
+fn pictures(items: &[Item]) -> usize {
+    let mut sum = 0;
+    let mut open = vec![items];
+    while let Some(items) = open.pop() {
+        for item in items {
+            match item {
+                Item::Shape(s) => sum += usize::from(s.picture.is_some()),
+                Item::Group(g) => open.push(&g.items),
+                Item::Text(_) => {}
+            }
+        }
+    }
+    sum
 }
 
 /// The links in a diagram keep the rules of all links.
@@ -322,12 +439,23 @@ fn count(items: &[Item]) -> usize {
 }
 
 /// The colours a diagram names in its source, as far as they are written
-/// the usual ways: `#f80`, `#ff8800` and by name.
+/// the usual ways: `#f80`, `#ff8800`, by name and as `rgb(…)` or `hsl(…)`.
 fn named_colors(source: &str) -> BTreeSet<Rgb> {
+    let calls = source.match_indices('(').filter_map(|(at, _)| {
+        let name = source[..at]
+            .bytes()
+            .rev()
+            .take(4)
+            .take_while(u8::is_ascii_alphabetic);
+        let start = at - name.count();
+        let len = source[at..].bytes().take(60).position(|b| b == b')')?;
+        Dot::parse(&source[start..=at + len])
+    });
     source
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '#'))
         .filter(|w| w.len() <= 24)
         .filter_map(|w| Dot::parse(w.get(w.rfind('#').unwrap_or(0)..)?))
+        .chain(calls)
         .map(|c| [c.r, c.g, c.b])
         .collect()
 }
@@ -346,6 +474,15 @@ impl Palette {
         let known = self.0.iter().find(|(rgb, _)| *rgb == [c.r, c.g, c.b]);
         known.map_or(own, |(_, color)| *color)
     }
+
+    /// What a colour of the drawing looks like on the page.
+    fn shown(&self, c: Dot, theme: &Theme) -> Rgb {
+        match self.find(c) {
+            Color::Rgb(r, g, b) => [r, g, b],
+            Color::Theme(i) => rgb_of(theme, i),
+            Color::Auto => rgb_of(theme, 0),
+        }
+    }
 }
 
 fn rgb_of(theme: &Theme, index: u8) -> Rgb {
@@ -360,12 +497,98 @@ fn rgb_of(theme: &Theme, index: u8) -> Rgb {
     [0, 0, 0]
 }
 
+/// How well one colour can be read on another, from 1 to 21.
+fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let hex = |[r, g, b]: Rgb| format!("{r:02X}{g:02X}{b:02X}");
+    crate::access::contrast(&hex(a), &hex(b)).unwrap_or(0.0)
+}
+
 /// A colour mixed with another: `share` of the first.
 fn mix(a: Rgb, b: Rgb, share: f64) -> Rgb {
     std::array::from_fn(|i| {
         (f64::from(a[i]) * share + f64::from(b[i]) * (1.0 - share)).round() as u8
     })
 }
+
+/// The colours of a theme that others follow: each with those that are worked
+/// out from it when they are not named.
+const GENERAL: &[(&str, &[&str])] = &[
+    (
+        "primaryColor",
+        &[
+            "mainBkg",
+            "actorBkg",
+            "labelBoxBkgColor",
+            "taskBkgColor",
+            "primaryBorderColor",
+            "nodeBorder",
+            "actorBorder",
+            "labelBoxBorderColor",
+            "taskBorderColor",
+            "cScale*",
+            "pie*",
+            "git*",
+            "fillType*",
+        ],
+    ),
+    (
+        "primaryBorderColor",
+        &[
+            "nodeBorder",
+            "actorBorder",
+            "labelBoxBorderColor",
+            "taskBorderColor",
+        ],
+    ),
+    (
+        "primaryTextColor",
+        &[
+            "textColor",
+            "titleColor",
+            "nodeTextColor",
+            "actorTextColor",
+            "signalTextColor",
+            "labelTextColor",
+            "loopTextColor",
+            "taskTextColor",
+            "taskTextDarkColor",
+            "taskTextOutsideColor",
+            "pieTitleTextColor",
+            "pieLegendTextColor",
+        ],
+    ),
+    (
+        "textColor",
+        &["titleColor", "signalTextColor", "loopTextColor"],
+    ),
+    (
+        "lineColor",
+        &["signalColor", "actorLineColor", "vertLineColor"],
+    ),
+    (
+        "secondaryColor",
+        &[
+            "activationBkgColor",
+            "activeTaskBkgColor",
+            "secondaryBorderColor",
+            "activationBorderColor",
+            "activeTaskBorderColor",
+            "secondaryTextColor",
+        ],
+    ),
+    (
+        "tertiaryColor",
+        &[
+            "clusterBkg",
+            "attributeBackgroundColorEven",
+            "sectionBkgColor",
+            "sectionBkgColor2",
+            "clusterBorder",
+            "tertiaryBorderColor",
+            "tertiaryTextColor",
+        ],
+    ),
+];
 
 /// Gives a diagram the colours of the theme, unless it names a theme of its
 /// own. Single colours it names win in any case.
@@ -550,14 +773,59 @@ fn dress(doc: &mut iteru::Document, theme: &Theme, named: &BTreeSet<Rgb>) -> Pal
     vars.insert("pieOpacity".into(), json!(1));
     // The series of charts have strong colours of their own in Iteru.
     let usual = iteru::theme::Theme::resolve("base", &Map::new());
-    for i in 0..10usize {
-        let c = usual.series_colour(i);
-        let rgb = [c.r, c.g, c.b];
-        if !named.contains(&rgb) {
-            known.push((rgb, Color::Theme((i % 6) as u8 + 4)));
+    let dot = |[r, g, b]: Rgb| Dot::rgb(r, g, b);
+    let mut series = |from: Dot, to: Color| {
+        let rgb = [from.r, from.g, from.b];
+        if !named.contains(&rgb) && !known.iter().any(|(k, _)| *k == rgb) {
+            known.push((rgb, to));
+        }
+    };
+    let plain = |c: Dot| Color::Rgb(c.r, c.g, c.b);
+    let strong: Vec<(Dot, Dot, Color)> = (0..10)
+        .map(|i| {
+            let theme = Color::Theme((i % 6) as u8 + 4);
+            (usual.series_colour(i), dot(accent(i)), theme)
+        })
+        .collect();
+    for (from, _, theme) in &strong {
+        series(*from, *theme);
+    }
+    for (from, to, theme) in &strong {
+        // Iteru makes them darker until white letters can be read on them,
+        // and mixes them with the paper or with each other.
+        let mut dark = *from;
+        for _ in 0..12 {
+            dark = dark.darken(4.0);
+            series(dark, *theme);
+            series(dark.darken(18.0), plain(to.darken(18.0)));
+        }
+        series(from.darken(18.0), plain(to.darken(18.0)));
+        for share in [0.35, 0.75, 0.8, 0.82] {
+            series(
+                from.mix(dot(paper), share),
+                plain(to.mix(dot(paper), share)),
+            );
+        }
+        for (other, other_to, _) in &strong {
+            series(from.mix(*other, 0.5), plain(to.mix(*other_to, 0.5)));
         }
     }
     if let Some(Value::Object(own)) = config.remove("themeVariables") {
+        // A general colour of the diagram's own goes before the special ones
+        // made from that of the theme.
+        for (general, special) in GENERAL {
+            if own.contains_key(*general) {
+                vars.retain(|name, _| {
+                    !special.iter().any(|s| {
+                        name == s
+                            || s.strip_suffix('*').is_some_and(|start| {
+                                name.strip_prefix(start)
+                                    .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+                            })
+                    })
+                });
+            }
+        }
         vars.extend(own);
     }
     config.insert("theme".into(), json!("base"));
@@ -630,6 +898,14 @@ fn breadth(font: &str) -> f64 {
         "verdana" | "dejavu sans" | "montserrat" => 1.18,
         "courier new" | "consolas" | "courier" => 1.25,
         "century gothic" => 1.12,
+        // The names of fonts whose letters are all equally wide, or very
+        // wide, mostly say so.
+        name if ["mono", "console", "code", "typewriter", "black", "wide"]
+            .iter()
+            .any(|w| name.contains(w)) =>
+        {
+            1.3
+        }
         _ => 1.06,
     }
 }
@@ -726,7 +1002,11 @@ impl Drawing<'_> {
         self.grounds.push(Ground {
             frame: made.frame,
             outline,
-            color: mix([c.r, c.g, c.b], below, f64::from(c.a) / 255.0),
+            color: mix(
+                self.colors.shown(c, self.theme),
+                below,
+                f64::from(c.a) / 255.0,
+            ),
         });
     }
 
@@ -745,12 +1025,11 @@ impl Drawing<'_> {
     /// better, unless the diagram names one or it reads well.
     fn letters(&self, c: Dot, behind: Rgb) -> Color {
         let color = self.colors.find(c);
-        let rgb = [c.r, c.g, c.b];
-        if self.named.contains(&rgb) {
+        if self.named.contains(&[c.r, c.g, c.b]) {
             return color;
         }
-        let hex = |[r, g, b]: Rgb| format!("{r:02X}{g:02X}{b:02X}");
-        let reads = |c: Rgb| crate::access::contrast(&hex(c), &hex(behind)).unwrap_or(0.0);
+        let rgb = self.colors.shown(c, self.theme);
+        let reads = |c: Rgb| contrast(c, behind);
         if reads(rgb) >= 4.5 {
             return color;
         }
@@ -962,8 +1241,17 @@ impl Drawing<'_> {
                     color: Some(self.letters(r.color, behind)),
                     bold: Some(r.bold),
                     italic: Some(r.italic),
-                    underline: r.underline.then_some(Underline(Some("single"))),
-                    strike: r.strike.then_some(true),
+                    underline: Some(Underline(r.underline.then_some("single"))),
+                    strike: Some(r.strike),
+                    // What the text around has is not for a diagram.
+                    double_strike: Some(false),
+                    highlight: Some(crate::model::Highlight::None),
+                    smallcaps: Some(false),
+                    case: Some(crate::model::Case::Normal),
+                    script: Some(crate::model::Script::Normal),
+                    tracking: Some(Length::ZERO),
+                    baseline_shift: Some(Length::ZERO),
+                    hidden: Some(false),
                     ..TextProps::default()
                 };
                 let text = Inline(vec![Inl::Text(clean(&r.text))]);
@@ -992,6 +1280,11 @@ impl Drawing<'_> {
                     above: Some(Size(Length::ZERO)),
                     below: Some(Size(Length::ZERO)),
                     indent: Some(Length::ZERO),
+                    indent_end: Some(Length::ZERO),
+                    stroke: Some(Sides::all(Stroke::None)),
+                    fill: Some(Color::Auto),
+                    sticky: Some(false),
+                    page_break_before: Some(false),
                     first_line_indent: Some(Size(Length::ZERO)),
                     line_spacing: Some(LineSpacing::Exact(Length::pt(
                         (step * self.zoom).clamp(1.0, 1000.0),
@@ -1153,9 +1446,22 @@ impl Drawing<'_> {
                 Item::Shape(s) => {
                     // Text that came before lies below what follows.
                     self.texts(&std::mem::take(&mut texts), link, &mut made);
-                    if let Some(one) = self.shape(s) {
-                        self.ground(s, &one);
-                        made.push(one);
+                    // Word has one see-through for a shape. Where its line and
+                    // its inside differ, they become two.
+                    let parts = match (s.fill, &s.stroke) {
+                        (Some(f), Some(l)) if f.a > 0 && l.paint.a > 0 && f.a != l.paint.a => {
+                            let (mut inside, mut line) = (s.clone(), s.clone());
+                            inside.stroke = None;
+                            line.fill = None;
+                            vec![inside, line]
+                        }
+                        _ => vec![s.clone()],
+                    };
+                    for s in &parts {
+                        if let Some(one) = self.shape(s) {
+                            self.ground(s, &one);
+                            made.push(one);
+                        }
                     }
                     made.extend(self.picture(s));
                 }
@@ -1347,7 +1653,11 @@ struct Leads {
 /// Text without signs a Word file cannot hold.
 fn clean(text: &str) -> String {
     text.chars()
-        .filter(|c| crate::xml::is_xml_char(*c) && !matches!(c, '\n' | '\r' | '\t'))
+        .map(|c| match c {
+            '\n' | '\r' | '\t' => ' ',
+            c => c,
+        })
+        .filter(|c| crate::xml::is_xml_char(*c))
         .collect()
 }
 
@@ -1509,13 +1819,14 @@ fn together(parts: Vec<Part>, name: Option<String>) -> Part {
 impl Diagram {
     /// The diagram as a group of shapes. `room` is the width and the height
     /// there is and `size` the size of the text around, in points; `font` is
-    /// the font of the document.
+    /// the font of the document, and `ground` the colour the diagram stands on.
     pub(crate) fn shapes(
         &self,
         theme: &Theme,
         room: (f64, f64),
         size: f64,
         font: &str,
+        ground: Option<Color>,
     ) -> Option<Group> {
         let drawn = self.held.drawn.get();
         debug_assert!(drawn.is_some(), "a diagram was never drawn");
@@ -1529,10 +1840,13 @@ impl Diagram {
         let by = |wanted: f64, own: f64| wanted / own.max(1.0);
         let zoom = match (width, spec.height.map(|h| h.0.0)) {
             (None, None) => zoom(scene, size, room.0, room.1),
-            (Some(w), None) => by(w, scene.width),
-            (None, Some(h)) => by(h, scene.height),
+            // The other side does not leave the page.
+            (Some(w), None) => by(w, scene.width).min(by(room.1, scene.height)),
+            (None, Some(h)) => by(h, scene.height).min(by(room.0, scene.width)),
             (Some(w), Some(h)) => by(w, scene.width).min(by(h, scene.height)),
         };
+        // Word draws nothing larger than this.
+        let zoom = zoom.min(crate::shape::MAX_SIDE / scene.width.max(scene.height).max(1.0));
         if !(zoom.is_finite() && zoom > 0.0) {
             return None;
         }
@@ -1549,11 +1863,23 @@ impl Diagram {
         let mut parts = Vec::new();
         // A diagram with a theme of its own brings its background along:
         // its colours were chosen for that.
-        if let Some(c) = scene.background.filter(|c| c.a > 0)
-            && ![Color::Theme(1), Color::Rgb(255, 255, 255)].contains(&colors.find(c))
-        {
+        let own = scene.background.filter(|c| c.a > 0);
+        let own = own
+            .map(|c| (colors.find(c), colors.shown(c, theme)))
+            .filter(|(c, _)| ![Color::Theme(1), Color::Rgb(255, 255, 255)].contains(c));
+        // So does one that stands on a colour its letters cannot be read on.
+        let dark = ground.is_some_and(|g| {
+            let g = match g {
+                Color::Rgb(r, g, b) => [r, g, b],
+                Color::Theme(i) => rgb_of(theme, i),
+                Color::Auto => return false,
+            };
+            contrast(rgb_of(theme, 0), g) < 4.5
+        });
+        let panel = own.or_else(|| dark.then(|| (Color::Theme(1), rgb_of(theme, 1))));
+        if let Some((color, rgb)) = panel {
             let spec = ShapeSpec {
-                fill: Some(Fill::Color(colors.find(c))),
+                fill: Some(Fill::Color(color)),
                 stroke: Stroke::None,
                 name: Some("Background".into()),
                 ..empty_spec()
@@ -1568,7 +1894,7 @@ impl Diagram {
             drawing.grounds.push(Ground {
                 frame: all,
                 outline: Vec::new(),
-                color: [c.r, c.g, c.b],
+                color: rgb,
             });
         }
         drawing.members(&scene.items, None, &mut parts);
