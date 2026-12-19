@@ -281,7 +281,16 @@ impl Checker<'_> {
             r.child("w:trPr")
                 .is_some_and(|p| on(p.child("w:tblHeader")) == Some(true))
         });
-        if rows.len() > 1 && wide > 1 && !heads {
+        // Without any lines it only puts things side by side.
+        let layout = props.is_some_and(|p| {
+            let lines = p.child("w:tblBorders");
+            let drawn = lines.is_some_and(|b| {
+                b.elements()
+                    .any(|l| !matches!(l.attr("w:val"), Some("none" | "nil")))
+            });
+            !drawn && (lines.is_some() || p.child("w:tblStyle").is_none())
+        });
+        if rows.len() > 1 && wide > 1 && !heads && !layout {
             self.say(
                 "table",
                 "a table does not say which row is its header".into(),

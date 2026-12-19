@@ -29,6 +29,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Alignment, indents, spacing, tabs with leaders, borders, shading, keeping together, widow control
 - [x] Headings with numbering in several levels; bulleted, numbered and mixed lists with restarts
 - [x] Code blocks, quotes, dividers
+- [x] Boxes, padding, stacks, grids with room between the cells, lists of terms, leaders across a line (the words of Medu; seen in Word)
 - [x] Text boxes, in the text and floating
 - [x] Large first letters (drop caps)
 - [ ] Fonts embedded in the document

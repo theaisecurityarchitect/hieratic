@@ -22,6 +22,7 @@
 #![recursion_limit = "256"]
 
 mod access;
+pub mod arrange;
 pub mod bib;
 mod bound;
 pub mod chart;

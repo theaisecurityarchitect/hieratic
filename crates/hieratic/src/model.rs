@@ -832,6 +832,9 @@ pub enum Inl {
     Linebreak,
     /// A tab.
     Tab,
+    /// A sign that fills the rest of the line; what follows stands at its
+    /// end.
+    Repeat(Leader, Box<TextProps>),
     /// The number of the current page.
     PageNumber,
     /// The number of pages.
@@ -902,7 +905,7 @@ impl Inline {
                     Inl::Control(c) => out.push_str(&c.shown()),
                     Inl::Math(_, formula) => out.push_str(&formula.words),
                     Inl::IndexEntry(e) => out.push_str(e.text.as_deref().unwrap_or_default()),
-                    Inl::Linebreak | Inl::Tab => out.push(' '),
+                    Inl::Linebreak | Inl::Tab | Inl::Repeat(..) => out.push(' '),
                     Inl::PageNumber
                     | Inl::PageCount
                     | Inl::Footnote(_)
@@ -2655,6 +2658,10 @@ const INLINE_ONLY: &[(&str, &str)] = &[
     ("link", "A link."),
     ("linebreak", "A forced line break."),
     ("tab", "A tab."),
+    (
+        "repeat",
+        "Dots or a line across the rest of the line; what follows stands at its end.",
+    ),
     ("page_number", "The number of the current page."),
     ("page_count", "The number of pages."),
     ("footnote", "A note at the bottom of the page."),
@@ -2694,6 +2701,14 @@ const BLOCK_ELEMENTS: &[(&str, &str)] = &[
     ("list", "A bulleted list."),
     ("enum", "A numbered list."),
     ("table", "A table."),
+    ("grid", "A layout grid: a table without lines and padding."),
+    (
+        "block",
+        "A box around blocks, with a size, a background, lines and padding.",
+    ),
+    ("pad", "Space around content."),
+    ("stack", "Content one below the other, or side by side."),
+    ("terms", "A list of terms, each with what it means."),
     ("pagebreak", "A page break."),
     ("colbreak", "A column break."),
     ("section", "A part of the document with its own page setup."),
@@ -2750,6 +2765,10 @@ const BLOCK_ALIASES: &[(&str, &str)] = &[
     ("formula", "equation"),
     ("display_math", "equation"),
     ("text_box", "textbox"),
+    ("box", "block"),
+    ("padding", "pad"),
+    ("term_list", "terms"),
+    ("description_list", "terms"),
 ];
 
 fn normal_tag(s: &str) -> String {
@@ -2849,6 +2868,8 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
             decode_map::<Empty>(map, cx, &["type"]);
             Some(Inl::Tab)
         }
+        "repeat" => crate::arrange::repeat(map, cx)
+            .map(|(leader, props)| Inl::Repeat(leader, Box::new(props))),
         "page_number" => {
             decode_map::<Empty>(map, cx, &["type"]);
             Some(Inl::PageNumber)
@@ -3140,6 +3161,7 @@ impl Decode for Inline {
             for (kind, doc) in INLINE_ONLY {
                 let body = match *kind {
                     "link" => Link::schema(defs),
+                    "repeat" => crate::arrange::Repeat::schema(defs),
                     "footnote" | "endnote" => Note::schema(defs),
                     "field" => Field::schema(defs),
                     "running_heading" => RunningHeading::schema(defs),
@@ -3199,6 +3221,8 @@ pub enum Block {
     Enum(Enum),
     /// A table.
     Table(Box<Table>),
+    /// A list of terms, each with what it means.
+    Terms(Box<crate::arrange::Terms>),
     /// A page break.
     Pagebreak,
     /// A column break.
@@ -3819,7 +3843,9 @@ impl Figure {
     pub fn kind(&self) -> &str {
         match &self.kind {
             Some(k) => k,
-            None if matches!(self.content.0.as_slice(), [Block::Table(_)]) => "table",
+            None if matches!(self.content.0.as_slice(), [Block::Table(t)] if !t.role.plain) => {
+                "table"
+            }
             None => "figure",
         }
     }
@@ -4275,6 +4301,10 @@ object! {
         pub inset: Option<Sides<Size>>,
         /// The alignment of each column.
         pub column_align: Vec<HAlign>,
+        /// The room between the columns of a grid.
+        pub column_gutter: Option<Size>,
+        /// The room between the rows of a grid.
+        pub row_gutter: Option<Size>,
         /// The width of the table. With widths for the columns it is their sum by default, otherwise the table takes the full width.
         pub width: Option<Width>,
         /// Where the table stands between the margins.
@@ -4296,7 +4326,7 @@ object! {
         /// A name by which the table can be referred to.
         pub label: Option<Label>,
     }
-    flatten(props: TextProps)
+    flatten(props: TextProps, role: crate::arrange::Role)
 }
 
 /// What stands at one place of the grid of a table.
@@ -5468,9 +5498,25 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             no_drop_cap(&e.items, cx);
             Block::Enum(e)
         }
-        "table" => {
-            let t: Table = decode_map(map, cx, skip);
+        "block" => Block::Table(Box::new(crate::arrange::boxed(map, cx))),
+        "pad" => Block::Table(Box::new(crate::arrange::pad(map, cx))),
+        "stack" => Block::Table(Box::new(crate::arrange::stack(map, cx)?)),
+        "terms" => {
+            let t = crate::arrange::terms(map, cx)?;
+            no_drop_cap(&t.items, cx);
+            Block::Terms(Box::new(t))
+        }
+        "table" | "grid" => {
+            let before = cx.problem_count();
+            let mut t: Table = decode_map(map, cx, skip);
+            if tag == "grid" {
+                t.grid = true;
+                t.role.plain = t.style.is_none();
+            }
             t.check(cx);
+            if cx.problem_count() == before {
+                t.settle_gutters(cx);
+            }
             if let Some(bind) = t.repeated().and_then(|r| r.bind.as_ref()) {
                 let inner = format!("{}/rows/", cx.pointer());
                 cx.binds.repeat(bind, inner, t.rows.len());
@@ -5816,7 +5862,11 @@ fn block_schema(defs: &mut Defs) -> Value {
                 "heading" => Heading::schema(defs),
                 "list" => List::schema(defs),
                 "enum" => Enum::schema(defs),
-                "table" => Table::schema(defs),
+                "table" | "grid" => Table::schema(defs),
+                "block" => crate::arrange::Boxed::schema(defs),
+                "pad" => crate::arrange::Pad::schema(defs),
+                "stack" => crate::arrange::Stack::schema(defs),
+                "terms" => crate::arrange::TermList::schema(defs),
                 "section" => Section::schema(defs),
                 "toc" => Toc::schema(defs),
                 "index" => crate::index::Index::schema(defs),

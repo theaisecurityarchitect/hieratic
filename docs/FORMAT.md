@@ -148,6 +148,11 @@ code blocks.
 | `list` | `bullets`, `bullet_list` | `items`, `marker` (one, or one for each level), `indent`, `body_indent`, `tight`, `spacing`, text properties |
 | `enum` | `numbered_list`, `ordered_list` | `items`, `numbering`, `start`, `full`, `indent`, `body_indent`, `tight`, `spacing`, text properties |
 | `table` | | see [Tables](#tables) |
+| `grid` | | a table without lines and padding; see [Grids](#grids) |
+| `block` | `box` | a box around blocks; see [Boxes and stacks](#boxes-and-stacks) |
+| `pad` | `padding` | `content`, `padding`, `align`, `above`, `below`, text properties; see [Boxes and stacks](#boxes-and-stacks) |
+| `stack` | | `items`, `dir`, `spacing`, `align`, `above`, `below`, text properties; see [Boxes and stacks](#boxes-and-stacks) |
+| `terms` | `term_list`, `description_list` | see [Lists of terms](#lists-of-terms) |
 | `quote` | `blockquote` | `content`, `attribution` |
 | `code` | `raw` | `text`; spaces and line breaks are kept |
 | `toc` | `outline`, `contents`, `table_of_contents` | `title`, `depth`, `target` |
@@ -166,6 +171,54 @@ code blocks.
 | `pagebreak` | `page_break` | |
 | `colbreak` | `column_break` | |
 | `section` | | `page`, `content`, `cover` (see [Covers](#covers)); only at the top level of the content |
+
+### Boxes and stacks
+
+```json
+{"type": "block", "fill": "#eef4fb", "stroke": {"left": "3pt #1f5fa8"}, "inset": "10pt",
+ "content": [{"type": "paragraph", "text": "In short", "bold": true}, "…"]}
+```
+
+| Property of a `block` | Meaning |
+| --- | --- |
+| `content` | The blocks inside. |
+| `width` | A length or a share of the width available; all of it by default. |
+| `height` | The least height, a length. With `"clip": true` it is exact, and what does not fit is cut off. |
+| `fill`, `stroke`, `inset` | The background, the lines (one for all sides, or one for each) and the distance to the content. |
+| `align` | Where the box stands, and how its content is aligned. |
+| `breakable` | `false` keeps the box on one page. |
+| `sticky` | Keeps the box on the page of what follows. |
+| `above`, `below` | The space above and below, as for a table. |
+| `spacing` | The space between the blocks inside, in place of that of their styles. |
+
+A `pad` is only space around content: `padding` is one length, or an object
+with `left`, `right`, `top`, `bottom`, `x`, `y` and `rest`.
+
+A `stack` sets its `items` one after the other, with `spacing` between them.
+`dir` is `"ttb"` (down, the default), `"btt"`, `"ltr"` or `"rtl"`. Side by
+side the entries are as wide as their content. The element `space` between
+two entries takes the place of `spacing` there.
+
+Word has none of these elements. They become tables without lines, which run
+over pages and can be changed like any other table. Round corners (`radius`)
+and `outset` are refused: a `rect` with `content` is drawn and can have round
+corners. What Word does not allow in a table, such as page breaks, has no
+place in them.
+
+### Lists of terms
+
+```json
+{"type": "terms", "items": [
+  {"term": "Latency", "description": "The time a packet takes from one end to the other."},
+  {"term": "Jitter", "description": ["How much it varies.", "A second paragraph."]}
+]}
+```
+
+Each entry is a paragraph in the style `list` that starts with the bold term.
+`separator` stands between the term and its description, a wide space by
+default. `hanging_indent` is how far everything after the first line is
+indented (22pt), and `indent` how far the whole list is. `tight`, `spacing`
+and the text properties are those of a `list`.
 
 ### Large first letters
 
@@ -755,6 +808,7 @@ formula in an existing file is not changed.
 | `link` | `a`, `hyperlink` | `to`, `text`, `tooltip`. The target starts with `https:`, `http:`, `mailto:` or `tel:`, or is `"#"` and the `label` of an element of this document. Anything else is refused. |
 | `linebreak` | `br`, `line_break` | |
 | `tab` | | |
+| `repeat` | | Fills the rest of the line with `content`: `"."`, `"·"`, `"-"`, `"_"`, or `" "` for nothing. What follows stands at the end of the line: `["Soup", {"type": "repeat", "content": "."}, "4.50"]`. Word sets the distance between the signs, so there is no `gap`. |
 | `page_number`, `page_count` | `pagenumber`, `pagecount` | Fields that Word fills in. |
 | `footnote`, `endnote` | | `text`, or `content` for a note of several blocks. See [Notes](#notes). |
 | `field` | | `name`, `format`, and text properties. See [Fields](#fields). |
@@ -1024,7 +1078,7 @@ except by its page.
 | `fill` | One colour, or an object with `all`, `odd`, `even` and `header` for striped tables. |
 | `inset` | The distance from the edge of a cell to its content. |
 | `grid` | `true` makes a layout grid: no lines and no bold header. |
-| `above`, `below` | The space above and below the table. Word has no such property: the space above is a paragraph of that height, the space below is carried by the paragraph that follows. |
+| `above`, `below` | The space above and below the table. Word has no such property: the space above is a paragraph of that height, the space below is carried by the paragraph that follows, or by a small one between two tables. |
 | `breakable` | `false` keeps every row on one page. |
 | `style`, `label` | A [table style](#table-styles), and a name for links. |
 | `parts` | Which parts of the style are shown, see there. |
@@ -1032,6 +1086,26 @@ except by its page.
 A cell is content, or an object with `content`, `colspan`, `rowspan`, `align`,
 `valign`, `fill`, `stroke`, `inset` and text properties. Cells that a row
 leaves out are added empty. Tables may stand inside cells.
+
+### Grids
+
+`grid` is a table without lines and without padding, for things that stand
+side by side. Paragraphs in it keep the spacing they have in the text. It
+takes all properties of a table, and two more:
+
+| Property | Meaning |
+| --- | --- |
+| `column_gutter`, `row_gutter` | The room between the columns, and between the rows. |
+
+```json
+{"type": "grid", "columns": ["1fr", "1fr"], "column_gutter": "8mm", "rows": [["left", "right"]]}
+```
+
+Where nothing is coloured or framed, the room is part of the cells. With
+`fill` or `stroke` each cell is a card of its own, and empty columns and rows
+stand between them; then a grid has at most 32 columns, `stroke` is one line
+for all cells or stands at single cells, and the rows cannot be repeated by
+the reader. A grid with a table `style` has no room between its cells.
 
 ## Pages
 
@@ -1990,7 +2064,7 @@ file has no `block`. At most 500 findings are listed.
 | `title`, `language` | The file does not say its title, or its language. |
 | `heading` | A heading is empty or leaves out a level, or a text of more than 25 paragraphs has no heading. |
 | `picture` | A picture, a chart, a diagram or a shape without text has neither a description nor the mark of decoration. |
-| `table` | A table of several rows and columns does not mark its first row as a header. |
+| `table` | A table of several rows and columns does not mark its first row as a header. One without any lines is taken for a layout and left alone. |
 | `link` | A link has no text, or is only called "here", "more" or the like (in English, German, and the words for "here" in French, Spanish and Italian). |
 | `contrast` | Letters and what is behind them are less than 4.5 to 1 apart, or 3 to 1 for letters from 18 points, or 14 points in bold (WCAG 2.2, AA). Each pair of colours is reported once. |
 
@@ -2093,11 +2167,15 @@ Word document is:
   `footer_distance`, measured from the edge of the paper as in Word.
 - Not there, because Word cannot do them as real features: numbers that count
   down, repeated footer rows of a table, a line over the text, gaps between the
-  cells of a table.
+  cells of a table with a style (a `grid` has them).
 - `rect`, `ellipse`, `circle`, `line`, `polygon` and `curve` say the same in
   both. Here they can float, turn and carry a name, a shadow or a link.
   `shape`, `textbox` and `group` are only here.
-- Not there yet: `box`, `stack`, `pad`, `grid`, `terms`, `repeat`.
+- A `block` has no `radius` and `outset`, and its `height` is a length. `box`
+  is another name for it and stands between paragraphs, not in a line of text.
+  A `stack` takes lengths between its entries, not shares such as `"1fr"`. A
+  `repeat` knows the signs Word can repeat. `terms` has no `above` and
+  `below`, like the other lists.
 - `background` is in both. `foreground` is not here, since Word draws what
   repeats on every page behind the text. The paper colour is `fill` in
   `page`, as in Medu, but for the whole document only.

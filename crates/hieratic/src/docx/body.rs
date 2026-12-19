@@ -10,7 +10,7 @@ use crate::docx::styles::{HEADING_NUM_ID, Styles};
 use crate::docx::{Rels, rel};
 use crate::model::{
     Block, Case, Cell, Code, Divider, Document, Equation, Figure, Heading, Highlight, Inl, Inline,
-    Link, PageSetup, Par, ParProps, Quote, Row, Script, Slot, Space, Table, TextProps, Toc,
+    Leader, Link, PageSetup, Par, ParProps, Quote, Row, Script, Slot, Space, Table, TextProps, Toc,
     Watermark,
 };
 use crate::numbering::Pattern;
@@ -320,6 +320,7 @@ pub(crate) fn walk<'d>(blocks: &'d [Block], f: &mut impl FnMut(&'d Block)) {
             Block::Change(c) if !c.deleted => walk(&c.content.0, f),
             Block::List(l) => l.items.iter().for_each(|i| walk(&i.0, f)),
             Block::Enum(e) => e.items.iter().for_each(|i| walk(&i.0, f)),
+            Block::Terms(t) => t.items.iter().for_each(|i| walk(&i.0, f)),
             Block::Table(t) => {
                 let there = |r: &&crate::model::Row| r.change.as_ref().is_none_or(|c| !c.deleted);
                 for row in t.all_rows().filter(there) {
@@ -1339,7 +1340,11 @@ impl<'a> Body<'a> {
             let table = table || starts_with_table(block);
             let behind_table = x.ends_with("</w:tbl>");
             if table && (bare || behind_table) {
-                tiny_par(x);
+                // It carries the space below the first, unless the second
+                // has a space of its own above it.
+                let own = matches!(block, Block::Table(t) if t.above.is_some());
+                let space = self.after_table.take().filter(|_| !own && behind_table);
+                gap_par(x, space.unwrap_or(1.0));
                 bare = false;
             } else if matches!(block, Block::Change(_)) {
                 bare |= behind_table;
@@ -1360,6 +1365,7 @@ impl<'a> Body<'a> {
                 }
                 Block::List(l) => self.list(x, rels, block, &l.items, cx),
                 Block::Enum(e) => self.list(x, rels, block, &e.items, cx),
+                Block::Terms(t) => self.terms(x, rels, t, cx),
                 Block::Table(t) => {
                     self.flush_breaks(x);
                     if let Some(above) = t.above
@@ -1434,7 +1440,11 @@ impl<'a> Body<'a> {
                     }
                 }
             }
-            self.after_table = None;
+            // A list or a quotation may end in a table.
+            let breaks = matches!(block, Block::Pagebreak | Block::Colbreak);
+            if breaks || !x.ends_with("</w:tbl>") {
+                self.after_table = None;
+            }
         }
     }
 
@@ -1518,14 +1528,14 @@ impl<'a> Body<'a> {
                     par.above = Some(Size(Length::pt(space)));
                 }
             }
+            if no_gap {
+                par.below.get_or_insert(Size(Length::ZERO));
+            }
             // A list with a space of its own between its entries.
             if let Some(gap) = cx.gap {
                 par.tight.get_or_insert(false);
                 par.below.get_or_insert(gap);
                 par.above.get_or_insert(Size(Length::ZERO));
-            }
-            if no_gap {
-                par.below.get_or_insert(Size(Length::ZERO));
             }
             if page_break {
                 par.page_break_before = Some(true);
@@ -1815,6 +1825,36 @@ impl<'a> Body<'a> {
             run_text(x, "\u{2014} ", &plain, RunExtra::default(), &self.doc.theme);
             self.inline(x, rels, &who.0, &plain, None);
             x.close("w:p");
+        }
+    }
+
+    /// Writes a list of terms: paragraphs whose first line hangs out, in
+    /// the style of list entries.
+    fn terms(&mut self, x: &mut Xml, rels: &mut Rels, t: &crate::arrange::Terms, cx: &BlockCx) {
+        let gap = t.spacing.or(cx.gap);
+        let mut text = cx.text.merged(&t.props);
+        if text.size.is_none() {
+            text.size = cx.note_size;
+        }
+        let further = (t.indent.twips() + t.hanging.twips()).max(0);
+        let count = t.items.len();
+        for (i, item) in t.items.iter().enumerate() {
+            let inner = BlockCx {
+                style: Some(self.styles.id("list").to_owned()),
+                text: text.clone(),
+                align: cx.align,
+                indent: cx.indent + further,
+                avail: (cx.avail - further).max(720),
+                list: None,
+                tight: t.tight && gap.is_none(),
+                gap,
+                note_size: None,
+                sticky: cx.sticky,
+                markers: Vec::new(),
+                tabs: None,
+                flush_end: cx.flush_end && i + 1 == count,
+            };
+            self.blocks(x, rels, &item.0, &inner, None);
         }
     }
 
@@ -2211,6 +2251,26 @@ impl<'a> Body<'a> {
                     x.open("w:r", &[]);
                     rpr(x, base, extra, theme);
                     x.empty("w:tab", &[]).close("w:r");
+                }
+                Inl::Repeat(leader, props) => {
+                    x.open("w:r", &[]);
+                    rpr(x, &base.merged(props), extra, theme);
+                    let leader = match leader {
+                        Leader::None => "none",
+                        Leader::Dots => "dot",
+                        Leader::Dashes => "hyphen",
+                        Leader::Line => "underscore",
+                        Leader::MiddleDots => "middleDot",
+                    };
+                    x.empty(
+                        "w:ptab",
+                        &[
+                            ("w:relativeTo", "margin"),
+                            ("w:alignment", "right"),
+                            ("w:leader", leader),
+                        ],
+                    );
+                    x.close("w:r");
                 }
                 Inl::PageNumber => field(x, "PAGE", "1", false, base, extra, theme),
                 Inl::PageCount => field(x, "NUMPAGES", "1", false, base, extra, theme),
@@ -3467,12 +3527,14 @@ impl<'a> Body<'a> {
         let (grid, ncols) = t.layout();
         let (widths, table_width) = column_widths(t, ncols, cx.avail);
         let header_rows = t.header.len();
-        let style = match &t.style {
-            Some(s) => self.styles.id(&s.0).to_owned(),
-            None => "TableGrid".to_owned(),
-        };
         x.open("w:tbl", &[]).open("w:tblPr", &[]);
-        x.val("w:tblStyle", &style);
+        // The style of tables sets text close together. What only arranges
+        // blocks leaves them as they are.
+        if let Some(s) = &t.style {
+            x.val("w:tblStyle", self.styles.id(&s.0));
+        } else if !t.role.plain {
+            x.val("w:tblStyle", "TableGrid");
+        }
         match table_width {
             Some(w) => x.empty("w:tblW", &[("w:w", &w.to_string()), ("w:type", "dxa")]),
             None => x.empty("w:tblW", &[("w:w", "0"), ("w:type", "auto")]),
@@ -3551,7 +3613,8 @@ impl<'a> Body<'a> {
         if table_width.is_some() {
             x.empty("w:tblLayout", &[("w:type", "fixed")]);
         }
-        if let Some(inset) = t.inset {
+        let inset = t.inset.or(t.role.plain.then(Sides::default));
+        if let Some(inset) = inset {
             x.open("w:tblCellMar", &[]);
             cell_margins(x, inset);
             x.close("w:tblCellMar");
@@ -3602,9 +3665,13 @@ impl<'a> Body<'a> {
 
         let rows: Vec<&Row> = t.all_rows().collect();
         let header_line = stroke.as_ref().map(|s| s.lines.header.clone());
-        let pad = t
-            .inset
-            .map_or(216, |s| s.left.0.twips() + s.right.0.twips());
+        // Word makes the columns as wide as what stands in them.
+        let mut given = t.columns.iter().flat_map(|c| &c.0);
+        let fits = table_width.is_none() && given.all(|w| *w == Width::Auto);
+        // The cells that reach down into further rows, by column.
+        let mut above: Vec<Option<&Cell>> = vec![None; ncols];
+        let (across, down) = t.gutters();
+        let pad = inset.map_or(216, |s| s.left.0.twips() + s.right.0.twips());
         for (r, row) in rows.iter().enumerate() {
             // Rows of empty cells are no blocks, but they are work and
             // bytes all the same.
@@ -3626,7 +3693,9 @@ impl<'a> Body<'a> {
             if !t.breakable || row.breakable == Some(false) {
                 trpr.empty("w:cantSplit", &[]);
             }
-            if let Some(h) = row.height {
+            if let Some(mut h) = row.height {
+                let sides = i32::from(r > 0) + i32::from(r + 1 < rows.len());
+                h.0.0 += f64::from(down * sides) / 40.0;
                 let rule = if row.exact_height { "exact" } else { "atLeast" };
                 trpr.empty(
                     "w:trHeight",
@@ -3655,7 +3724,11 @@ impl<'a> Body<'a> {
                 let span = span.min(ncols - c);
                 let width: i32 = widths[c..c + span].iter().sum();
                 x.open("w:tc", &[]).open("w:tcPr", &[]);
-                x.empty("w:tcW", &[("w:w", &width.to_string()), ("w:type", "dxa")]);
+                if fits {
+                    x.empty("w:tcW", &[("w:w", "0"), ("w:type", "auto")]);
+                } else {
+                    x.empty("w:tcW", &[("w:w", &width.to_string()), ("w:type", "dxa")]);
+                }
                 if span > 1 {
                     x.val("w:gridSpan", span);
                 }
@@ -3669,9 +3742,18 @@ impl<'a> Body<'a> {
                     None => {}
                 }
                 let last_header = is_header && r + 1 == header_rows;
+                // Word takes the sides of a cell that spans rows from each
+                // of its parts.
+                if cell.is_some_and(|c| c.rowspan > 1) {
+                    above[c] = cell;
+                }
+                let spanning = above[c].filter(|_| cell.is_none() && merge.is_some());
+                let look = cell.or(spanning);
                 let mut borders = Xml::fragment();
-                if let Some(s) = cell.and_then(|c| c.stroke.as_ref()) {
-                    border(&mut borders, "w:top", &s.top, 0, theme);
+                if let Some(s) = look.and_then(|c| c.stroke.as_ref()) {
+                    if cell.is_some() {
+                        border(&mut borders, "w:top", &s.top, 0, theme);
+                    }
                     border(&mut borders, "w:left", &s.left, 0, theme);
                     let bottom = match (&s.bottom, &header_line) {
                         (Stroke::Unset, Some(h)) if last_header => h,
@@ -3688,7 +3770,7 @@ impl<'a> Body<'a> {
                         .close("w:tcBorders");
                 }
                 let body_row = r.saturating_sub(header_rows);
-                let fill = cell
+                let fill = look
                     .and_then(|c| c.fill)
                     .or(if is_header { t.fill.0.header } else { None })
                     .or(if is_header {
@@ -3702,7 +3784,33 @@ impl<'a> Body<'a> {
                 if let Some(fill) = fill {
                     shading(x, fill, theme);
                 }
-                if let Some(inset) = cell.and_then(|c| c.inset) {
+                let mut own_inset = cell.and_then(|c| c.inset);
+                // Word adds the distance at the top to an exact height: the
+                // room between two rows has none.
+                if t.role.plain && row.exact_height && row.cells.is_empty() {
+                    own_inset = Some(Sides::default());
+                }
+                if across > 0 || down > 0 {
+                    // Half of the room on each side of it.
+                    let table_wide = Sides {
+                        left: Size(Length::pt(5.4)),
+                        right: Size(Length::pt(5.4)),
+                        ..Sides::default()
+                    };
+                    let mut all = own_inset.or(inset).unwrap_or(table_wide);
+                    let high = cell.map_or(1, |c| usize::from(c.rowspan));
+                    let half = |size: &mut Size, room: i32, inside: bool| {
+                        if inside {
+                            size.0.0 += f64::from(room) / 40.0;
+                        }
+                    };
+                    half(&mut all.left, across, c > 0);
+                    half(&mut all.right, across, c + span < ncols);
+                    half(&mut all.top, down, r > 0);
+                    half(&mut all.bottom, down, r + high < rows.len());
+                    own_inset = Some(all);
+                }
+                if let Some(inset) = own_inset {
                     x.open("w:tcMar", &[]);
                     cell_margins(x, inset);
                     x.close("w:tcMar");
@@ -3720,23 +3828,22 @@ impl<'a> Body<'a> {
                         if is_header && !t.grid && t.style.is_none() && text.is_bold().is_none() {
                             text.bold = Some(true);
                         }
-                        let own_pad = cell
-                            .inset
-                            .map_or(pad, |s| s.left.0.twips() + s.right.0.twips());
+                        let own_pad =
+                            own_inset.map_or(pad, |s| s.left.0.twips() + s.right.0.twips());
                         let inner = BlockCx {
                             style: None,
                             text,
                             align: cell.align.or(t.column_align.get(c).copied()),
-                            gap: None,
+                            gap: t.role.gap,
                             note_size: None,
-                            sticky: cx.sticky,
+                            sticky: cx.sticky || t.role.sticky,
                             indent: 0,
                             avail: (width - own_pad).max(20),
                             list: None,
                             tight: false,
                             markers: Vec::new(),
                             tabs: None,
-                            flush_end: false,
+                            flush_end: t.role.plain,
                         };
                         let breaks = (self.page_break, self.col_break);
                         self.page_break = false;
@@ -3747,7 +3854,16 @@ impl<'a> Body<'a> {
                         (self.page_break, self.col_break) = breaks;
                         // A cell ends with a paragraph.
                         if ends_without_paragraph(&cell.content.0) {
-                            x.empty("w:p", &[]);
+                            if t.role.plain && !cell.content.0.is_empty() {
+                                tiny_par(x);
+                            } else if t.role.plain {
+                                // Room to write, and no more.
+                                x.open("w:p", &[]).open("w:pPr", &[]);
+                                x.empty("w:spacing", &[("w:after", "0")]);
+                                x.close("w:pPr").close("w:p");
+                            } else {
+                                x.empty("w:p", &[]);
+                            }
                         }
                     }
                     None => {
@@ -3929,6 +4045,7 @@ fn ends_without_paragraph(blocks: &[Block]) -> bool {
             .items
             .last()
             .is_none_or(|i| !i.0.is_empty() && ends_without_paragraph(&i.0)),
+        Some(Block::Terms(t)) => t.items.last().is_none_or(|i| ends_without_paragraph(&i.0)),
         Some(Block::Quote(q)) => q.attribution.is_none() && ends_without_paragraph(&q.content.0),
         Some(Block::Section(s)) => ends_without_paragraph(&s.content.0),
         Some(Block::Change(c)) => ends_without_paragraph(&c.content.0),
@@ -3989,13 +4106,19 @@ fn note_mark(x: &mut Xml, kind: &str) {
 }
 
 fn tiny_par(x: &mut Xml) {
+    gap_par(x, 1.0);
+}
+
+/// A paragraph without text, this many points high.
+fn gap_par(x: &mut Xml, height: f64) {
+    let line = Length::pt(height.max(1.0)).twips().to_string();
     x.open("w:p", &[]).open("w:pPr", &[]);
     x.empty(
         "w:spacing",
         &[
             ("w:before", "0"),
             ("w:after", "0"),
-            ("w:line", "20"),
+            ("w:line", &line),
             ("w:lineRule", "exact"),
         ],
     );
@@ -4043,8 +4166,13 @@ pub fn column_widths(t: &Table, ncols: usize, avail: i32) -> (Vec<i32>, Option<i
         None if flexible => Some(avail),
         None => Some(fixed_sum(avail)),
     };
+    // The room between the columns is not theirs to share.
+    let across = t.gutters().0;
+    let between = across * (ncols as i32 - 1);
+    let grows = t.width.is_none() && !flexible;
+    let table_width = table_width.map(|w| if grows { w } else { w - between });
     let base = table_width
-        .unwrap_or(avail)
+        .unwrap_or(avail - between)
         .clamp(ncols as i32 * 100, 31_680);
     let rest = (base - fixed_sum(base)).max(0);
     let shares: f64 = specs
@@ -4060,14 +4188,24 @@ pub fn column_widths(t: &Table, ncols: usize, avail: i32) -> (Vec<i32>, Option<i
         .map(|w| {
             let v = match w {
                 Width::Fixed(l) => l.twips(),
-                Width::Ratio(r) => (f64::from(base) * r).round() as i32,
+                Width::Ratio(r) => (f64::from(if grows { avail } else { base }) * r).round() as i32,
                 Width::Auto if shares > 0.0 => (f64::from(rest) / shares).round() as i32,
                 Width::Fraction(f) if shares > 0.0 => (f64::from(rest) * f / shares).round() as i32,
                 _ => 0,
             };
-            v.max(100)
+            // A column may be there only for the room between two others.
+            v.max(if matches!(w, Width::Fixed(_)) {
+                20
+            } else {
+                100
+            })
         })
         .collect();
+    for (i, w) in widths.iter_mut().enumerate() {
+        let sides = i32::from(i > 0) + i32::from(i + 1 < ncols);
+        *w = w.saturating_add(across * sides / 2);
+    }
+    let base = base + between;
     // Never wider than Word can show.
     let total: i64 = widths.iter().map(|w| i64::from(*w)).sum();
     if total > 31_680 {

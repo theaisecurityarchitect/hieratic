@@ -1667,6 +1667,10 @@ fn content_height(blocks: &[Block], width: f64) -> f64 {
                 .iter()
                 .map(|i| content_height(&i.0, width - 18.0))
                 .sum(),
+            Block::Terms(t) => {
+                let narrow = width - t.indent.0 - t.hanging.0;
+                t.items.iter().map(|i| content_height(&i.0, narrow)).sum()
+            }
             Block::Table(t) => t.all_rows().count() as f64 * 18.0,
             Block::Space(s) => s.amount.0.0,
             Block::Quote(q) => content_height(&q.content.0, width - 36.0),

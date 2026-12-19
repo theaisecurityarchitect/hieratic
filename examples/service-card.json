@@ -1,0 +1,62 @@
+{
+  "hieratic": 1,
+  "lang": "en-GB",
+  "info": { "title": "Nordlicht Systems – Service card" },
+  "page": {
+    "footer": [["Nordlicht Systems", { "type": "repeat", "content": " " }, "Page ", { "type": "page_number" }]]
+  },
+  "content": [
+    { "type": "heading", "text": "Service card: hosting in our own data centre" },
+    {
+      "type": "block",
+      "fill": "#eef4fb",
+      "stroke": { "left": "3pt #1f5fa8" },
+      "inset": "10pt",
+      "content": [
+        { "type": "paragraph", "text": "In short", "bold": true, "color": "#1f5fa8" },
+        "Your servers stand in our racks, on two power feeds and two network paths. We watch them day and night, and you pay for what you use."
+      ]
+    },
+    { "type": "heading", "level": 2, "text": "What you get" },
+    {
+      "type": "grid",
+      "columns": 3,
+      "column_gutter": "5mm",
+      "row_gutter": "5mm",
+      "fill": "#f4f6f8",
+      "stroke": "0.75pt #c3ccd6",
+      "inset": "8pt",
+      "rows": [
+        [
+          { "content": { "type": "stack", "spacing": "3pt", "align": "center", "items": [{ "type": "paragraph", "text": "99.95 %", "size": 20, "bold": true }, "availability a year"] } },
+          { "content": { "type": "stack", "spacing": "3pt", "align": "center", "items": [{ "type": "paragraph", "text": "15 min", "size": 20, "bold": true }, "until someone answers"] } },
+          { "content": { "type": "stack", "spacing": "3pt", "align": "center", "items": [{ "type": "paragraph", "text": "30 days", "size": 20, "bold": true }, "of backups"] } }
+        ],
+        [
+          { "content": "Moving in is part of the service: we plan it with you, and do it on a weekend.", "colspan": 2 },
+          "You can leave at the end of any quarter."
+        ]
+      ]
+    },
+    { "type": "heading", "level": 2, "text": "Words we use" },
+    {
+      "type": "terms",
+      "spacing": "4pt",
+      "items": [
+        { "term": "Availability", "description": "The share of a year in which your servers can be reached. Maintenance that was announced a week before does not count." },
+        { "term": "Feed", "description": "A way for power into the rack. With two of them, one can fail and nothing stops." },
+        { "term": "Quarter", "description": "Three months, beginning on the first of January, April, July and October." }
+      ]
+    },
+    { "type": "heading", "level": 2, "text": "Prices by month" },
+    {
+      "type": "pad",
+      "padding": { "right": "5cm" },
+      "content": [
+        ["One server", { "type": "repeat", "content": "." }, "£180"],
+        ["Half a rack", { "type": "repeat", "content": "." }, "£1,450"],
+        ["A whole rack", { "type": "repeat", "content": "." }, "£2,600"]
+      ]
+    }
+  ]
+}

@@ -1,0 +1,725 @@
+//! Boxes, space around content, stacks, grids and lists of terms.
+//!
+//! Word has no elements for these. It has tables without lines, and
+//! paragraphs whose first line hangs out, and lays out both like any other
+//! text: they run over pages, can be edited, and hold whatever a page holds.
+//! So that is what these elements become when they are read.
+
+use serde_json::{Map, Value};
+
+use crate::decode::{Cx, Decode, Defs, Object, decode_map};
+use crate::model::{
+    Block, Cell, CellSpec, Columns, Content, Inl, Inline, Leader, MAX_COLUMNS, Par, Row, RowSpec,
+    Slot, Space, Span, Table, TableStroke, TextProps,
+};
+use crate::values::{Color, HAlign, Length, Sides, Size, Stroke, Width};
+use crate::{keyword, object};
+
+object! {
+    /// A box around blocks: a size, a background, lines and a distance to the content.
+    pub struct Boxed {
+        /// What is inside.
+        pub content: Content,
+        /// The width. All there is by default.
+        pub width: Width,
+        /// The least height, or with "clip" the exact one. As high as the content by default.
+        pub height: Width,
+        /// The background.
+        pub fill: Option<Color>,
+        /// The lines: one for all sides, or one for each.
+        pub stroke: Option<Sides<Stroke>>,
+        /// The distance from the lines to the content.
+        pub inset: Sides<Size>,
+        /// Whether the box may continue on the next page.
+        pub breakable: bool = true,
+        /// Whether what does not fit into the height is cut off.
+        pub clip: bool,
+        /// Whether the box stays on the page of what follows.
+        pub sticky: bool,
+        /// Where the box stands between the margins, and how its content is aligned.
+        pub align: Option<HAlign>,
+        /// The space above.
+        pub above: Option<Size>,
+        /// The space below.
+        pub below: Option<Size>,
+        /// The space between the blocks inside, in place of that of their styles.
+        pub spacing: Option<Size>,
+    }
+    flatten(props: TextProps)
+}
+
+object! {
+    /// Space around content.
+    pub struct Pad {
+        /// What is inside.
+        pub content: Content,
+        /// The space on each side.
+        pub padding: Sides<Size>,
+        /// How the content is aligned.
+        pub align: Option<HAlign>,
+        /// The space above.
+        pub above: Option<Size>,
+        /// The space below.
+        pub below: Option<Size>,
+    }
+    flatten(props: TextProps)
+}
+
+keyword! {
+    /// The direction of a stack.
+    pub enum StackDir {
+        /// Downwards.
+        Down = "ttb" | "down",
+        /// Upwards.
+        Up = "btt" | "up",
+        /// From left to right.
+        Right = "ltr" | "right",
+        /// From right to left.
+        Left = "rtl" | "left",
+    }
+}
+
+object! {
+    /// Content one below the other, or side by side.
+    pub struct Stack {
+        /// The entries. Each is a string, an element, or an array of blocks. The element "space" between two entries takes the place of "spacing" there.
+        pub items: Vec<Item>,
+        /// The direction: "ttb" (down, the default), "btt", "ltr" or "rtl".
+        pub dir: StackDir,
+        /// The space between the entries.
+        pub spacing: Option<Size>,
+        /// How the content of the entries is aligned.
+        pub align: Option<HAlign>,
+        /// The space above.
+        pub above: Option<Size>,
+        /// The space below.
+        pub below: Option<Size>,
+    }
+    flatten(props: TextProps)
+}
+
+/// An entry of a stack. They are read by [`stack`], in the order they stand
+/// in the file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item;
+
+impl Decode for Item {
+    fn decode(_: &Value, _: &mut Cx) -> Option<Self> {
+        Some(Self)
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        Content::schema(defs)
+    }
+}
+
+object! {
+    /// A list of terms, each with what it means.
+    pub struct TermList {
+        /// The entries: objects with "term" and "description".
+        pub items: Vec<TermEntry>,
+        /// What stands between a term and its description, such as ": ". A wide space by default.
+        pub separator: Option<String>,
+        /// How far the list is indented.
+        pub indent: Size,
+        /// How far everything after the first line of an entry is indented; 22pt by default.
+        pub hanging_indent: Size = Size(Length::pt(22.0)),
+        /// Whether the entries stand close together.
+        pub tight: bool = true,
+        /// The space between the entries, in place of that of the style.
+        pub spacing: Option<Size>,
+    }
+    flatten(props: TextProps)
+    required(items)
+}
+
+object! {
+    /// An entry of a list of terms.
+    pub struct TermItem {
+        /// The term. It is bold.
+        pub term: Inline,
+        /// What it means.
+        pub description: Content,
+    }
+    required(term)
+}
+
+/// An entry of a list of terms, read in the order it is shown in: notes and
+/// citations are counted.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TermEntry(pub TermItem);
+
+impl Decode for TermEntry {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let Value::Object(map) = v else {
+            cx.expected("an entry with \"term\" and \"description\"", v);
+            return None;
+        };
+        if !cx.count_element() {
+            return None;
+        }
+        let mut item: TermItem = decode_map(map, cx, &["description"]);
+        if let Some(v) = map.get("description") {
+            cx.key("description", |cx| item.set_field("description", v, cx));
+        }
+        Some(Self(item))
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        TermItem::schema(defs)
+    }
+}
+
+/// A list of terms as it is written: each entry starts with a paragraph
+/// that holds the term.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Terms {
+    /// The entries.
+    pub items: Vec<Content>,
+    /// How far the first line of an entry is indented.
+    pub indent: Length,
+    /// How much further the other lines are.
+    pub hanging: Length,
+    /// Whether the entries stand close together.
+    pub tight: bool,
+    /// The space between the entries.
+    pub spacing: Option<Size>,
+    /// How the text looks.
+    pub props: TextProps,
+}
+
+object! {
+    /// A sign repeated across the rest of a line.
+    pub struct Repeat {
+        /// What is repeated: ".", "·", "-", "_", or a space for nothing.
+        pub content: String,
+    }
+    flatten(props: TextProps)
+    required(content)
+}
+
+/// What a table stands for that was not written as one. It is not part of
+/// the format.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Role {
+    /// Whether the paragraphs in the cells stand apart as in the text
+    /// around, and the cells have no distance of their own.
+    pub plain: bool,
+    /// Whether the content stays on the page of what follows.
+    pub sticky: bool,
+    /// The space between the blocks of a cell.
+    pub gap: Option<Size>,
+}
+
+impl Object for Role {
+    const NAME: &'static str = "Role";
+    fn field_names(_: &mut Vec<&'static str>) {}
+    fn set_field(&mut self, _: &str, _: &Value, _: &mut Cx) -> bool {
+        false
+    }
+    fn field_schemas(_: &mut Defs, _: &mut Map<String, Value>) {}
+}
+
+/// A table without lines for blocks that are arranged.
+fn plain() -> Table {
+    Table {
+        grid: true,
+        inset: Some(Sides::default()),
+        role: Role {
+            plain: true,
+            ..Role::default()
+        },
+        ..Table::default()
+    }
+}
+
+/// Reads with the rules for what stands in a cell.
+fn in_cell<T>(cx: &mut Cx, read: impl FnOnce(&mut Cx) -> T) -> T {
+    let around = std::mem::replace(&mut cx.in_cell, true);
+    let out = read(cx);
+    cx.in_cell = around;
+    out
+}
+
+/// Whether a value says no more than that there is nothing.
+fn is_zero(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Number(n) => n.as_f64() == Some(0.0),
+        Value::String(s) => Length::parse(s).is_ok_and(|l| l.0 == 0.0),
+        _ => false,
+    }
+}
+
+/// Reads a `block`.
+pub fn boxed(map: &Map<String, Value>, cx: &mut Cx) -> Table {
+    for (key, hint) in [
+        (
+            "radius",
+            "use the element \"rect\" with \"content\", which is drawn and can have round corners",
+        ),
+        ("outset", "use \"inset\", or a \"pad\" around the block"),
+    ] {
+        if map.get(key).is_some_and(|v| !is_zero(v)) {
+            cx.key(key, |cx| {
+                cx.error_hint(
+                    format!("Word has no \"{key}\" for a block that runs with the text"),
+                    hint,
+                );
+            });
+        }
+    }
+    let b: Boxed = in_cell(cx, |cx| decode_map(map, cx, &["type", "radius", "outset"]));
+    let height = match b.height {
+        Width::Auto => None,
+        Width::Fixed(l) => Some(Size(l)),
+        _ => {
+            cx.key("height", |cx| {
+                cx.error_hint(
+                    "the height of a block is a length",
+                    "write for example \"4cm\"; the height of a page is not known while Word fills it",
+                );
+            });
+            None
+        }
+    };
+    let cell = Cell {
+        content: b.content,
+        fill: b.fill,
+        stroke: b.stroke,
+        align: b.align,
+        ..Cell::default()
+    };
+    let mut table = plain();
+    table.columns = Some(Columns(vec![match b.width {
+        Width::Auto => Width::Fraction(1.0),
+        w => w,
+    }]));
+    table.rows = vec![RowSpec(Row {
+        cells: vec![CellSpec(cell)],
+        height,
+        exact_height: b.clip && height.is_some(),
+        ..Row::default()
+    })];
+    table.inset = Some(b.inset);
+    table.breakable = b.breakable;
+    table.align = b.align;
+    table.above = b.above;
+    table.below = b.below;
+    table.props = b.props;
+    table.role.sticky = b.sticky;
+    table.role.gap = b.spacing;
+    table
+}
+
+/// Reads a `pad`.
+pub fn pad(map: &Map<String, Value>, cx: &mut Cx) -> Table {
+    let p: Pad = in_cell(cx, |cx| decode_map(map, cx, &["type"]));
+    let cell = Cell {
+        content: p.content,
+        align: p.align,
+        ..Cell::default()
+    };
+    Table {
+        columns: Some(Columns(vec![Width::Fraction(1.0)])),
+        rows: vec![row(vec![CellSpec(cell)])],
+        inset: Some(p.padding),
+        above: p.above,
+        below: p.below,
+        props: p.props,
+        ..plain()
+    }
+}
+
+fn row(cells: Vec<CellSpec>) -> RowSpec {
+    RowSpec(Row {
+        cells,
+        ..Row::default()
+    })
+}
+
+/// Reads a `stack`.
+pub fn stack(map: &Map<String, Value>, cx: &mut Cx) -> Option<Table> {
+    let before = cx.problem_count();
+    let s: Stack = decode_map(map, cx, &["type"]);
+    let given = match map.get("items") {
+        Some(Value::Array(items)) => items.as_slice(),
+        _ => &[],
+    };
+    let sideways = matches!(s.dir, StackDir::Right | StackDir::Left);
+    // Where they stand in the file, so that notes are counted in the order
+    // the reader finds them.
+    let mut order: Vec<usize> = (0..given.len()).collect();
+    if matches!(s.dir, StackDir::Up | StackDir::Left) {
+        order.reverse();
+    }
+    let mut cells: Vec<Cell> = Vec::new();
+    let mut extra: Option<f64> = None;
+    for i in order {
+        let item = &given[i];
+        let space = item
+            .as_object()
+            .filter(|m| m.get("type").and_then(Value::as_str) == Some("space"));
+        let read = |cx: &mut Cx| cx.key("items", |cx| cx.index(i, |cx| entry(item, space, cx)));
+        match in_cell(cx, read) {
+            Some(Entry::Space(amount)) => *extra.get_or_insert(0.0) += amount,
+            Some(Entry::Content(content)) => {
+                let usual = s.spacing.filter(|_| !cells.is_empty());
+                let gap = extra.take().or(usual.map(|s| s.0.0)).unwrap_or(0.0);
+                let gap = Size(Length::pt(gap.min(MOST_SPACE)));
+                let mut inset = Sides::<Size>::default();
+                if sideways {
+                    inset.left = gap;
+                } else {
+                    inset.top = gap;
+                }
+                cells.push(Cell {
+                    content,
+                    align: s.align,
+                    inset: Some(inset),
+                    ..Cell::default()
+                });
+            }
+            None => {}
+        }
+    }
+    if let Some(gap) = extra
+        && let Some(inset) = cells.last_mut().and_then(|c| c.inset.as_mut())
+    {
+        let gap = Size(Length::pt(gap.min(MOST_SPACE)));
+        if sideways {
+            inset.right = gap;
+        } else {
+            inset.bottom = gap;
+        }
+    }
+    if cells.is_empty() {
+        if cx.problem_count() == before {
+            cx.error_hint(
+                "a stack needs at least one entry",
+                "add \"items\": [\"…\", \"…\"]",
+            );
+        }
+        return None;
+    }
+    let mut table = plain();
+    if sideways {
+        if cells.len() > MAX_COLUMNS {
+            cx.key("items", |cx| {
+                cx.error(
+                    format!("at most {MAX_COLUMNS} entries stand side by side"),
+                    None,
+                );
+            });
+            return None;
+        }
+        // As wide as their content.
+        table.width = Some(Width::Auto);
+        table.columns = Some(Columns(vec![Width::Auto; cells.len()]));
+        table.rows = vec![row(cells.into_iter().map(CellSpec).collect())];
+    } else {
+        table.columns = Some(Columns(vec![Width::Fraction(1.0)]));
+        table.rows = cells.into_iter().map(|c| row(vec![CellSpec(c)])).collect();
+    }
+    table.above = s.above;
+    table.below = s.below;
+    table.props = s.props;
+    Some(table)
+}
+
+/// The most space Word puts between two things: 22 inches.
+const MOST_SPACE: f64 = 1584.0;
+
+enum Entry {
+    Space(f64),
+    Content(Content),
+}
+
+fn entry(v: &Value, space: Option<&Map<String, Value>>, cx: &mut Cx) -> Option<Entry> {
+    if !cx.count_element() {
+        return None;
+    }
+    if let Some(map) = space {
+        let s: Space = decode_map(map, cx, &["type"]);
+        return Some(Entry::Space(s.amount.0.0));
+    }
+    Content::decode(v, cx).map(Entry::Content)
+}
+
+/// Reads a list of `terms`.
+pub fn terms(map: &Map<String, Value>, cx: &mut Cx) -> Option<Terms> {
+    let before = cx.problem_count();
+    let list: TermList = decode_map(map, cx, &["type"]);
+    if list.items.is_empty() {
+        if cx.problem_count() == before {
+            cx.error_hint(
+                "a list of terms needs at least one entry",
+                "add \"items\": [{\"term\": \"…\", \"description\": \"…\"}]",
+            );
+        }
+        return None;
+    }
+    let separator = list.separator.unwrap_or_else(|| "\u{2002}".into());
+    let hanging = list.hanging_indent;
+    let items = list.items.into_iter().map(|TermEntry(item)| {
+        let mut blocks = item.description.0;
+        let mut line = vec![
+            Inl::Span(Span {
+                kind: "strong".into(),
+                text: item.term,
+                ..Span::default()
+            }),
+            Inl::Text(separator.clone()),
+        ];
+        // The description goes on in the line of the term, unless its first
+        // paragraph is more than text.
+        let joins = matches!(blocks.first(), Some(Block::Par(p)) if p.drop_cap.is_none() && p.was.is_none());
+        let mut first = match blocks.first_mut() {
+            Some(Block::Par(p)) if joins => std::mem::take(p),
+            _ => Par::default(),
+        };
+        line.append(&mut first.text.0);
+        first.text = Inline(line);
+        first.par.first_line_indent = None;
+        first.par.hanging_indent.get_or_insert(hanging);
+        let own = first.par.indent.map_or(0.0, |l| l.0);
+        first.par.indent = Some(Length::pt(own - hanging.0.0));
+        if joins {
+            blocks[0] = Block::Par(first);
+        } else {
+            blocks.insert(0, Block::Par(first));
+        }
+        Content(blocks)
+    });
+    Some(Terms {
+        items: items.collect(),
+        indent: list.indent.0,
+        hanging: hanging.0,
+        tight: list.tight,
+        spacing: list.spacing,
+        props: list.props,
+    })
+}
+
+/// Reads a `repeat`.
+pub fn repeat(map: &Map<String, Value>, cx: &mut Cx) -> Option<(Leader, TextProps)> {
+    if map.get("gap").is_some_and(|v| !is_zero(v)) {
+        cx.key("gap", |cx| {
+            cx.error_hint(
+                "Word sets the distance between repeated signs itself",
+                "remove \"gap\"",
+            );
+        });
+    }
+    let r: Repeat = decode_map(map, cx, &["type", "gap"]);
+    let leader = match r.content.trim() {
+        "" => Leader::None,
+        "." | "…" | "..." => Leader::Dots,
+        "·" | "•" | "⋅" => Leader::MiddleDots,
+        "-" | "–" | "‐" => Leader::Dashes,
+        "_" | "—" => Leader::Line,
+        _ => {
+            cx.key("content", |cx| {
+                cx.error_hint(
+                    "Word cannot fill a line with this",
+                    "it repeats \".\", \"·\", \"-\" and \"_\", or leaves the room empty for \" \"",
+                );
+            });
+            return None;
+        }
+    };
+    Some((leader, r.props))
+}
+
+impl Table {
+    /// The room between the columns and between the rows, in twips.
+    pub fn gutters(&self) -> (i32, i32) {
+        let twips = |s: Option<Size>| s.map_or(0, |s| s.0.twips().max(0));
+        (twips(self.column_gutter), twips(self.row_gutter))
+    }
+
+    /// Takes care of the room between the cells, once the table is known to
+    /// be right. Where nothing is drawn, the cells simply keep more distance
+    /// when they are written. Lines and backgrounds need real room between
+    /// them: empty columns and rows.
+    pub(crate) fn settle_gutters(&mut self, cx: &mut Cx) {
+        let (across, down) = self.gutters();
+        if across == 0 && down == 0 {
+            return;
+        }
+        let key = if self.column_gutter.is_some() {
+            "column_gutter"
+        } else {
+            "row_gutter"
+        };
+        if !self.grid || self.style.is_some() {
+            cx.key(key, |cx| {
+                cx.error_hint(
+                    "Word has no room between the cells of a table with a style",
+                    "use the element \"grid\" without \"style\", and give it \"stroke\", \"fill\" and \"inset\"",
+                );
+            });
+            return;
+        }
+        let drawn = |s: &Option<Sides<Stroke>>| {
+            s.as_ref().is_some_and(|s| {
+                [&s.left, &s.top, &s.right, &s.bottom]
+                    .iter()
+                    .any(|s| matches!(s, Stroke::Line(_)))
+            })
+        };
+        let fill = &self.fill.0;
+        let any = self.stroke.is_some()
+            || [fill.all, fill.odd, fill.even, fill.header]
+                .iter()
+                .any(Option::is_some)
+            || self
+                .all_rows()
+                .flat_map(|r| &r.cells)
+                .any(|c| c.0.fill.is_some() || drawn(&c.0.stroke));
+        if any {
+            self.spread(across, down, key, cx);
+        }
+    }
+
+    /// Puts empty columns and rows between the cells.
+    fn spread(&mut self, across: i32, down: i32, key: &str, cx: &mut Cx) {
+        let line = match self.stroke.take() {
+            None => Stroke::None,
+            Some(TableStroke { all, lines }) if lines == Default::default() => all,
+            Some(_) => {
+                cx.key("stroke", |cx| {
+                    cx.error_hint(
+                        "with room between the cells, each has a frame of its own",
+                        "write one line for all of them, or \"stroke\" at single cells",
+                    );
+                });
+                return;
+            }
+        };
+        if down > 0 && self.repeated().is_some() {
+            cx.key(key, |cx| {
+                cx.error_hint(
+                    "rows that the reader repeats stand close together",
+                    "remove \"row_gutter\" or \"repeat_rows\"",
+                );
+            });
+            return;
+        }
+        let (grid, columns) = self.layout();
+        let wide = if across > 0 { 2 * columns - 1 } else { columns };
+        if wide > MAX_COLUMNS {
+            cx.key(key, |cx| {
+                cx.error(
+                    format!(
+                        "with room between coloured or framed cells, a grid has at most {} columns",
+                        MAX_COLUMNS.div_ceil(2)
+                    ),
+                    None,
+                );
+            });
+            return;
+        }
+        let high = if down > 0 { 2 * grid.len() } else { grid.len() };
+        if !cx.count_elements((high * wide).saturating_sub(grid.len() * columns)) {
+            return;
+        }
+        let gap = |t: i32| Size(Length::pt(f64::from(t) / 20.0));
+        let empty = || {
+            CellSpec(Cell {
+                content: Content(vec![Block::Space(Space {
+                    amount: Size(Length::pt(1.0)),
+                })]),
+                inset: Some(Sides::default()),
+                ..Cell::default()
+            })
+        };
+        let fills = std::mem::take(&mut self.fill.0);
+        let aligns = std::mem::take(&mut self.column_align);
+        let heads = self.header.len();
+        let mut at = 0;
+        // Whether a row stands before that stays whatever the reader does
+        // with the changes, and the change of the last row.
+        let mut stays = false;
+        let mut before: Option<crate::track::RowChanged> = None;
+        for (rows, is_head) in [(&mut self.header, true), (&mut self.rows, false)] {
+            let mut out = Vec::with_capacity(rows.len() * 2);
+            for (n, RowSpec(mut row)) in std::mem::take(rows).into_iter().enumerate() {
+                let slots = &grid[at];
+                at += 1;
+                let usual = if is_head {
+                    fills.header
+                } else if n % 2 == 0 {
+                    fills.odd
+                } else {
+                    fills.even
+                }
+                .or(fills.all);
+                let mut given: Vec<Option<Cell>> = row.cells.drain(..).map(|c| Some(c.0)).collect();
+                for (c, slot) in slots.iter().enumerate() {
+                    if across > 0 && c > 0 && *slot != Slot::Covered {
+                        row.cells.push(empty());
+                    }
+                    let mut cell = match slot {
+                        Slot::Start(i) => given
+                            .get_mut(usize::from(*i))
+                            .and_then(Option::take)
+                            .unwrap_or_default(),
+                        Slot::Empty => Cell::default(),
+                        Slot::Continue(_) | Slot::Covered => continue,
+                    };
+                    cell.fill = cell.fill.or(usual);
+                    cell.align = cell.align.or(aligns.get(c).copied());
+                    let own = cell.stroke.take().unwrap_or_default();
+                    let pick = |s: Stroke| if s.is_unset() { line.clone() } else { s };
+                    cell.stroke = Some(Sides {
+                        left: pick(own.left),
+                        top: pick(own.top),
+                        right: pick(own.right),
+                        bottom: pick(own.bottom),
+                    });
+                    // The room inside a wide cell is its own.
+                    if across > 0 {
+                        cell.colspan = cell.colspan.saturating_mul(2).saturating_sub(1);
+                    }
+                    if down > 0 {
+                        cell.rowspan = cell.rowspan.saturating_mul(2).saturating_sub(1);
+                    }
+                    row.cells.push(CellSpec(cell));
+                }
+                // The room comes and goes with a row that was added or
+                // taken out.
+                let change = match &row.change {
+                    None if !stays => before.take(),
+                    own => own.clone(),
+                };
+                stays |= row.change.is_none();
+                before = row.change.clone();
+                if down > 0 && (n > 0 || (!is_head && heads > 0)) {
+                    out.push(RowSpec(Row {
+                        height: Some(gap(down)),
+                        exact_height: true,
+                        breakable: Some(false),
+                        change,
+                        ..Row::default()
+                    }));
+                }
+                out.push(RowSpec(row));
+            }
+            *rows = out;
+        }
+        if across > 0 {
+            let given = self.columns.take().map(|c| c.0).unwrap_or_default();
+            let mut all = Vec::with_capacity(wide);
+            for c in 0..columns {
+                if c > 0 {
+                    all.push(Width::Fixed(gap(across).0));
+                }
+                all.push(given.get(c).copied().unwrap_or(Width::Auto));
+            }
+            self.columns = Some(Columns(all));
+        }
+        self.column_gutter = None;
+        self.row_gutter = None;
+    }
+}
