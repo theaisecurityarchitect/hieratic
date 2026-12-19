@@ -418,7 +418,7 @@ const ORDERS: &[(&str, &[&str])] = &[
         ],
     ),
     ("w:numPr", &["w:ilvl", "w:numId", "w:ins"]),
-    ("w:tbl", &["w:tblPr", "w:tblGrid", "w:tr"]),
+    ("w:tbl", &["w:tblPr", "w:tblGrid", "w:tr", "w:sdt"]),
     (
         "wp:inline",
         &[
@@ -845,20 +845,15 @@ impl Package {
                         }
                     }
                     "w:tc" => {
-                        let last = e.elements().last().map(|c| c.name.as_str());
-                        if last != Some("w:p") {
+                        if !ends_in_paragraph(e) {
                             out.push(format!(
                                 "{name}: a table cell does not end with a paragraph"
                             ));
                         }
                     }
                     "w:body" | "w:footnote" | "w:endnote" | "w:hdr" | "w:ftr" => {
-                        let blocks: Vec<&str> = e
-                            .elements()
-                            .map(|c| c.name.as_str())
-                            .filter(|n| *n != "w:sectPr")
-                            .collect();
-                        if blocks.last().is_some_and(|n| *n != "w:p") {
+                        let empty = e.elements().all(|c| c.name == "w:sectPr");
+                        if !empty && !ends_in_paragraph(e) {
                             out.push(format!("{name}: {} does not end with a paragraph", e.name));
                         }
                     }
@@ -976,4 +971,14 @@ pub fn problems(json: &str) -> Vec<String> {
 #[allow(dead_code)]
 pub fn text_of(e: &Element) -> String {
     e.descendants("w:t").iter().map(|t| t.text()).collect()
+}
+
+/// Whether content ends in a paragraph, or in a control that does.
+fn ends_in_paragraph(e: &Element) -> bool {
+    match e.elements().filter(|c| c.name != "w:sectPr").last() {
+        Some(last) if last.name == "w:sdt" => {
+            last.child("w:sdtContent").is_some_and(ends_in_paragraph)
+        }
+        last => last.is_some_and(|l| l.name == "w:p"),
+    }
 }

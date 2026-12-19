@@ -275,6 +275,11 @@ pub struct Body<'a> {
     clear_pixel: Option<std::sync::Arc<[u8]>>,
     /// The width of the paragraph being written, in twips.
     avail: i32,
+    /// Whether the next paragraph carries the mark of an entry of a list.
+    lead: bool,
+    /// The words that empty controls show, each once.
+    pub hints: Vec<String>,
+    hint_places: BTreeMap<String, usize>,
 }
 
 /// Visits all blocks, those in lists, tables, notes and shapes too.
@@ -302,6 +307,7 @@ pub(crate) fn walk<'d>(blocks: &'d [Block], f: &mut impl FnMut(&'d Block)) {
                     walk_notes(&c.0, f);
                 }
             }
+            Block::Control(c) => c.parts().for_each(|p| walk(&p.0, f)),
             Block::List(l) => l.items.iter().for_each(|i| walk(&i.0, f)),
             Block::Enum(e) => e.items.iter().for_each(|i| walk(&i.0, f)),
             Block::Table(t) => {
@@ -588,6 +594,9 @@ impl<'a> Body<'a> {
             }
         });
         Self {
+            lead: false,
+            hints: Vec::new(),
+            hint_places: BTreeMap::new(),
             footnotes: Notes::default(),
             endnotes: Notes::default(),
             note_mark: None,
@@ -1297,10 +1306,16 @@ impl<'a> Body<'a> {
                 Block::Equation(e, _) => e.pattern().is_some(),
                 _ => false,
             };
+            let table = table
+                || matches!(block, Block::Control(c)
+                    if matches!(c.parts().next().and_then(|p| p.0.first()), Some(Block::Table(_))));
             if table && x.ends_with("</w:tbl>") {
                 tiny_par(x);
             }
             match block {
+                Block::Par(p) if std::mem::take(&mut self.lead) => {
+                    self.marked_par(x, rels, p, cx);
+                }
                 Block::Par(p) => {
                     self.no_gap = cx.flush_end && i + 1 == count;
                     self.par(x, rels, p, cx, sect);
@@ -1368,6 +1383,11 @@ impl<'a> Body<'a> {
                 Block::Figure(g) => {
                     self.figure(x, rels, g, cx);
                     // A figure may end in a table.
+                    continue;
+                }
+                Block::Control(c) => {
+                    self.block_control(x, rels, c, cx);
+                    // A control may end in a table.
                     continue;
                 }
                 Block::Equation(e, formula) => {
@@ -1957,47 +1977,11 @@ impl<'a> Body<'a> {
             // with something else gets an empty paragraph for it.
             match blocks.first() {
                 Some(Block::Par(p)) => {
-                    let style_id = match &p.style {
-                        Some(s) => self.styles.id(&s.0).to_owned(),
-                        None => style.clone(),
-                    };
-                    let text = inner.text.merged(&p.props);
-                    // A floating picture alone in an entry: the line that
-                    // carries the bullet keeps its height.
-                    let usual;
-                    let par = if is_anchor(p) {
-                        usual = ParProps {
-                            line_spacing: None,
-                            above: None,
-                            below: None,
-                            ..p.par.clone()
-                        };
-                        &usual
-                    } else {
-                        &p.par
-                    };
-                    self.open_par(
-                        x,
-                        Some(&style_id),
-                        &text,
-                        par,
-                        &inner,
-                        Some((num_id, depth as u8)),
-                        None,
-                    );
-                    let mark = p
-                        .label
-                        .as_ref()
-                        .and_then(|l| self.bookmarks.get(&l.0).cloned());
-                    let id = mark.map(|name| self.bookmark_start(x, &name));
-                    self.inline(x, rels, &p.text.0, &text, None);
-                    keep_in_line(x, &p.text.0);
-                    if let Some(id) = id {
-                        Self::bookmark_end(x, id);
-                    }
-                    x.close("w:p");
+                    self.marked_par(x, rels, p, &inner);
                     blocks = &blocks[1..];
                 }
+                // The paragraph stands in a control.
+                Some(block) if leads(block) => self.lead = true,
                 _ => {
                     let text = inner.text.clone();
                     self.open_par(
@@ -2014,6 +1998,44 @@ impl<'a> Body<'a> {
             }
             self.blocks(x, rels, blocks, &inner, None);
         }
+    }
+
+    /// Writes the paragraph of an entry of a list that carries the mark.
+    fn marked_par(&mut self, x: &mut Xml, rels: &mut Rels, p: &crate::model::Par, cx: &BlockCx) {
+        let style_id = match &p.style {
+            Some(s) => self.styles.id(&s.0).to_owned(),
+            None => cx
+                .style
+                .clone()
+                .unwrap_or_else(|| self.styles.id("list").to_owned()),
+        };
+        let text = cx.text.merged(&p.props);
+        // A floating picture alone in an entry: the line that
+        // carries the bullet keeps its height.
+        let usual;
+        let par = if is_anchor(p) {
+            usual = ParProps {
+                line_spacing: None,
+                above: None,
+                below: None,
+                ..p.par.clone()
+            };
+            &usual
+        } else {
+            &p.par
+        };
+        self.open_par(x, Some(&style_id), &text, par, cx, cx.list, None);
+        let mark = p
+            .label
+            .as_ref()
+            .and_then(|l| self.bookmarks.get(&l.0).cloned());
+        let id = mark.map(|name| self.bookmark_start(x, &name));
+        self.inline(x, rels, &p.text.0, &text, None);
+        keep_in_line(x, &p.text.0);
+        if let Some(id) = id {
+            Self::bookmark_end(x, id);
+        }
+        x.close("w:p");
     }
 
     // -----------------------------------------------------------------------
@@ -2227,35 +2249,57 @@ impl<'a> Body<'a> {
         use crate::model::{ControlKind as K, ControlLock};
         let theme = &self.doc.theme;
         let mut props = base.merged(&c.props);
+        let (hint, hint_name) = match c.kind {
+            K::Checkbox => (String::new(), None),
+            kind => self.hint(
+                c.placeholder.as_deref(),
+                props.lang.as_ref().map(|l| l.0.as_str()),
+                match kind {
+                    K::Choice | K::Combo => crate::control::Hint::Choice,
+                    K::Date => crate::control::Hint::Date,
+                    _ => crate::control::Hint::Text,
+                },
+            ),
+        };
         if c.kind == K::Checkbox {
             // The font that has the boxes.
             props.font = Some(crate::model::FontName("MS Gothic".into()));
         }
+        // A bound control shows the value of the data.
+        let stored = c.bind.as_ref().and_then(|b| self.stored(b));
+        let bound;
+        let c = match &stored {
+            Some((_, value)) => {
+                bound = c.with_value(value.as_deref());
+                &bound
+            }
+            None => c,
+        };
         let shown = c.shown();
         let empty = shown.is_empty();
         let id = self.id().to_string();
         x.open("w:sdt", &[]).open("w:sdtPr", &[]);
         rpr(x, &props, extra, theme);
-        if let Some(title) = &c.title {
-            x.val("w:alias", title);
-        }
-        if let Some(tag) = &c.tag {
-            x.val("w:tag", tag);
-        }
-        x.val("w:id", &id);
-        if let Some(lock) = c.lock {
-            x.val(
-                "w:lock",
-                match lock {
+        control_head(
+            x,
+            &ControlHead {
+                title: c.title.as_deref(),
+                tag: c.tag.as_deref(),
+                id: &id,
+                lock: c.lock.map(|lock| match lock {
                     ControlLock::Control => "sdtLocked",
                     ControlLock::Content => "contentLocked",
                     ControlLock::Both => "sdtContentLocked",
-                },
-            );
-        }
-        if empty {
-            x.empty("w:showingPlcHdr", &[]);
-        }
+                }),
+                temporary: c.temporary,
+                empty,
+                hint: hint_name.as_deref(),
+                bind: stored.as_ref().map(|(path, _)| path.as_str()),
+                parts: false,
+                looks: &c.looks,
+            },
+            theme,
+        );
         match c.kind {
             K::Text if c.multiline => {
                 x.empty("w:text", &[("w:multiLine", "1")]);
@@ -2290,7 +2334,9 @@ impl<'a> Body<'a> {
                     .map_or("en-US", |l| l.0.as_str());
                 x.val("w:dateFormat", c.date_format());
                 x.val("w:lid", lang);
-                x.val("w:storeMappedDataAs", "dateTime");
+                // In the data a date is written as "2026-01-31".
+                let stored = if c.bind.is_some() { "date" } else { "dateTime" };
+                x.val("w:storeMappedDataAs", stored);
                 x.val("w:calendar", "gregorian");
                 x.close("w:date");
             }
@@ -2314,20 +2360,135 @@ impl<'a> Body<'a> {
         x.close("w:sdtPr").open("w:sdtContent", &[]);
         if empty {
             // What Word itself says in an empty control, in grey.
-            let hint = c.placeholder.as_deref().unwrap_or(match c.kind {
-                K::Choice | K::Combo => "Choose an item.",
-                K::Date => "Click or tap to enter a date.",
-                _ => "Click or tap here to enter text.",
-            });
             let grey = TextProps {
                 color: Some(Color::hex(0x80_80_80)),
                 ..props
             };
-            run_text(x, hint, &grey, extra, theme);
+            run_text(x, &hint, &grey, extra, theme);
         } else {
             run_text(x, &shown, &props, extra, theme);
         }
         x.close("w:sdtContent").close("w:sdt");
+    }
+
+    /// The words an empty control shows, and the name Word finds them by.
+    fn hint(
+        &mut self,
+        own: Option<&str>,
+        lang: Option<&str>,
+        kind: crate::control::Hint,
+    ) -> (String, Option<String>) {
+        let lang = lang.or(self.doc.props.lang.as_ref().map(|l| l.0.as_str()));
+        let text = own
+            .unwrap_or_else(|| crate::control::hint(lang, kind))
+            .to_owned();
+        // New content for a file leaves the parts of that file alone.
+        if !self.doc.derived.pieces.is_empty() {
+            return (text, None);
+        }
+        let next = self.hints.len();
+        let at = *self.hint_places.entry(text.clone()).or_insert(next);
+        if at == next {
+            self.hints.push(text.clone());
+            self.stored_bytes = self.stored_bytes.saturating_add(text.len() + 600);
+        }
+        (text, Some(crate::control::hint_name(at)))
+    }
+
+    /// Where a bound control finds its value, and the value.
+    fn stored(&self, bind: &crate::control::Bind) -> Option<(String, Option<String>)> {
+        let store = self.doc.derived.store.as_ref()?;
+        store.places.get(bind.serial).cloned()
+    }
+
+    /// Writes a control around blocks.
+    fn block_control(
+        &mut self,
+        x: &mut Xml,
+        rels: &mut Rels,
+        c: &crate::control::BlockControl,
+        cx: &BlockCx,
+    ) {
+        use crate::control::BlockLock;
+        // A break in front of the control stands in front of it, not in it.
+        if self.page_break || self.col_break {
+            self.flush_breaks(x);
+        }
+        let theme = &self.doc.theme;
+        let id = self.id().to_string();
+        let stored = c.bind.as_ref().and_then(|b| self.stored(b));
+        let empty = c.items.is_none() && c.content.0.is_empty();
+        let (hint, hint_name) = if empty {
+            let lang = cx.text.lang.as_ref().map(|l| l.0.as_str());
+            self.hint(c.placeholder.as_deref(), lang, crate::control::Hint::Text)
+        } else {
+            (String::new(), None)
+        };
+        x.open("w:sdt", &[]).open("w:sdtPr", &[]);
+        control_head(
+            x,
+            &ControlHead {
+                title: c.title.as_deref(),
+                tag: c.tag.as_deref(),
+                id: &id,
+                lock: c.lock.map(|lock| match lock {
+                    BlockLock::Control => "sdtLocked",
+                    BlockLock::Content | BlockLock::Text => "contentLocked",
+                    BlockLock::Both => "sdtContentLocked",
+                }),
+                temporary: false,
+                empty,
+                hint: hint_name.as_deref(),
+                bind: stored.as_ref().map(|(path, _)| path.as_str()),
+                parts: c.items.is_some(),
+                looks: &c.looks,
+            },
+            theme,
+        );
+        if c.items.is_some() {
+            repeating(x, c.item_title.as_deref(), c.adding);
+        } else if c.lock == Some(BlockLock::Text) {
+            x.empty("w:group", &[]);
+        }
+        x.close("w:sdtPr").open("w:sdtContent", &[]);
+        for part in c.parts() {
+            if c.items.is_some() {
+                self.part_start(x);
+            }
+            let from = x.len();
+            if empty {
+                let hint = crate::model::Par {
+                    text: crate::model::Inline(vec![Inl::Text(hint.clone())]),
+                    props: TextProps {
+                        color: Some(Color::hex(0x80_80_80)),
+                        ..TextProps::default()
+                    },
+                    ..crate::model::Par::default()
+                };
+                self.par(x, rels, &hint, cx, None);
+                self.after_table = None;
+            } else {
+                self.blocks(x, rels, &part.0, cx, None);
+                self.flush_breaks(x);
+                // The control ends in a paragraph, so that it holds
+                // something, and no table grows together with the next.
+                if x.len() == from || ends_without_paragraph(&part.0) {
+                    tiny_par(x);
+                }
+            }
+            if c.items.is_some() {
+                x.close("w:sdtContent").close("w:sdt");
+            }
+        }
+        x.close("w:sdtContent").close("w:sdt");
+    }
+
+    /// Opens one of the parts that can be repeated.
+    fn part_start(&mut self, x: &mut Xml) {
+        x.open("w:sdt", &[]).open("w:sdtPr", &[]);
+        x.val("w:id", self.id());
+        x.empty("w15:repeatingSectionItem", &[]);
+        x.close("w:sdtPr").open("w:sdtContent", &[]);
     }
 
     /// Writes the reference to a note and stores the note itself.
@@ -2374,7 +2535,10 @@ impl<'a> Body<'a> {
         let breaks = (self.page_break, self.col_break);
         (self.page_break, self.col_break) = (false, false);
         let after_table = self.after_table.take();
-        if matches!(blocks.first(), Some(Block::Par(_))) {
+        if blocks
+            .first()
+            .is_some_and(|b| matches!(b, Block::Par(_)) || leads(b))
+        {
             self.note_mark = Some(kind);
         } else {
             // The number needs a paragraph to stand in.
@@ -3251,6 +3415,13 @@ impl<'a> Body<'a> {
                 return;
             }
             let is_header = r < header_rows;
+            let repeated = t.repeated().filter(|_| !is_header);
+            if let Some(spec) = repeated {
+                if r == header_rows {
+                    self.rows_start(x, spec);
+                }
+                self.part_start(x);
+            }
             x.open("w:tr", &[]);
             let mut trpr = Xml::fragment();
             if !t.breakable || row.breakable == Some(false) {
@@ -3388,9 +3559,136 @@ impl<'a> Body<'a> {
                 c += span;
             }
             x.close("w:tr");
+            if repeated.is_some() {
+                x.close("w:sdtContent").close("w:sdt");
+                if r + 1 == rows.len() {
+                    x.close("w:sdtContent").close("w:sdt");
+                }
+            }
         }
         x.close("w:tbl");
     }
+
+    /// Opens the control around the rows of a table.
+    fn rows_start(&mut self, x: &mut Xml, spec: &crate::control::RepeatRows) {
+        let id = self.id().to_string();
+        let stored = spec.bind.as_ref().and_then(|b| self.stored(b));
+        x.open("w:sdt", &[]).open("w:sdtPr", &[]);
+        control_head(
+            x,
+            &ControlHead {
+                title: spec.title.as_deref(),
+                tag: spec.tag.as_deref(),
+                id: &id,
+                lock: None,
+                temporary: false,
+                empty: false,
+                hint: None,
+                bind: stored.as_ref().map(|(path, _)| path.as_str()),
+                parts: true,
+                looks: &spec.looks,
+            },
+            &self.doc.theme,
+        );
+        repeating(x, spec.item_title.as_deref(), spec.adding);
+        x.close("w:sdtPr").open("w:sdtContent", &[]);
+    }
+}
+
+/// Whether a block is a control that starts with a paragraph.
+fn leads(block: &Block) -> bool {
+    let Block::Control(c) = block else {
+        return false;
+    };
+    match c.parts().next().and_then(|p| p.0.first()) {
+        Some(Block::Par(_)) => true,
+        Some(inner) => leads(inner),
+        None => false,
+    }
+}
+
+/// What the controls have in common.
+struct ControlHead<'a> {
+    title: Option<&'a str>,
+    tag: Option<&'a str>,
+    id: &'a str,
+    lock: Option<&'static str>,
+    temporary: bool,
+    /// Whether it shows its placeholder.
+    empty: bool,
+    /// The name of the words it shows while it is empty.
+    hint: Option<&'a str>,
+    /// Where its value is in the data.
+    bind: Option<&'a str>,
+    /// Whether the data are those of parts that repeat.
+    parts: bool,
+    looks: &'a crate::control::Looks,
+}
+
+/// Writes the properties that come before the kind of a control.
+fn control_head(x: &mut Xml, head: &ControlHead, theme: &crate::model::Theme) {
+    use crate::control::{ControlFrame, DATA, STORE};
+    if let Some(title) = head.title {
+        x.val("w:alias", title);
+    }
+    if let Some(tag) = head.tag {
+        x.val("w:tag", tag);
+    }
+    x.val("w:id", head.id);
+    if let Some(lock) = head.lock {
+        x.val("w:lock", lock);
+    }
+    if let Some(hint) = head.hint {
+        x.open("w:placeholder", &[])
+            .val("w:docPart", hint)
+            .close("w:placeholder");
+    }
+    if head.temporary {
+        x.empty("w:temporary", &[]);
+    }
+    if head.empty {
+        x.empty("w:showingPlcHdr", &[]);
+    }
+    if let Some(path) = head.bind {
+        let (name, path) = if head.parts {
+            // All parts, not the first one.
+            ("w15:dataBinding", format!("{path}/ns0:item"))
+        } else {
+            ("w:dataBinding", path.to_owned())
+        };
+        x.empty(
+            name,
+            &[
+                ("w:prefixMappings", &format!("xmlns:ns0='{DATA}' ")),
+                ("w:xpath", &path),
+                ("w:storeItemID", STORE),
+            ],
+        );
+    }
+    if let Some(color) = head.looks.frame_color {
+        x.val("w15:color", color.hex_string(theme));
+    }
+    match head.looks.frame {
+        ControlFrame::Box => {}
+        ControlFrame::Tags => {
+            x.empty("w15:appearance", &[("w15:val", "tags")]);
+        }
+        ControlFrame::None => {
+            x.empty("w15:appearance", &[("w15:val", "hidden")]);
+        }
+    }
+}
+
+/// Says that the parts of a control can be repeated.
+fn repeating(x: &mut Xml, item: Option<&str>, adding: bool) {
+    x.open("w15:repeatingSection", &[]);
+    if let Some(item) = item {
+        x.empty("w15:sectionTitle", &[("w:val", item)]);
+    }
+    if !adding {
+        x.empty("w15:doNotAllowInsertDeleteSection", &[("w:val", "1")]);
+    }
+    x.close("w15:repeatingSection");
 }
 
 /// Whether the blocks end in something that writes no paragraph last: an

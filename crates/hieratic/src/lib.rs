@@ -20,6 +20,7 @@
 
 pub mod bib;
 pub mod chart;
+pub mod control;
 pub mod csv;
 pub mod curve;
 pub mod data;

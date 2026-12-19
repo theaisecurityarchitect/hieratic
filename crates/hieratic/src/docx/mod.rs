@@ -87,6 +87,9 @@ pub mod rel {
     /// What names such data.
     pub const DATA_PROPS: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps";
+    /// Building blocks, such as the words of empty controls.
+    pub const GLOSSARY: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/glossaryDocument";
     /// The theme.
     pub const THEME: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
@@ -310,6 +313,15 @@ pub fn write(
     if sources.is_some() {
         doc_rels.add(rel::DATA, "../customXml/item1.xml", false);
     }
+    let hints = (!body.hints.is_empty()).then(|| crate::control::glossary(&body.hints));
+    if hints.is_some() {
+        doc_rels.add(rel::GLOSSARY, "glossary/document.xml", false);
+    }
+    // The data of the controls.
+    let store = doc.derived.store.as_ref();
+    if store.is_some() {
+        doc_rels.add(rel::DATA, "../customXml/item2.xml", false);
+    }
     if has_numbering {
         doc_rels.add(rel::NUMBERING, "numbering.xml", false);
     }
@@ -427,11 +439,22 @@ pub fn write(
             format!("{CT_MAIN}.commentsExtended+xml"),
         ));
     }
-    if sources.is_some() {
+    if hints.is_some() {
         overrides.push((
-            "/customXml/itemProps1.xml".into(),
-            "application/vnd.openxmlformats-officedocument.customXmlProperties+xml".into(),
+            "/word/glossary/document.xml".into(),
+            format!("{CT_MAIN}.document.glossary+xml"),
         ));
+    }
+    for (there, name) in [
+        (sources.is_some(), "/customXml/itemProps1.xml"),
+        (store.is_some(), "/customXml/itemProps2.xml"),
+    ] {
+        if there {
+            overrides.push((
+                name.into(),
+                "application/vnd.openxmlformats-officedocument.customXmlProperties+xml".into(),
+            ));
+        }
     }
     for (name, kind) in &overrides {
         ct.empty("Override", &[("PartName", name), ("ContentType", kind)]);
@@ -458,6 +481,17 @@ pub fn write(
         zip.add("customXml/item1.xml", works.as_bytes())?;
         zip.add("customXml/itemProps1.xml", props.as_bytes())?;
         zip.add("customXml/_rels/item1.xml.rels", rels.write().as_bytes())?;
+    }
+    if let Some(hints) = &hints {
+        zip.add("word/glossary/document.xml", hints.as_bytes())?;
+    }
+    if let Some(store) = store {
+        let mut rels = Rels::default();
+        rels.add(rel::DATA_PROPS, "itemProps2.xml", false);
+        zip.add("customXml/item2.xml", store.xml.as_bytes())?;
+        let props = crate::control::store_props();
+        zip.add("customXml/itemProps2.xml", props.as_bytes())?;
+        zip.add("customXml/_rels/item2.xml.rels", rels.write().as_bytes())?;
     }
     zip.add("word/styles.xml", body.styles.write(doc).as_bytes())?;
     zip.add(

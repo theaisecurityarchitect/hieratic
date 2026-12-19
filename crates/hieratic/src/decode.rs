@@ -130,6 +130,8 @@ pub struct Cx {
     pub data_limits: crate::data::DataLimits,
     /// The most bytes a file written may have.
     pub max_output: usize,
+    /// The controls that are bound to data.
+    pub binds: crate::control::Binds,
 }
 
 /// A picture that was found: its bytes and what was read from them.
@@ -196,6 +198,7 @@ impl Cx {
             data: None,
             data_limits: crate::data::DataLimits::default(),
             max_output: 128 << 20,
+            binds: crate::control::Binds::default(),
             pictures: Pictures {
                 max_bytes: 32 << 20,
                 max_side: 20_000,

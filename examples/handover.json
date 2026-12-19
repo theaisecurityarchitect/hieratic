@@ -1,0 +1,47 @@
+{
+  "hieratic": 1,
+  "info": {"title": "Handover report", "author": "Nordlicht Systems Ltd", "subject": "Handover of installed equipment"},
+  "lang": "en-GB",
+  "theme": {"body_font": "Arial", "heading_font": "Arial", "accent1": "#0b5c7a"},
+  "font": "Arial",
+  "size": 10.5,
+  "page": {
+    "margin": {"x": "25mm", "top": "28mm", "bottom": "25mm"},
+    "header": [{"type": "paragraph", "align": "right", "size": 9, "color": "#555555", "text": ["Handover to ", {"type": "control", "bind": "customer.name"}, ", ", {"type": "control", "kind": "date", "bind": "date", "format": "dd.MM.yyyy"}]}],
+    "footer": [{"type": "paragraph", "align": "center", "size": 9, "color": "#555555", "text": ["Page ", {"type": "page_number"}, " of ", {"type": "page_count"}]}]
+  },
+  "styles": {
+    "title": {"size": 22, "color": "#0b5c7a", "below": "10pt"},
+    "heading1": {"size": 13, "above": "14pt", "below": "5pt"}
+  },
+  "content": [
+    {"type": "paragraph", "style": "title", "text": "Handover report"},
+    {"type": "table", "columns": ["30%", "70%"], "stroke": {"rows": "0.5pt #cccccc", "bottom": "0.5pt #cccccc"}, "rows": [
+      ["Customer", [{"type": "control", "title": "Customer", "bind": "customer.name", "value": "Harbour Museum", "bold": true}]],
+      ["Place", [{"type": "control", "title": "Place", "bind": "customer.place", "placeholder": "Street and town"}]],
+      ["Date", [{"type": "control", "kind": "date", "title": "Date", "bind": "date", "value": "2027-03-12", "format": "dd.MM.yyyy"}]]
+    ]},
+    {"type": "heading", "text": "What was handed over"},
+    "Click into a row and then on the plus at its end to add another one.",
+    {"type": "table", "columns": ["1fr", "42mm", "22mm"], "header": [["Item", "Serial number", "Works"]],
+     "repeat_rows": {"title": "Equipment", "item_title": "Item", "bind": "equipment"},
+     "rows": [
+       [[{"type": "control", "bind": "name", "value": "Switch, 48 ports", "placeholder": "Item"}], [{"type": "control", "bind": "serial", "value": "NS-48-0917", "placeholder": "Number"}], [{"type": "control", "kind": "checkbox", "bind": "works", "checked": true}]],
+       [[{"type": "control", "bind": "name", "value": "Battery backup", "placeholder": "Item"}], [{"type": "control", "bind": "serial", "value": "BB-3-2210", "placeholder": "Number"}], [{"type": "control", "kind": "checkbox", "bind": "works", "checked": true}]],
+       [[{"type": "control", "bind": "name", "placeholder": "Item"}], [{"type": "control", "bind": "serial", "placeholder": "Number"}], [{"type": "control", "kind": "checkbox", "bind": "works"}]]
+     ]},
+    {"type": "heading", "text": "Open points"},
+    {"type": "control", "title": "Open points", "item_title": "Open point", "bind": "open", "items": [
+      [{"type": "paragraph", "sticky": true, "text": [{"type": "control", "bind": "what", "bold": true, "value": "Label the cables in rack 2", "placeholder": "What is missing"}]},
+       ["Done by ", {"type": "control", "kind": "date", "bind": "until", "value": "2027-03-26", "format": "dd.MM.yyyy"}, ", ", {"type": "control", "bind": "who", "value": "Nordlicht", "placeholder": "who"}]]
+    ]},
+    {"type": "heading", "text": "Remarks"},
+    {"type": "control", "title": "Remarks", "placeholder": "Anything else that was agreed. Lists and tables are welcome here.", "content": []},
+    {"type": "control", "title": "Terms", "lock": "text", "content": [
+      {"type": "heading", "text": "Acceptance"},
+      ["With this report ", {"type": "control", "bind": "customer.name"}, " takes over the equipment listed above. The warranty of 24 months begins on ", {"type": "control", "kind": "date", "bind": "date", "format": "dd.MM.yyyy"}, "."],
+      {"type": "space", "amount": "30pt"},
+      {"type": "table", "grid": true, "columns": ["1fr", "1fr"], "rows": [["Signature of the customer", "Signature of Nordlicht Systems"]]}
+    ]}
+  ]
+}

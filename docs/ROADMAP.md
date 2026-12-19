@@ -65,7 +65,7 @@ exported to PDF by Word, and the pages looked at.
 - [ ] Tracked changes of whole paragraphs, table rows and formatting
 - [ ] Protection with a password
 - [x] Content controls in the line: text, choice, combo, date, check box, with title, tag, placeholder and lock
-- [ ] Content controls around blocks, repeating sections, controls bound to data
+- [x] Content controls around blocks, also with fixed text around places to fill in; parts and table rows the reader can repeat; controls bound to data that the document carries as XML; the words of empty controls in the language of the document
 - [x] Document properties
 - [x] Custom properties, and a field that shows one
 - [ ] Mail merge fields

@@ -307,21 +307,34 @@ fn places_to_fill_in() {
         found,
         [
             s(
-                &["w:alias", "w:tag", "w:id", "w:showingPlcHdr", "w:text"],
+                &[
+                    "w:alias",
+                    "w:tag",
+                    "w:id",
+                    "w:placeholder",
+                    "w:showingPlcHdr",
+                    "w:text"
+                ],
                 "Your name"
             ),
-            s(&["w:rPr", "w:id", "w:lock", "w:text"], "Acme & Co"),
-            // The line break is an element between the two.
-            s(&["w:id", "w:lock", "w:text"], "ab"),
-            s(&["w:id", "w:lock", "w:dropDownList"], "Premium (24/7)"),
-            s(&["w:id", "w:comboBox"], "Fax"),
             s(
-                &["w:id", "w:showingPlcHdr", "w:comboBox"],
+                &["w:rPr", "w:id", "w:lock", "w:placeholder", "w:text"],
+                "Acme & Co"
+            ),
+            // The line break is an element between the two.
+            s(&["w:id", "w:lock", "w:placeholder", "w:text"], "ab"),
+            s(
+                &["w:id", "w:lock", "w:placeholder", "w:dropDownList"],
+                "Premium (24/7)"
+            ),
+            s(&["w:id", "w:placeholder", "w:comboBox"], "Fax"),
+            s(
+                &["w:id", "w:placeholder", "w:showingPlcHdr", "w:comboBox"],
                 "Choose an item."
             ),
-            s(&["w:id", "w:date"], "1.2.27"),
+            s(&["w:id", "w:placeholder", "w:date"], "1.2.27"),
             s(
-                &["w:id", "w:showingPlcHdr", "w:date"],
+                &["w:id", "w:placeholder", "w:showingPlcHdr", "w:date"],
                 "Click or tap to enter a date."
             ),
             s(&["w:rPr", "w:id", "w14:checkbox"], "\u{2612}"),

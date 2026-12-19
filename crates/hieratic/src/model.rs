@@ -1164,6 +1164,14 @@ impl Decode for Choice {
     }
 }
 
+/// Whether a text has 1 to `most` characters that Word can show on one line.
+pub fn one_line(t: &str, most: usize) -> bool {
+    !t.trim().is_empty()
+        && t.chars().count() <= most
+        && !t.chars().any(char::is_control)
+        && storable(t)
+}
+
 /// The most choices a control offers.
 pub const MAX_CHOICES: usize = 500;
 
@@ -1191,8 +1199,12 @@ object! {
         pub format: Option<String>,
         /// What is kept from the reader: "control" (it cannot be removed), "content" (it cannot be changed) or "both".
         pub lock: Option<ControlLock>,
+        /// A name in the data of the document, such as "customer.name". Controls with the same name show the same value: what the reader writes into one stands in all of them.
+        pub bind: Option<crate::control::Bind>,
+        /// Whether the control goes away, and leaves its text, as soon as it is filled in.
+        pub temporary: bool,
     }
-    flatten(props: TextProps)
+    flatten(props: TextProps, looks: crate::control::Looks)
 }
 
 /// Writes a date by a pattern of the parts d, dd, M, MM, yy and yyyy.
@@ -1260,6 +1272,34 @@ impl Control {
         }
     }
 
+    /// What the control holds as it stands in the data, and what it can
+    /// show.
+    pub fn takes(&self) -> (Option<String>, crate::control::Takes) {
+        use crate::control::Takes;
+        let value = self.value.clone().filter(|v| !v.is_empty());
+        match self.kind {
+            ControlKind::Checkbox => (self.checked.then(|| "true".to_owned()), Takes::Tick),
+            ControlKind::Date => (
+                self.date().map(|d| d.chars().take(10).collect()),
+                Takes::Date,
+            ),
+            ControlKind::Choice => (value, Takes::Choice(self.options.clone())),
+            ControlKind::Combo => (value, Takes::Text(false)),
+            ControlKind::Text => (value, Takes::Text(self.multiline)),
+        }
+    }
+
+    /// The control with the value of the data it is bound to.
+    pub fn with_value(&self, value: Option<&str>) -> Self {
+        Self {
+            checked: self.kind == ControlKind::Checkbox && value == Some("true"),
+            value: value
+                .filter(|_| self.kind != ControlKind::Checkbox)
+                .map(str::to_owned),
+            ..self.clone()
+        }
+    }
+
     /// `given` says that choices were written, even if none of them
     /// could be read: then that is the one thing to say.
     fn check(&self, cx: &mut Cx, given: bool) -> bool {
@@ -1274,12 +1314,7 @@ impl Control {
             ("tag", &self.tag, 64),
             ("placeholder", &self.placeholder, 255),
         ] {
-            if text.as_ref().is_some_and(|t| {
-                t.trim().is_empty()
-                    || t.chars().count() > most
-                    || t.chars().any(char::is_control)
-                    || !storable(t)
-            }) {
+            if text.as_ref().is_some_and(|t| !one_line(t, most)) {
                 wrong(
                     cx,
                     key,
@@ -2604,6 +2639,10 @@ const BLOCK_ELEMENTS: &[(&str, &str)] = &[
     ("image", "A picture."),
     ("chart", "A chart that stays a chart in Word."),
     ("equation", "A formula on a line of its own."),
+    (
+        "control",
+        "A control around blocks: a part that can be found, locked, filled in or repeated by the reader.",
+    ),
 ];
 
 const BLOCK_ALIASES: &[(&str, &str)] = &[
@@ -2827,15 +2866,27 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
             }
             ok.then(|| Inl::Change(Box::new(change)))
         }
+        "control" if crate::control::is_around_blocks(map) => {
+            cx.error_hint(
+                "a control with \"content\" or \"items\" holds blocks and cannot stand in a line of text",
+                "put it beside the paragraph, or use \"value\" for a control in the line",
+            );
+            None
+        }
         "control" => {
             let control: Control = decode_map(map, cx, &["type"]);
             let given = map
                 .get("options")
                 .and_then(Value::as_array)
                 .is_some_and(|a| !a.is_empty());
-            control
-                .check(cx, given)
-                .then(|| Inl::Control(Box::new(control)))
+            if !control.check(cx, given) {
+                return None;
+            }
+            if let Some(bind) = &control.bind {
+                let (value, takes) = control.takes();
+                cx.binds.control(bind, value, takes);
+            }
+            Some(Inl::Control(Box::new(control)))
         }
         "footnote" | "endnote" => {
             let note = decode_note(map, cx)?;
@@ -3064,6 +3115,8 @@ pub enum Block {
     Figure(Box<Figure>),
     /// A formula on a line of its own, and what was read from its notation.
     Equation(Box<Equation>, Box<crate::math::Formula>),
+    /// A control around blocks.
+    Control(Box<crate::control::BlockControl>),
 }
 
 /// A sequence of blocks.
@@ -4097,6 +4150,8 @@ object! {
         pub style: Option<TableStyleRef>,
         /// Which parts of the style are shown: an object with "header", "last_row", "first_column", "last_column", "rows" and "columns".
         pub parts: Option<TableParts>,
+        /// Whether the reader can repeat the rows of the body with a click: true, or an object with "title", "tag", "item_title", "adding" and "bind".
+        pub repeat_rows: Option<crate::control::RowsRepeated>,
         /// A name by which the table can be referred to.
         pub label: Option<Label>,
     }
@@ -4120,6 +4175,11 @@ impl Table {
     /// All rows: the header rows, then the body.
     pub fn all_rows(&self) -> impl Iterator<Item = &Row> {
         self.header.iter().chain(self.rows.iter()).map(|r| &r.0)
+    }
+
+    /// How the reader can repeat the rows, if so.
+    pub fn repeated(&self) -> Option<&crate::control::RepeatRows> {
+        self.repeat_rows.as_ref().map(|r| &r.0).filter(|r| r.on)
     }
 
     /// The number of columns.
@@ -4286,6 +4346,33 @@ impl Table {
                         });
                     });
                 }
+            }
+        }
+        if self.repeated().is_some() {
+            let spans = |r: &RowSpec| r.0.cells.iter().position(|c| c.0.rowspan > 1);
+            if self.rows.is_empty() {
+                cx.key("repeat_rows", |cx| {
+                    cx.error_hint(
+                        "there is no row that could be repeated",
+                        "give one row that shows how they look, with empty controls in it",
+                    );
+                });
+            } else if let Some((r, c)) = self
+                .rows
+                .iter()
+                .enumerate()
+                .find_map(|(r, row)| spans(row).map(|c| (r, c)))
+            {
+                cx.key("rows", |cx| {
+                    cx.index(r, |cx| {
+                        cx.index(c, |cx| {
+                            cx.error_hint(
+                                "rows that can be repeated stand alone, and this cell spans several",
+                                "remove \"rowspan\", or \"repeat_rows\" of the table",
+                            );
+                        });
+                    });
+                });
             }
         }
         if self.column_align.len() > MAX_COLUMNS {
@@ -5068,7 +5155,8 @@ fn stands_at_top(path: &str) -> bool {
 
 fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
     let tag = tag_of(map, BLOCK_ALIASES, cx)?;
-    if !is_block_tag(&tag) {
+    let in_line = tag == "control" && !crate::control::is_around_blocks(map);
+    if in_line || !is_block_tag(&tag) {
         // An inline element where a block is expected is a paragraph of its own.
         let inline_tag = INLINE_ALIASES
             .iter()
@@ -5181,6 +5269,10 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         "table" => {
             let t: Table = decode_map(map, cx, skip);
             t.check(cx);
+            if let Some(bind) = t.repeated().and_then(|r| r.bind.as_ref()) {
+                let inner = format!("{}/rows/", cx.pointer());
+                cx.binds.repeat(bind, inner, t.rows.len());
+            }
             Block::Table(Box::new(t))
         }
         "pagebreak" => {
@@ -5394,6 +5486,7 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             e.check(cx);
             Block::Equation(Box::new(e), Box::new(formula))
         }
+        "control" => Block::Control(Box::new(crate::control::decode_block_control(map, cx)?)),
         _ => return None,
     })
 }
@@ -5430,6 +5523,9 @@ fn is_inline_only(v: &Value) -> bool {
         return false;
     };
     let t = normal_tag(t);
+    if t == "control" {
+        return !v.as_object().is_some_and(crate::control::is_around_blocks);
+    }
     if is_block_tag(&t) || BLOCK_ALIASES.iter().any(|(a, _)| *a == t) {
         return false;
     }
@@ -5525,6 +5621,7 @@ fn block_schema(defs: &mut Defs) -> Value {
                 "figure" => Figure::schema(defs),
                 "image" => Image::schema(defs),
                 "equation" => Equation::schema(defs),
+                "control" => crate::control::BlockControl::schema(defs),
                 "chart" => crate::chart::Chart::schema(defs),
                 _ => Empty::schema(defs),
             };
@@ -6197,6 +6294,8 @@ pub struct Derived {
     /// For content that goes into an existing file: where each piece ends
     /// in the content, and the page around its place.
     pub pieces: Vec<(usize, PageSetup)>,
+    /// The data that controls are bound to.
+    pub store: Option<std::sync::Arc<crate::control::Store>>,
 }
 
 impl Object for Derived {
@@ -7009,6 +7108,7 @@ impl Document {
             );
         }
         doc.read_literature(cx);
+        doc.derived.store = crate::control::settle(cx).map(std::sync::Arc::new);
         // A list of figures names a kind that the document has.
         let lists = std::mem::take(&mut cx.figure_lists);
         let lang = doc.props.lang.as_ref().map(|l| l.0.as_str());

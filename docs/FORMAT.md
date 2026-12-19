@@ -872,7 +872,8 @@ true` at the document makes Word track what the reader changes from then on.
 
 `{"type": "control"}` is a place the reader fills in; Word calls it a
 content control. A document with `"protect": "forms"` can be changed nowhere
-else.
+else. This part is about controls in a line of text; controls around blocks
+follow below.
 
 ```json
 ["Plan: ", {"type": "control", "kind": "choice", "title": "Plan",
@@ -884,13 +885,64 @@ else.
 | `kind` | `"text"` (default), `"choice"` (one of a list), `"combo"` (one of a list, or the reader's own text), `"date"`, `"checkbox"`. |
 | `title`, `tag` | A name shown above the control while it is filled in, and a name for programs that read the document. |
 | `value` | What it holds at first: a text, the value of a choice, a date as `"2026-01-31"`. |
-| `placeholder` | What is shown in grey while it is empty. Word's own words by default, in English. |
+| `placeholder` | What is shown in grey while it is empty, also when a reader empties it again. A sentence such as "Click or tap here to enter text." by default, in the language of the document (English, German, French, Spanish, Italian, Dutch, Portuguese, Polish, Swedish, Danish). |
 | `options` | For `choice` and `combo`: texts, or objects with the `text` shown and the `value` stored. Up to 500. |
 | `checked` | For `checkbox`. |
 | `multiline` | For `text`: the text may have several lines. |
 | `format` | For `date`: how the date is shown, from the parts `d`, `dd`, `M`, `MM`, `yy`, `yyyy`, such as `"dd.MM.yyyy"`. `"yyyy-MM-dd"` by default. Hieratic writes no names of months and days, so a format with `MMMM` is refused; the reader can still choose one in Word. |
 | `lock` | `"control"`: it cannot be removed. `"content"`: it cannot be changed. `"both"`. |
+| `bind` | A name in the data of the document, see below. |
+| `temporary` | The control goes away as soon as it is filled in, and leaves its text. |
+| `frame`, `frame_color` | How the control shows itself while the document is worked on: `"box"` (default: a frame when it is chosen), `"tags"` (marks at both ends, all the time; Word for Mac puts them into a PDF too), `"none"`; and its colour. |
 | text properties | The look of what is filled in. |
+
+**Around blocks.** With `content` a control holds blocks: paragraphs, lists,
+tables, also other controls. It gives a part of the document a name, locks
+it, or is a place for a longer text:
+
+```json
+{"type": "control", "title": "Remarks", "placeholder": "Anything else that was agreed", "content": []}
+{"type": "control", "title": "Terms", "lock": "text", "content": [
+  ["The contract begins on ", {"type": "control", "kind": "date", "bind": "start"}, "."]]}
+```
+
+It has `title`, `tag`, `frame` and `frame_color` as above, a `placeholder`
+that is shown while `content` is empty, and `lock`, which here can also be
+`"text"`: the text is fixed, but the controls in it can be filled in, without
+protecting the whole document. Sections and the bibliography cannot stand in
+it.
+
+**Parts the reader can repeat.** With `items` in place of `content` the
+control holds parts of the same kind, each a list of blocks, and Word shows a
+plus to add another one, which is a copy of the one before. `item_title` is
+what one part is called in Word's menu; `"adding": false` keeps the reader
+from adding and removing parts. In a table, `repeat_rows` does the same for
+the rows of the body: `true`, or an object with `title`, `tag`, `item_title`,
+`adding`, `bind`, `frame` and `frame_color`. A cell of such rows cannot span
+several of them.
+
+**Data.** `bind` connects controls with data the document carries along as
+XML. All controls with the same name show the same value, also in headers and
+footers: what the reader writes into one of them stands in all. Give the value
+at one of them; two different values are an error. And other programs can read
+what was filled in from the XML, or write it: Word shows what stands in the
+data when it opens the document.
+
+```json
+{"type": "table", "header": [["Item", "Number"]],
+ "repeat_rows": {"item_title": "Item", "bind": "equipment"},
+ "rows": [[[{"type": "control", "bind": "name", "value": "Switch"}], [{"type": "control", "bind": "serial"}]]]}
+```
+
+A name has up to 8 parts with points between them, such as `customer.name`; a
+part begins with a letter from a to z and goes on with letters, digits, `_`
+and `-`. Parts that repeat can be bound too. Then every part has data of its
+own, and the names in it begin there: the first row above is
+`equipment/item[1]/name`. A part the reader adds gets its data as well; if
+the parts themselves are not bound, what is bound in them shows the same value
+in every copy. The data stand in `customXml/item2.xml`, in the namespace
+`urn:hieratic:form`: dates as `2026-01-31`, ticks as `true`, choices by their
+`value`. New content for an existing file cannot have `bind`.
 
 ### References
 
