@@ -6,13 +6,16 @@
 //! compared with what it was: what kept its name is compared word by word,
 //! what lost it was taken out, and what has none is new.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use serde_json::{Value, json};
 
 use crate::edit::{Trouble, empty, new_text, shorten, text_of};
-use crate::places::{BLOCK, GONE, ROW, Story, TABLE, cut, el_mut, gone, is_mark, wrapper};
+use crate::places::{
+    BLOCK, GONE, ROW, Story, TABLE, cut, el_mut, gone, is_mark, set_attr, wrapper,
+};
 use crate::track::{self, Mark, signature};
 use crate::xml::{Element, Node};
 
@@ -116,13 +119,25 @@ enum Kind {
 }
 
 /// The smallest piece of a line.
-struct Token {
+struct Token<'n> {
     kind: Kind,
     /// What two pieces are told apart by.
     key: String,
-    nodes: Vec<Node>,
+    /// What stands in the line: links and controls in one another are not
+    /// copied at every level.
+    nodes: Vec<Cow<'n, Node>>,
     /// How much text it is.
     size: usize,
+}
+
+impl Token<'_> {
+    /// What the mark of a bookmark or a comment is told apart by.
+    fn mark(&self) -> Option<(String, String)> {
+        if self.kind != Kind::Mark {
+            return None;
+        }
+        self.nodes.first().and_then(|n| el(n)).map(mark_key)
+    }
 }
 
 /// Who signs the changes, and the numbers they get.
@@ -131,6 +146,9 @@ pub(crate) struct Pen<'a> {
     date: Option<&'a str>,
     used: BTreeSet<u32>,
     last: u32,
+    /// The marks of bookmarks and comments that the changed text still has:
+    /// what comes back does so without them.
+    kept: BTreeSet<(String, String)>,
     work: usize,
     deadline: Option<Instant>,
 }
@@ -140,11 +158,13 @@ impl<'a> Pen<'a> {
         author: &'a str,
         date: Option<&'a str>,
         stories: &[Story],
+        before: &[Element],
         deadline: Option<Instant>,
     ) -> Self {
         let mut used = BTreeSet::new();
-        for story in stories {
-            let mut stack = vec![&story.root];
+        // What was taken out comes back with its numbers.
+        for root in stories.iter().map(|s| &s.root).chain(before) {
+            let mut stack = vec![root];
             while let Some(e) = stack.pop() {
                 used.extend(e.attr("w:id").and_then(|v| v.trim().parse::<u32>().ok()));
                 stack.extend(e.elements());
@@ -159,6 +179,7 @@ impl<'a> Pen<'a> {
             date,
             used,
             last,
+            kept: BTreeSet::new(),
             work: WORK,
             deadline,
         }
@@ -210,33 +231,23 @@ impl<'a> Pen<'a> {
         if old == new {
             return Ok(());
         }
-        // What comes back does so without the marks that are still there.
-        let mut kept = BTreeSet::new();
+        self.kept.clear();
         let mut stack = vec![&*new];
         while let Some(e) = stack.pop() {
             if mark(&e.name) {
-                kept.insert(mark_key(e));
+                self.kept.insert(mark_key(e));
             }
             stack.extend(e.elements());
         }
-        let mut old = old.clone();
-        if !kept.is_empty() {
-            crate::template::each_mut(&mut old, &mut |e| {
-                if e.name != "w:p" || e.children.iter().filter_map(el).any(|c| mark(&c.name)) {
-                    e.children.retain(|n| {
-                        el(n).is_none_or(|c| !mark(&c.name) || !kept.contains(&mark_key(c)))
-                    });
-                }
-            });
-        }
+        let nothing = Element::default();
         match new.name.as_str() {
             "w:document" => {
-                let was = old.child("w:body").cloned().unwrap_or_default();
+                let was = old.child("w:body").unwrap_or(&nothing);
                 for body in new.children.iter_mut() {
                     if let Node::Element(body) = body
                         && body.name == "w:body"
                     {
-                        self.text(&was, body)?;
+                        self.text(was, body)?;
                     }
                 }
             }
@@ -254,9 +265,20 @@ impl<'a> Pen<'a> {
                     }
                 }
             }
-            _ => self.text(&old, new)?,
+            _ => self.text(old, new)?,
         }
         Ok(())
+    }
+
+    /// Takes the marks out that the changed text still has.
+    fn without_kept(&self, e: &mut Element) {
+        if !self.kept.is_empty() {
+            crate::template::each_mut(e, &mut |e| {
+                e.children.retain(|n| {
+                    el(n).is_none_or(|c| !mark(&c.name) || !self.kept.contains(&mark_key(c)))
+                });
+            });
+        }
     }
 
     /// Compares two texts of their own: a body, a note, a cell.
@@ -326,7 +348,10 @@ impl<'a> Pen<'a> {
     /// or as taken out or new. A table is kept apart from another it would
     /// become one with, by a paragraph that goes whatever becomes of the
     /// change.
-    fn add(&mut self, out: &mut Vec<Node>, e: Element, deleted: Option<bool>) {
+    fn add(&mut self, out: &mut Vec<Node>, mut e: Element, deleted: Option<bool>) {
+        if deleted == Some(true) {
+            self.without_kept(&mut e);
+        }
         let table = |e: &Element| e.name == "w:tbl";
         let last = out.iter().rev().filter_map(el).find(|e| !mark(&e.name));
         let apart = table(&e)
@@ -366,12 +391,7 @@ impl<'a> Pen<'a> {
         match new.name.as_str() {
             "w:p" => {
                 let is_props = |n: &Node| el(n).is_some_and(|e| e.name == "w:pPr");
-                let was: Vec<Node> = old
-                    .children
-                    .iter()
-                    .filter(|n| !is_props(n))
-                    .cloned()
-                    .collect();
+                let was: Vec<&Node> = old.children.iter().filter(|n| !is_props(n)).collect();
                 let (props, now) = std::mem::take(&mut new.children)
                     .into_iter()
                     .partition(is_props);
@@ -408,7 +428,8 @@ impl<'a> Pen<'a> {
                 self.text(old, &mut new)?;
             }
             "w:sdt" => {
-                let was = old.child("w:sdtContent").cloned().unwrap_or_default();
+                let nothing = Element::default();
+                let was = old.child("w:sdtContent").unwrap_or(&nothing);
                 for inner in new.children.iter_mut() {
                     if let Node::Element(inner) = inner
                         && inner.name == "w:sdtContent"
@@ -452,7 +473,7 @@ impl<'a> Pen<'a> {
     }
 
     /// Compares what stands in a line, and marks what differs.
-    fn line(&mut self, old: &[Node], new: Vec<Node>) -> Result<Vec<Node>, Trouble> {
+    fn line(&mut self, old: &[&Node], new: Vec<Node>) -> Result<Vec<Node>, Trouble> {
         let mut out = Vec::new();
         for (way, nodes) in self.parts(old, new)? {
             match way {
@@ -467,26 +488,39 @@ impl<'a> Pen<'a> {
     /// What of a line is the same, gone or new, in order.
     fn parts(
         &mut self,
-        old: &[Node],
+        old: &[&Node],
         mut new: Vec<Node>,
     ) -> Result<Vec<(Way, Vec<Node>)>, Trouble> {
         self.in_time()?;
         // What is the same at both ends stays as it is written.
-        let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let head = old.iter().zip(&new).take_while(|(a, b)| **a == *b).count();
         let tail = old[head..]
             .iter()
             .rev()
             .zip(new[head..].iter().rev())
-            .take_while(|(a, b)| a == b)
+            .take_while(|(a, b)| **a == *b)
             .count();
         let (head, tail) = around_fields(old, &new, head, tail);
         let end = new.split_off(new.len() - tail);
         let middle = new.split_off(head);
-        let mut was = tokens(&old[head..old.len() - tail])?;
-        // The marks of bookmarks and comments stand where the new text
-        // has them.
-        was.retain(|t| t.kind != Kind::Mark);
-        let now = tokens(&middle)?;
+        let mut was = tokens(
+            old[head..old.len() - tail]
+                .iter()
+                .map(|n| Cow::Borrowed(*n)),
+        )?;
+        // The marks of bookmarks and comments stand where the new text has
+        // them; what goes keeps its side of them.
+        let mut marks = BTreeMap::new();
+        let mut seen = 0;
+        was.retain(|t| {
+            if t.kind != Kind::Mark {
+                seen += 1;
+                return true;
+            }
+            marks.extend(t.mark().map(|key| (key, seen)));
+            false
+        });
+        let now = tokens(middle.into_iter().map(Cow::Owned))?;
         let pairs = self.pairs(&was, &now);
 
         let mut out = vec![(Way::Same, new)];
@@ -497,14 +531,14 @@ impl<'a> Pen<'a> {
                 added.push(token);
                 continue;
             };
-            while let Some((_, gone)) = was.next_if(|(k, _)| *k < i) {
+            while let Some(gone) = was.next_if(|(k, _)| *k < i) {
                 lost.push(gone);
             }
             let old = was.next().map(|(_, t)| t);
             if !lost.is_empty() || !added.is_empty() {
                 out.push((Way::Same, join(std::mem::take(&mut same))));
-                out.push((Way::Gone, join(std::mem::take(&mut lost))));
-                out.push((Way::New, join(std::mem::take(&mut added))));
+                let (lost, added) = (std::mem::take(&mut lost), std::mem::take(&mut added));
+                self.between(lost, added, &marks, &mut out);
             }
             same.push(match old {
                 Some(old) if old.kind == Kind::Holder && old.nodes != token.nodes => {
@@ -513,12 +547,47 @@ impl<'a> Pen<'a> {
                 _ => token,
             });
         }
-        lost.extend(was.map(|(_, t)| t));
+        lost.extend(was);
         out.push((Way::Same, join(same)));
-        out.push((Way::Gone, join(lost)));
-        out.push((Way::New, join(added)));
+        self.between(lost, added, &marks, &mut out);
         out.push((Way::Same, end));
         Ok(out)
+    }
+
+    /// Puts what is gone at a place in front of what is new there, and both
+    /// on the side of the bookmarks on which they stood. `marks` says how
+    /// many pieces of the old line stood in front of each mark.
+    fn between(
+        &self,
+        lost: Vec<(usize, Token)>,
+        added: Vec<Token>,
+        marks: &BTreeMap<(String, String), usize>,
+        out: &mut Vec<(Way, Vec<Node>)>,
+    ) {
+        let gone = |list: Vec<Token>| {
+            let mut nodes = join(list);
+            for e in nodes.iter_mut().filter_map(el_mut) {
+                self.without_kept(e);
+            }
+            (Way::Gone, nodes)
+        };
+        let mut lost = lost.into_iter().peekable();
+        let mut new = Vec::new();
+        for token in added {
+            let Some(at) = token.mark().and_then(|key| marks.get(&key)) else {
+                new.push(token);
+                continue;
+            };
+            let mut before = Vec::new();
+            while let Some((_, t)) = lost.next_if(|(i, _)| i < at) {
+                before.push(t);
+            }
+            out.push(gone(before));
+            out.push((Way::New, join(std::mem::take(&mut new))));
+            out.push((Way::Same, join(vec![token])));
+        }
+        out.push(gone(lost.map(|(_, t)| t).collect()));
+        out.push((Way::New, join(new)));
     }
 
     /// Which pieces of the new line are which of the old one.
@@ -621,22 +690,25 @@ impl<'a> Pen<'a> {
     }
 
     /// Compares a link, a control or a text box inside.
-    fn inside(&mut self, old: &Token, mut new: Token) -> Result<Token, Trouble> {
-        let (Some(Node::Element(was)), Some(Node::Element(now))) =
-            (old.nodes.first(), new.nodes.first_mut())
-        else {
+    fn inside<'n>(&mut self, old: &Token, mut new: Token<'n>) -> Result<Token<'n>, Trouble> {
+        let Some(Node::Element(was)) = old.nodes.first().map(|n| &**n) else {
             return Ok(new);
         };
+        let Some(Node::Element(now)) = new.nodes.first_mut().map(Cow::to_mut) else {
+            return Ok(new);
+        };
+        let nothing = Element::default();
         match now.name.as_str() {
             "w:r" => self.boxes(was, now)?,
             "w:sdt" => {
-                let was = was.child("w:sdtContent").cloned().unwrap_or_default();
+                let was = was.child("w:sdtContent").unwrap_or(&nothing);
+                let was: Vec<&Node> = was.children.iter().collect();
                 for inner in now.children.iter_mut() {
                     if let Node::Element(inner) = inner
                         && inner.name == "w:sdtContent"
                     {
                         let list = std::mem::take(&mut inner.children);
-                        inner.children = self.line(&was.children, list)?;
+                        inner.children = self.line(&was, list)?;
                     }
                 }
             }
@@ -646,7 +718,9 @@ impl<'a> Pen<'a> {
                 let list = std::mem::take(&mut now.children);
                 let shell = now.clone();
                 let mut nodes = Vec::new();
-                for (way, list) in self.parts(&was.children, list)? {
+                let mut pieces = 0;
+                let was: Vec<&Node> = was.children.iter().collect();
+                for (way, list) in self.parts(&was, list)? {
                     if list.is_empty() {
                         continue;
                     }
@@ -660,13 +734,22 @@ impl<'a> Pen<'a> {
                     };
                     let mut around = shell.clone();
                     around.children = list;
+                    // Every piece needs a number of its own, and is still
+                    // the change of somebody else.
+                    if pieces > 0 {
+                        let id = self.id();
+                        self.used.insert(id);
+                        set_attr(&mut around, "w:id", id.to_string());
+                    }
+                    pieces += 1;
                     nodes.push(Node::Element(around));
                 }
-                new.nodes = nodes;
+                new.nodes = nodes.into_iter().map(Cow::Owned).collect();
             }
             _ => {
                 let list = std::mem::take(&mut now.children);
-                now.children = self.line(&was.children, list)?;
+                let was: Vec<&Node> = was.children.iter().collect();
+                now.children = self.line(&was, list)?;
             }
         }
         Ok(new)
@@ -718,6 +801,46 @@ fn look_of(p: &Element) -> Vec<Node> {
         .unwrap_or_default()
 }
 
+/// What in the look of the end of a paragraph says that it was changed.
+fn says_changed(name: &str) -> bool {
+    matches!(
+        name,
+        "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo" | "w:rPrChange"
+    )
+}
+
+/// The look of the sign at the end of a paragraph.
+fn sign_look(p: &Element) -> Vec<Node> {
+    p.child("w:pPr")
+        .and_then(|props| props.child("w:rPr"))
+        .map(|look| {
+            let look = look.children.iter();
+            look.filter(|n| el(n).is_some_and(|e| !says_changed(&e.name)))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Gives the sign at the end of the last paragraph the look of the one in
+/// whose place it is now. Word cannot settle a change of the look of the
+/// very last sign, so none is noted.
+fn set_sign_look(p: &mut Element, front: Vec<Node>) {
+    if sign_look(p) == front {
+        return;
+    }
+    let look = track::sign_props(p);
+    look.children
+        .retain(|n| el(n).is_some_and(|e| says_changed(&e.name)));
+    let at = look
+        .children
+        .iter()
+        .position(|n| el(n).is_some_and(|e| e.name == "w:rPrChange"))
+        .unwrap_or(look.children.len());
+    look.children.splice(at..at, front);
+    tidy_look(p);
+}
+
 /// The end of the last paragraph of a text stays, so it can be neither
 /// added nor taken out. As Word does, the one in front of the change goes in
 /// its place, and the last one remembers how that looked. Only marks are
@@ -758,10 +881,13 @@ pub(crate) fn steady_end(
             continue;
         };
         track::end_mark(front, &mark, id());
-        let front = look_of(front);
+        let (front, front_sign) = (look_of(front), sign_look(front));
         let Some(Node::Element(p)) = list.get_mut(last) else {
             return;
         };
+        if !deleted {
+            set_sign_look(p, front_sign);
+        }
         let own = look_of(p);
         if own == front
             || p.child("w:pPr")
@@ -858,9 +984,16 @@ fn take_end_mark(p: &mut Element, name: &str) {
         look.children
             .retain(|n| el(n).is_none_or(|e| e.name != name));
     }
-    props
-        .children
-        .retain(|n| el(n).is_none_or(|e| e.name != "w:rPr" || !e.children.is_empty()));
+    tidy_look(p);
+}
+
+/// Takes out the properties of a paragraph that say nothing.
+fn tidy_look(p: &mut Element) {
+    if let Some(props) = child_mut(p, "w:pPr") {
+        props
+            .children
+            .retain(|n| el(n).is_none_or(|e| e.name != "w:rPr" || !e.children.is_empty()));
+    }
     p.children
         .retain(|n| el(n).is_none_or(|e| e.name != "w:pPr" || !e.children.is_empty()));
 }
@@ -903,20 +1036,23 @@ fn in_front(list: &[Node], name: &str) -> Option<usize> {
     None
 }
 
+/// The signs in a piece of a line at which fields begin and end. A field
+/// can begin in a link and end behind it.
+fn field_signs(e: &Element) -> Vec<&Element> {
+    if e.name == "w:r" {
+        let own = e.elements();
+        return own.filter(|c| c.name == "w:fldChar").collect();
+    }
+    e.descendants("w:fldChar")
+}
+
 /// The first and the last node of each field that begins and ends in a
 /// line, without those inside of others.
-fn fields(nodes: &[Node]) -> Vec<(usize, usize)> {
+fn fields<'n>(nodes: impl Iterator<Item = &'n Node>) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
     let mut open = Vec::new();
-    for (i, e) in nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(i, n)| Some((i, el(n)?)))
-    {
-        if e.name != "w:r" {
-            continue;
-        }
-        for mark in e.elements().filter(|c| c.name == "w:fldChar") {
+    for (i, e) in nodes.enumerate().filter_map(|(i, n)| Some((i, el(n)?))) {
+        for mark in field_signs(e) {
             match mark.attr("w:fldCharType") {
                 Some("begin") => open.push(i),
                 Some("end") => {
@@ -936,9 +1072,12 @@ fn fields(nodes: &[Node]) -> Vec<(usize, usize)> {
 
 /// Makes what is the same at both ends of two lines end beside fields and
 /// not inside of one: a field is changed as a whole.
-fn around_fields(old: &[Node], new: &[Node], head: usize, tail: usize) -> (usize, usize) {
+fn around_fields(old: &[&Node], new: &[Node], head: usize, tail: usize) -> (usize, usize) {
     let (mut head, mut tail) = (head, tail);
-    let lines = [(old.len(), fields(old)), (new.len(), fields(new))];
+    let lines = [
+        (old.len(), fields(old.iter().copied())),
+        (new.len(), fields(new.iter())),
+    ];
     loop {
         let before = (head, tail);
         for (len, fields) in &lines {
@@ -962,17 +1101,21 @@ fn around_fields(old: &[Node], new: &[Node], head: usize, tail: usize) -> (usize
 }
 
 /// Takes a line apart into words and what stands between them.
-fn tokens(nodes: &[Node]) -> Result<Vec<Token>, Trouble> {
+fn tokens<'n>(nodes: impl Iterator<Item = Cow<'n, Node>>) -> Result<Vec<Token<'n>>, Trouble> {
     let mut out = Vec::new();
     // The pieces of a field that has not ended yet, and how many began.
-    let mut field: Vec<Node> = Vec::new();
+    let mut field: Vec<Cow<Node>> = Vec::new();
     let mut open = 0usize;
-    let whole = |nodes: Vec<Node>| {
-        let mut key = String::from("\u{1}");
+    // What has a name needs no other key.
+    let whole = |nodes: Vec<Cow<'n, Node>>, name: Option<String>| {
+        let written = name.is_none();
+        let mut key = format!("\u{1}{}", name.unwrap_or_default());
         let mut size = 1;
         for node in &nodes {
-            if let Node::Element(e) = node {
-                e.write(&mut key);
+            if let Node::Element(e) = &**node {
+                if written {
+                    e.write(&mut key);
+                }
                 size += e
                     .descendants("w:t")
                     .iter()
@@ -994,22 +1137,32 @@ fn tokens(nodes: &[Node]) -> Result<Vec<Token>, Trouble> {
         )
     };
     for node in nodes {
-        let Node::Element(e) = node else { continue };
+        let Node::Element(e) = &*node else { continue };
         if e.name != "w:r" {
-            if open > 0 {
-                field.push(node.clone());
+            let was = open;
+            for sign in field_signs(e) {
+                match sign.attr("w:fldCharType") {
+                    Some("begin") => open += 1,
+                    Some("end") => open = open.checked_sub(1).ok_or_else(torn)?,
+                    _ => {}
+                }
+            }
+            if was > 0 || open > 0 {
+                field.push(node);
+                if open == 0 {
+                    out.push(whole(std::mem::take(&mut field), None));
+                }
             } else if mark(&e.name) {
-                let mut token = whole(vec![node.clone()]);
+                let mut token = whole(vec![node], None);
                 token.kind = Kind::Mark;
                 token.size = 0;
                 out.push(token);
             } else if e.name != "w:proofErr" {
-                let mut token = whole(vec![node.clone()]);
-                if holder(&e.name) {
+                let holds = holder(&e.name);
+                let name = e.attr(SAME).filter(|_| holds).map(str::to_owned);
+                let mut token = whole(vec![node], name);
+                if holds {
                     token.kind = Kind::Holder;
-                    if let Some(id) = e.attr(SAME) {
-                        token.key = format!("\u{1}{id}");
-                    }
                 }
                 out.push(token);
             }
@@ -1023,11 +1176,11 @@ fn tokens(nodes: &[Node]) -> Result<Vec<Token>, Trouble> {
         let run = |inner: Node| {
             let mut children: Vec<Node> = props.cloned().map(Node::Element).into_iter().collect();
             children.push(inner);
-            Node::Element(Element {
+            Cow::Owned(Node::Element(Element {
                 name: "w:r".into(),
                 attrs: Vec::new(),
                 children,
-            })
+            }))
         };
         for inner in e.elements() {
             match (inner.name.as_str(), inner.attr("w:fldCharType")) {
@@ -1044,7 +1197,7 @@ fn tokens(nodes: &[Node]) -> Result<Vec<Token>, Trouble> {
                     if kind == Some("end") {
                         open -= 1;
                         if open == 0 {
-                            out.push(whole(std::mem::take(&mut field)));
+                            out.push(whole(std::mem::take(&mut field), None));
                         }
                     }
                 }
@@ -1061,7 +1214,7 @@ fn tokens(nodes: &[Node]) -> Result<Vec<Token>, Trouble> {
                     }
                 }
                 _ => {
-                    let mut token = whole(vec![run(Node::Element(inner.clone()))]);
+                    let mut token = whole(vec![run(Node::Element(inner.clone()))], None);
                     // A drawing with text in it keeps its name if only
                     // the text differs.
                     let text = inner.descendants("w:txbxContent");
@@ -1132,7 +1285,7 @@ fn join(list: Vec<Token>) -> Vec<Node> {
     for token in list {
         if !matches!(token.kind, Kind::Word | Kind::Space) {
             last = None;
-            out.extend(token.nodes);
+            out.extend(token.nodes.into_iter().map(Cow::into_owned));
             continue;
         }
         let (look, word) = token.key.split_once('\u{0}').unwrap_or_default();
@@ -1144,7 +1297,7 @@ fn join(list: Vec<Token>) -> Vec<Node> {
             text.push_str(word);
         } else {
             last = Some(look.to_owned());
-            out.extend(token.nodes);
+            out.extend(token.nodes.into_iter().map(Cow::into_owned));
         }
     }
     out
@@ -1159,7 +1312,8 @@ fn join(list: Vec<Token>) -> Vec<Node> {
 pub struct Settle {
     /// Whether they are accepted, or else rejected.
     pub accept: bool,
-    /// Only those of this author.
+    /// Only those of this author; an empty name stands for those without
+    /// one.
     pub author: Option<String>,
     /// Only those in this block.
     pub block: Option<usize>,
@@ -1176,6 +1330,114 @@ struct Settler<'a> {
     found: usize,
     /// The numbers of moved ranges whose start was taken out.
     ranges: BTreeSet<String>,
+    /// Whether changes outside of the block are settled as well: the other
+    /// end of what was moved.
+    moves: bool,
+    /// The rows of tables that went.
+    rows: usize,
+    prompts: &'a Prompts,
+    deadline: Option<Instant>,
+    steps: usize,
+    late: bool,
+}
+
+/// Carried by changes outside of the block that are settled with it.
+const PAIRED: &str = "\u{1}paired";
+/// Carried by a control that goes while its content stays.
+const UNWRAP: &str = "\u{1}unwrap";
+
+/// What tells the prompt of an empty control from a text.
+#[derive(Debug, Default)]
+pub(crate) struct Prompts {
+    /// The prompts the file keeps, by their names.
+    texts: BTreeMap<String, String>,
+    /// The styles prompts are written in.
+    styles: BTreeSet<String>,
+}
+
+impl Prompts {
+    /// Those of a file; `styles` are the names of its styles.
+    pub(crate) fn of(stories: &[Story], styles: &BTreeMap<String, String>) -> Self {
+        let mut texts = BTreeMap::new();
+        for story in stories {
+            if story.root.name != "w:glossaryDocument" {
+                continue;
+            }
+            for part in story.root.descendants("w:docPart") {
+                let name = part
+                    .child("w:docPartPr")
+                    .and_then(|p| p.child("w:name"))
+                    .and_then(|n| n.attr("w:val"));
+                if let (Some(name), Some(body)) = (name, part.child("w:docPartBody")) {
+                    texts.insert(name.to_owned(), seen_text(body).0);
+                }
+            }
+        }
+        let mut styles: BTreeSet<String> = styles
+            .iter()
+            .filter(|(_, name)| name.eq_ignore_ascii_case("placeholder text"))
+            .map(|(id, _)| id.clone())
+            .collect();
+        // Used by many programs without saying what it is.
+        styles.insert("PlaceholderText".into());
+        Self { texts, styles }
+    }
+}
+
+/// The text of something without what is deleted in it, and the styles of
+/// its runs.
+fn seen_text(e: &Element) -> (String, Vec<Option<&str>>) {
+    fn read<'e>(e: &'e Element, out: &mut (String, Vec<Option<&'e str>>)) {
+        for c in e.elements() {
+            match c.name.as_str() {
+                "w:del" | "w:moveFrom" | "w:pPr" | "w:rPr" | "w:sdtPr" => {}
+                "w:t" => out.0.push_str(&text_of(c)),
+                "w:r" => {
+                    let style = c.child("w:rPr").and_then(|p| p.child("w:rStyle"));
+                    out.1.push(style.and_then(|s| s.attr("w:val")));
+                    read(c, out);
+                }
+                _ => read(c, out),
+            }
+        }
+    }
+    let mut out = (String::new(), Vec::new());
+    read(e, &mut out);
+    out
+}
+
+/// Around a part of a line or of a text, without a look or a text of its
+/// own.
+fn shell(name: &str) -> bool {
+    matches!(
+        name,
+        "w:hyperlink" | "w:smartTag" | "w:fldSimple" | "w:customXml" | "w:dir" | "w:bdo"
+    )
+}
+
+/// Whether something stands in an element besides its properties, marks and
+/// places that went.
+fn holds_any(e: &Element) -> bool {
+    e.elements().any(|c| !beside(&c.name))
+}
+
+fn beside(name: &str) -> bool {
+    name == GONE
+        || mark(name)
+        || matches!(
+            name,
+            "w:sdtPr" | "w:sdtEndPr" | "w:customXmlPr" | "w:smartTagPr" | "w:fldData"
+        )
+}
+
+/// The start of a range in which controls were added, taken out or moved,
+/// and whether they were added.
+fn control_range(name: &str) -> Option<bool> {
+    Some(match name {
+        "w:customXmlInsRangeStart" | "w:customXmlMoveToRangeStart" => true,
+        "w:customXmlDelRangeStart" | "w:customXmlMoveFromRangeStart" => false,
+        _ => return None,
+    })
 }
 
 /// What becomes of something a change is about.
@@ -1189,10 +1451,78 @@ enum Fate {
 
 impl Settler<'_> {
     fn mine(&self, mark: &Element) -> bool {
-        self.active
-            && self
-                .author
-                .is_none_or(|a| mark.attr("w:author").unwrap_or_default().trim() == a)
+        (self.active || mark.attr(PAIRED).is_some())
+            && self.author.is_none_or(|a| {
+                let name = mark.attr("w:author").unwrap_or_default().trim();
+                // A long name may be given as it is shown.
+                name == a || name.len() > a.len().min(80) && cut(name) == a
+            })
+    }
+
+    /// Whether there is time left.
+    fn in_time(&mut self) -> bool {
+        self.steps += 1;
+        if self.steps.is_multiple_of(256) && self.deadline.is_some_and(|d| Instant::now() >= d) {
+            self.late = true;
+        }
+        !self.late
+    }
+
+    /// Finds the controls that were added or taken out while their content
+    /// was not, and marks those that go.
+    fn controls(&mut self, e: &mut Element, open: &mut BTreeMap<String, bool>) {
+        for child in e.children.iter_mut().filter_map(el_mut) {
+            let around = self.active;
+            if self.block.is_some() && child.attr(BLOCK) == self.block.as_deref() {
+                self.active = true;
+            }
+            let id = || child.attr("w:id").unwrap_or_default().trim().to_owned();
+            if let Some(added) = control_range(&child.name) {
+                if self.mine(child) {
+                    open.insert(id(), added != self.accept);
+                }
+            } else if child.name.starts_with("w:customXml") && child.name.ends_with("RangeEnd") {
+                open.remove(&id());
+            } else {
+                if (wrapper(&child.name) || child.name == "w:smartTag")
+                    && child.name != "w:sdtContent"
+                    && open.values().any(|goes| *goes)
+                {
+                    set_attr(child, UNWRAP, "1".into());
+                }
+                self.controls(child, open);
+            }
+            self.active = around;
+        }
+    }
+
+    /// Finds the names of the moves of which an end stands in the block.
+    fn moved(
+        &mut self,
+        e: &Element,
+        open: &mut BTreeMap<String, String>,
+        names: &mut BTreeSet<String>,
+    ) {
+        for child in e.elements() {
+            let around = self.active;
+            if self.block.is_some() && child.attr(BLOCK) == self.block.as_deref() {
+                self.active = true;
+            }
+            match child.name.as_str() {
+                "w:moveFromRangeStart" | "w:moveToRangeStart" => {
+                    open.insert(range_id(child), range_name(child));
+                }
+                "w:moveFromRangeEnd" | "w:moveToRangeEnd" => {
+                    open.remove(&range_id(child));
+                }
+                "w:moveFrom" | "w:moveTo" if self.mine(child) => {
+                    names.extend(open.values().cloned());
+                }
+                _ => {}
+            }
+            self.moved(child, open, names);
+            self.active = around;
+        }
     }
 
     /// What becomes of what a mark of this name stands at.
@@ -1236,6 +1566,9 @@ impl Settler<'_> {
     fn props(&mut self, props: &mut Element) {
         let change = format!("{}Change", props.name);
         let mut old = None;
+        // What a change of joined cells says: whether the cell is the
+        // first of them, if it is one at all.
+        let mut merge: Option<Option<bool>> = None;
         let children = std::mem::take(&mut props.children);
         for node in children {
             match node {
@@ -1250,10 +1583,19 @@ impl Settler<'_> {
                             if self.marks(&mut e, &["w:ins"]) {
                                 continue;
                             }
+                            self.props(&mut e);
                         }
                         "w:rPr" | "w:sectPr" => self.props(&mut e),
+                        "w:numberingChange" if self.mine(&e) => {
+                            self.found += 1;
+                            continue;
+                        }
                         "w:cellMerge" if self.mine(&e) => {
                             self.found += 1;
+                            let now = e.attr("w:vMerge");
+                            let then = e.attr("w:vMergeOrig");
+                            let way = if self.accept { now } else { then };
+                            merge = Some(way.map(|w| w == "rest"));
                             continue;
                         }
                         _ => {}
@@ -1263,9 +1605,21 @@ impl Settler<'_> {
                 text => props.children.push(text),
             }
         }
-        let Some(old) = old.filter(|_| !self.accept) else {
-            return;
-        };
+        if let Some(old) = old.filter(|_| !self.accept) {
+            Self::restore(props, old);
+        }
+        if let Some(merge) = merge {
+            props
+                .children
+                .retain(|n| el(n).is_none_or(|e| e.name != "w:vMerge"));
+            if let Some(first) = merge {
+                crate::places::put_merge(props, first);
+            }
+        }
+    }
+
+    /// Puts the look back that some properties had.
+    fn restore(props: &mut Element, old: Element) {
         // What the old state does not speak of stays.
         let stays = |name: &str| {
             matches!(
@@ -1315,13 +1669,23 @@ impl Settler<'_> {
 
     fn list(&mut self, nodes: Vec<Node>) -> Vec<Node> {
         let mut out: Vec<Node> = Vec::with_capacity(nodes.len());
-        // What stood in paragraphs whose end went: it belongs to the next.
-        let mut carry: Option<(Element, Vec<Node>)> = None;
+        let mut carry: Option<Carry> = None;
         for node in nodes {
             let Node::Element(mut e) = node else {
                 out.push(node);
                 continue;
             };
+            // Blocks beside the one that is meant are not looked into.
+            let aside = self.block.is_some()
+                && !self.active
+                && !self.moves
+                && carry.is_none()
+                && (e.name == "w:p" || e.name == "w:tbl")
+                && e.attr(BLOCK) != self.block.as_deref();
+            if aside || !self.in_time() {
+                out.push(Node::Element(e));
+                continue;
+            }
             let around = self.active;
             if self.block.is_some() && e.attr(BLOCK) == self.block.as_deref() {
                 self.active = true;
@@ -1329,28 +1693,34 @@ impl Settler<'_> {
             match e.name.as_str() {
                 "w:p" => {
                     let goes = self.paragraph(&mut e);
-                    if let Some((_, held)) = carry.take() {
-                        let to = usize::from(e.child("w:pPr").is_some());
-                        e.children.splice(to..to, held);
-                    }
+                    let before = carry.take();
                     if goes {
-                        if let Some(n) = e.attr(BLOCK).and_then(|n| n.parse().ok()) {
+                        let mut held = before.map(|c| c.held).unwrap_or_default();
+                        let (props, rest) = std::mem::take(&mut e.children)
+                            .into_iter()
+                            .partition(|n| el(n).is_some_and(|c| c.name == "w:pPr"));
+                        e.children = props;
+                        held.extend::<Vec<Node>>(rest);
+                        let place = e.attr(BLOCK).and_then(|n| n.parse().ok()).map(|n| {
                             out.push(gone(BLOCK, n));
-                        }
-                        let held = e
-                            .children
-                            .iter()
-                            .filter(|n| el(n).is_none_or(|c| c.name != "w:pPr"))
-                            .cloned()
-                            .collect();
-                        carry = Some((e, held));
+                            out.len() - 1
+                        });
+                        carry = Some(Carry {
+                            last: e,
+                            held,
+                            place,
+                        });
                     } else {
+                        if let Some(before) = before {
+                            let to = usize::from(e.child("w:pPr").is_some());
+                            e.children.splice(to..to, before.held);
+                        }
                         out.push(Node::Element(e));
                     }
                 }
                 name if mark(name) && carry.is_some() => {
-                    if let Some((_, held)) = &mut carry {
-                        held.push(Node::Element(e));
+                    if let Some(carry) = &mut carry {
+                        carry.held.push(Node::Element(e));
                     }
                 }
                 _ => {
@@ -1427,6 +1797,7 @@ impl Settler<'_> {
                 let goes = child_mut(&mut e, "w:trPr")
                     .is_some_and(|props| self.marks(props, &["w:ins", "w:del"]));
                 if goes {
+                    self.rows += 1;
                     if let Some(n) = e.attr(ROW).and_then(|n| n.parse().ok()) {
                         out.push(gone(ROW, n));
                     }
@@ -1446,7 +1817,11 @@ impl Settler<'_> {
                 }
             }
             "w:tbl" => {
+                let rows = self.rows;
                 self.within(&mut e);
+                if self.rows > rows {
+                    start_joins(&mut e);
+                }
                 let left = e.elements().any(|c| c.name != GONE && Level::Rows.holds(c));
                 if left {
                     out.push(Node::Element(e));
@@ -1459,19 +1834,37 @@ impl Settler<'_> {
                 }
             }
             "w:sdt" => {
-                let full = |e: &Element| {
-                    e.child("w:sdtContent")
-                        .is_some_and(|c| c.elements().any(|c| c.name != GONE))
-                };
-                let was = full(&e);
+                let full = |e: &Element| e.child("w:sdtContent").is_some_and(holds_any);
+                let (was, found) = (full(&e), self.found);
                 self.within(&mut e);
-                if full(&e) || !was {
+                let unwrap = e.attr(UNWRAP).is_some();
+                e.attrs.retain(|(k, _)| k != UNWRAP);
+                if !unwrap && (full(&e) || !was) {
+                    if self.found > found {
+                        tick(&mut e);
+                        last_choice(&mut e);
+                        self.prompt(&mut e);
+                    }
                     out.push(Node::Element(e));
-                } else if let Some(inner) = e.child("w:sdtContent") {
+                } else if let Some(inner) = child_mut(&mut e, "w:sdtContent") {
                     // The places that went with it are remembered.
-                    out.extend(inner.children.iter().cloned());
+                    out.append(&mut inner.children);
                 }
             }
+            name if shell(name) => {
+                let was = holds_any(&e);
+                self.within(&mut e);
+                let unwrap = e.attr(UNWRAP).is_some();
+                e.attrs.retain(|(k, _)| k != UNWRAP);
+                if unwrap || was && !holds_any(&e) {
+                    out.extend(e.children.into_iter().filter(|n| {
+                        el(n).is_some_and(|c| mark(&c.name) || !beside(&c.name) || c.name == GONE)
+                    }));
+                } else {
+                    out.push(Node::Element(e));
+                }
+            }
+            "w:numberingChange" if self.mine(&e) => self.found += 1,
             "w:moveFromRangeStart"
             | "w:moveToRangeStart"
             | "w:customXmlInsRangeStart"
@@ -1480,6 +1873,7 @@ impl Settler<'_> {
             | "w:customXmlMoveToRangeStart"
                 if self.mine(&e) =>
             {
+                self.found += usize::from(control_range(&e.name).is_some());
                 self.ranges
                     .extend(e.attr("w:id").map(|id| id.trim().to_owned()));
             }
@@ -1491,15 +1885,100 @@ impl Settler<'_> {
             }
             "w:tblGrid" => {
                 // Says neither who nor when.
-                if self.author.is_none() && self.active {
+                if self.author.is_none_or(str::is_empty)
+                    && self.active
+                    && let Some(change) = e.child("w:tblGridChange").cloned()
+                {
+                    self.found += 1;
                     e.children
                         .retain(|n| el(n).is_none_or(|c| c.name != "w:tblGridChange"));
+                    if !self.accept
+                        && let Some(old) = change.child("w:tblGrid").filter(|g| holds_any(g))
+                    {
+                        e.children.clone_from(&old.children);
+                    }
                 }
                 out.push(Node::Element(e));
             }
             _ => {
                 self.within(&mut e);
                 out.push(Node::Element(e));
+            }
+        }
+    }
+}
+
+impl Settler<'_> {
+    /// A control that shows its prompt again is an empty one again.
+    fn prompt(&self, sdt: &mut Element) {
+        let Some(pr) = sdt.child("w:sdtPr") else {
+            return;
+        };
+        if pr.child("w:showingPlcHdr").is_some() || pr.child("w14:checkbox").is_some() {
+            return;
+        }
+        let name = pr
+            .child("w:placeholder")
+            .and_then(|p| p.child("w:docPart"))
+            .and_then(|d| d.attr("w:val"));
+        let Some((text, styles)) = sdt.child("w:sdtContent").map(seen_text) else {
+            return;
+        };
+        let known = name
+            .and_then(|n| self.prompts.texts.get(n))
+            .is_some_and(|prompt| *prompt == text);
+        let styled = !styles.is_empty()
+            && styles
+                .iter()
+                .all(|s| s.is_some_and(|s| self.prompts.styles.contains(s)));
+        if text.is_empty() || !known && !styled {
+            return;
+        }
+        if let Some(pr) = child_mut(sdt, "w:sdtPr") {
+            let to = pr
+                .children
+                .iter()
+                .rposition(|n| {
+                    el(n).is_some_and(|e| {
+                        matches!(
+                            e.name.as_str(),
+                            "w:rPr"
+                                | "w:alias"
+                                | "w:tag"
+                                | "w:id"
+                                | "w:lock"
+                                | "w:placeholder"
+                                | "w:temporary"
+                        )
+                    })
+                })
+                .map_or(0, |i| i + 1);
+            pr.children.insert(to, empty("w:showingPlcHdr"));
+        }
+    }
+}
+
+/// Lets a choice remember the value that belongs to what it shows.
+fn last_choice(sdt: &mut Element) {
+    let Some(pr) = sdt.child("w:sdtPr") else {
+        return;
+    };
+    let shown = sdt
+        .child("w:sdtContent")
+        .map(|c| seen_text(c).0)
+        .unwrap_or_default();
+    let value = crate::places::choices(pr)
+        .into_iter()
+        .find(|(name, _)| *name == shown)
+        .map(|(_, value)| value);
+    let Some(pr) = child_mut(sdt, "w:sdtPr") else {
+        return;
+    };
+    for list in pr.children.iter_mut().filter_map(el_mut) {
+        if matches!(list.name.as_str(), "w:dropDownList" | "w:comboBox") {
+            list.attrs.retain(|(k, _)| k != "w:lastValue");
+            if let Some(value) = &value {
+                set_attr(list, "w:lastValue", value.clone());
             }
         }
     }
@@ -1515,73 +1994,164 @@ fn props_beside(props: &str, name: &str) -> bool {
     }
 }
 
+/// What stood in paragraphs whose end went: it belongs to the next one.
+struct Carry {
+    /// The last of them, with nothing but its properties.
+    last: Element,
+    held: Vec<Node>,
+    /// Where it is said that the last one went.
+    place: Option<usize>,
+}
+
 /// Puts what is left of paragraphs that went where no paragraph follows.
-fn flush(carry: &mut Option<(Element, Vec<Node>)>, out: &mut Vec<Node>) {
-    let Some((mut p, held)) = carry.take() else {
+fn flush(carry: &mut Option<Carry>, out: &mut Vec<Node>) {
+    let Some(carry) = carry.take() else {
         return;
     };
-    if held.iter().filter_map(el).all(|e| mark(&e.name)) {
-        out.extend(held);
+    let nothing = |e: &Element| {
+        mark(&e.name)
+            || e.name == "w:proofErr"
+            || e.name.ends_with("RangeStart")
+            || e.name.ends_with("RangeEnd")
+    };
+    if carry.held.iter().filter_map(el).all(nothing) {
+        let marks = carry.held.into_iter();
+        out.extend(marks.filter(|n| el(n).is_some_and(|e| e.name != "w:proofErr")));
         return;
     }
-    p.children
-        .retain(|n| el(n).is_some_and(|e| e.name == "w:pPr"));
-    p.children.extend(held);
+    let mut p = carry.last;
+    p.children.extend(carry.held);
     // It is there again.
-    if let Some(at) = out
-        .iter()
-        .rposition(|n| el(n).is_some_and(|e| e.name == GONE && e.attr(BLOCK) == p.attr(BLOCK)))
-    {
+    if let Some(at) = carry.place.filter(|at| *at < out.len()) {
         out.remove(at);
     }
     out.push(Node::Element(p));
 }
 
+/// The cells that go on with a join have one above them again in which it
+/// starts, if that one went with its row.
+fn start_joins(table: &mut Element) {
+    fn rows<'e>(e: &'e mut Element, out: &mut Vec<&'e mut Element>) {
+        for child in e.children.iter_mut().filter_map(el_mut) {
+            match child.name.as_str() {
+                "w:tr" => out.push(child),
+                name if wrapper(name) => rows(child, out),
+                _ => {}
+            }
+        }
+    }
+    let mut all = Vec::new();
+    rows(table, &mut all);
+    let mut above = BTreeSet::new();
+    for row in all {
+        above = crate::places::go_on(row, &above);
+    }
+}
+
+/// What a range of moved text is called, and its number.
+fn range_name(e: &Element) -> String {
+    e.attr("w:name").unwrap_or_default().trim().to_owned()
+}
+
+fn range_id(e: &Element) -> String {
+    e.attr("w:id").unwrap_or_default().trim().to_owned()
+}
+
+/// Marks all that belongs to the moves with these names.
+fn pair_moves(e: &mut Element, open: &mut BTreeSet<String>, names: &BTreeSet<String>) {
+    for child in e.children.iter_mut().filter_map(el_mut) {
+        match child.name.as_str() {
+            "w:moveFromRangeStart" | "w:moveToRangeStart" if names.contains(&range_name(child)) => {
+                open.insert(range_id(child));
+                set_attr(child, PAIRED, "1".into());
+            }
+            "w:moveFromRangeEnd" | "w:moveToRangeEnd" => {
+                open.remove(&range_id(child));
+            }
+            "w:moveFrom" | "w:moveTo" if !open.is_empty() => {
+                set_attr(child, PAIRED, "1".into());
+            }
+            _ => {}
+        }
+        pair_moves(child, open, names);
+    }
+}
+
 /// Makes deleted text usual text again.
 fn undelete(e: &mut Element) {
-    crate::template::each_mut(e, &mut |e| match e.name.as_str() {
+    match e.name.as_str() {
         "w:delText" => e.name = "w:t".into(),
         "w:delInstrText" => e.name = "w:instrText".into(),
+        // What somebody else has deleted stays so.
+        "w:del" | "w:moveFrom" => return,
         _ => {}
-    });
+    }
+    e.children.iter_mut().filter_map(el_mut).for_each(undelete);
 }
+
+/// What settling leaves to be done at the end: the parts in which changes
+/// were settled, with the numbers of the ranges that began there.
+pub(crate) type Settled = BTreeMap<usize, BTreeSet<String>>;
 
 /// Accepts or rejects tracked changes of the file.
 pub(crate) fn settle(
     stories: &mut [Story],
     how: &Settle,
     part: Option<usize>,
+    prompts: &Prompts,
+    deadline: Option<Instant>,
+    settled: &mut Settled,
 ) -> Result<(), Trouble> {
     let mut found = 0;
     for (i, story) in stories.iter_mut().enumerate() {
         if part.is_some_and(|part| part != i) {
             continue;
         }
+        let block = how.block.map(|b| b.to_string());
         let mut settler = Settler {
             accept: how.accept,
             author: how.author.as_deref().map(str::trim),
-            block: how.block.map(|b| b.to_string()),
-            active: how.block.is_none(),
+            active: block.is_none(),
+            block,
             found: 0,
             ranges: BTreeSet::new(),
+            moves: false,
+            rows: 0,
+            prompts,
+            deadline,
+            steps: 0,
+            late: false,
         };
+        // Whether the part, or the block in it, holds something special.
+        let held = match settler.block.as_deref() {
+            Some(block) => crate::places::with_mark(&story.root, BLOCK, block),
+            None => Some(&story.root),
+        };
+        let (mut moves, mut controls) = (false, false);
+        let mut stack: Vec<&Element> = held.into_iter().collect();
+        while let Some(e) = stack.pop() {
+            moves |= matches!(e.name.as_str(), "w:moveFrom" | "w:moveTo");
+            controls |= control_range(&e.name).is_some();
+            stack.extend(e.elements());
+        }
+        if moves && settler.block.is_some() {
+            let mut names = BTreeSet::new();
+            settler.moved(&story.root, &mut BTreeMap::new(), &mut names);
+            settler.moves = !names.is_empty();
+            if settler.moves {
+                pair_moves(&mut story.root, &mut BTreeSet::new(), &names);
+            }
+        }
+        if controls {
+            settler.controls(&mut story.root, &mut BTreeMap::new());
+        }
         settler.within(&mut story.root);
-        if !settler.ranges.is_empty() {
-            let ranges = settler.ranges;
-            crate::template::each_mut(&mut story.root, &mut |e| {
-                e.children.retain(|n| {
-                    el(n).is_none_or(|c| {
-                        !(c.name.ends_with("RangeEnd")
-                            && (c.name.starts_with("w:move") || c.name.starts_with("w:customXml"))
-                            && c.attr("w:id").is_some_and(|id| ranges.contains(id.trim())))
-                    })
-                });
-            });
+        if settler.late {
+            return Err(Trouble::new("changing the file takes too long"));
         }
         if settler.found > 0 {
             story.touched = true;
-            unused_comments(&mut story.root);
-            ticks(&mut story.root);
+            settled.entry(i).or_default().extend(settler.ranges);
         }
         found += settler.found;
     }
@@ -1626,47 +2196,102 @@ pub(crate) fn settle(
     ))
 }
 
-/// Lets every checkbox hold the state its sign shows: a change marks only
-/// the sign.
-fn ticks(root: &mut Element) {
-    crate::template::each_mut(root, &mut |sdt| {
-        let Some(checkbox) = sdt
-            .child("w:sdtPr")
-            .filter(|_| sdt.name == "w:sdt")
-            .and_then(|pr| pr.child("w14:checkbox"))
-        else {
-            return;
+/// Does what settling has left for the end.
+pub(crate) fn finish(stories: &mut [Story], settled: &mut Settled) {
+    for (i, ranges) in std::mem::take(settled) {
+        let Some(story) = stories.get_mut(i) else {
+            continue;
         };
-        let shown: String = sdt
-            .child("w:sdtContent")
-            .map(|c| c.descendants("w:t").into_iter().map(text_of).collect())
-            .unwrap_or_default();
-        let is = |state: &str| {
-            checkbox
-                .child(state)
-                .and_then(|s| s.attr("w14:val"))
-                .and_then(|v| u32::from_str_radix(v, 16).ok())
-                .and_then(char::from_u32)
-                .is_some_and(|c| shown.trim() == c.to_string())
-        };
-        let on = is("w14:checkedState");
-        if on == is("w14:uncheckedState") {
-            return;
+        if !ranges.is_empty() {
+            crate::template::each_mut(&mut story.root, &mut |e| {
+                e.children.retain(|n| {
+                    el(n).is_none_or(|c| {
+                        !(c.name.ends_with("RangeEnd")
+                            && (c.name.starts_with("w:move") || c.name.starts_with("w:customXml"))
+                            && ranges.contains(&range_id(c)))
+                    })
+                });
+            });
         }
-        let state = sdt
-            .children
-            .iter_mut()
-            .filter_map(el_mut)
-            .find(|c| c.name == "w:sdtPr")
-            .into_iter()
-            .flat_map(|pr| pr.children.iter_mut().filter_map(el_mut))
-            .filter(|c| c.name == "w14:checkbox")
-            .flat_map(|c| c.children.iter_mut().filter_map(el_mut))
-            .find(|c| c.name == "w14:checked");
-        if let Some(state) = state {
-            state.attrs = vec![("w14:val".into(), u8::from(on).to_string())];
+        unused_comments(&mut story.root);
+        empty_targets(&mut story.root);
+    }
+}
+
+/// Takes out the bookmarks of a table of contents that stand around
+/// nothing: their headings went.
+fn empty_targets(root: &mut Element) {
+    crate::template::each_mut(root, &mut |e| {
+        let list = &e.children;
+        let mut goes = BTreeSet::new();
+        for (i, start) in list.iter().enumerate() {
+            let Some(start) = el(start).filter(|s| {
+                s.name == "w:bookmarkStart"
+                    && s.attr("w:name").is_some_and(|n| n.starts_with("_Toc"))
+            }) else {
+                continue;
+            };
+            let end = list[i + 1..]
+                .iter()
+                .take_while(|n| el(n).is_some_and(|c| mark(&c.name)))
+                .position(|n| {
+                    el(n).is_some_and(|c| {
+                        c.name == "w:bookmarkEnd" && range_id(c) == range_id(start)
+                    })
+                });
+            if let Some(end) = end {
+                goes.extend([i, i + 1 + end]);
+            }
+        }
+        if !goes.is_empty() {
+            let mut i = 0;
+            e.children.retain(|_| {
+                i += 1;
+                !goes.contains(&(i - 1))
+            });
         }
     });
+}
+
+/// Lets a checkbox hold the state its sign shows: a change marks only the
+/// sign.
+fn tick(sdt: &mut Element) {
+    let Some(checkbox) = sdt
+        .child("w:sdtPr")
+        .filter(|_| sdt.name == "w:sdt")
+        .and_then(|pr| pr.child("w14:checkbox"))
+    else {
+        return;
+    };
+    let shown: String = sdt
+        .child("w:sdtContent")
+        .map(|c| c.descendants("w:t").into_iter().map(text_of).collect())
+        .unwrap_or_default();
+    let is = |state: &str| {
+        checkbox
+            .child(state)
+            .and_then(|s| s.attr("w14:val"))
+            .and_then(|v| u32::from_str_radix(v, 16).ok())
+            .and_then(char::from_u32)
+            .is_some_and(|c| shown.trim() == c.to_string())
+    };
+    let on = is("w14:checkedState");
+    if on == is("w14:uncheckedState") {
+        return;
+    }
+    let state = sdt
+        .children
+        .iter_mut()
+        .filter_map(el_mut)
+        .find(|c| c.name == "w:sdtPr")
+        .into_iter()
+        .flat_map(|pr| pr.children.iter_mut().filter_map(el_mut))
+        .filter(|c| c.name == "w14:checkbox")
+        .flat_map(|c| c.children.iter_mut().filter_map(el_mut))
+        .find(|c| c.name == "w14:checked");
+    if let Some(state) = state {
+        state.attrs = vec![("w14:val".into(), u8::from(on).to_string())];
+    }
 }
 
 /// Takes out the marks of comments whose sign went with a text.
@@ -1709,8 +2334,13 @@ fn change_kind(name: &str) -> Option<&'static str> {
         "w:del" | "w:cellDel" => "deleted",
         "w:moveFrom" => "moved_away",
         "w:moveTo" => "moved_here",
-        "w:rPrChange" | "w:pPrChange" | "w:sectPrChange" | "w:tblPrChange" | "w:tblPrExChange"
-        | "w:trPrChange" | "w:tcPrChange" | "w:cellMerge" => "formatted",
+        "w:customXmlInsRangeStart" => "inserted",
+        "w:customXmlDelRangeStart" => "deleted",
+        "w:customXmlMoveFromRangeStart" => "moved_away",
+        "w:customXmlMoveToRangeStart" => "moved_here",
+        "w:numberingChange" | "w:tblGridChange" | "w:rPrChange" | "w:pPrChange"
+        | "w:sectPrChange" | "w:tblPrChange" | "w:tblPrExChange" | "w:trPrChange"
+        | "w:tcPrChange" | "w:cellMerge" => "formatted",
         _ => return None,
     })
 }
@@ -1726,8 +2356,15 @@ pub(crate) fn describe(stories: &[Story], most: usize) -> (Vec<Value>, usize) {
         text: String,
     }
     fn walk<'s>(e: &'s Element, place: &'s str, block: Option<usize>, out: &mut Vec<Found<'s>>) {
-        for child in e.elements() {
-            if let Some(kind) = change_kind(&child.name) {
+        let mut beside = e.elements().peekable();
+        while let Some(child) = beside.next() {
+            // What was added or taken out in a range like this is the
+            // control that begins in it, not what it holds.
+            let control = control_range(&child.name).is_some();
+            let begins = beside.peek().is_some_and(|next| {
+                next.name != "w:sdtContent" && wrapper(&next.name) || next.name == "w:smartTag"
+            });
+            if let Some(kind) = change_kind(&child.name).filter(|_| !control || begins) {
                 let author = child.attr("w:author").unwrap_or_default();
                 let date = child.attr("w:date").unwrap_or_default();
                 let mut text = String::new();

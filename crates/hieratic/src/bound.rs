@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::edit::{limits, text_of};
+use crate::edit::{Trouble, limits, text_of};
 use crate::places::{Story, child_mut, choices, control_kind, el_mut, set_control};
 use crate::template::{rels_of, resolve};
 use crate::xml::{self, Element, Node};
@@ -33,6 +33,9 @@ enum Key {
     Words(String),
 }
 
+/// The text a control shows, or nothing while it shows its prompt.
+type Shown = Option<String>;
+
 type Named = BTreeMap<(usize, Vec<usize>, String), Vec<usize>>;
 
 /// The stored values of a file, and what its controls showed before it was
@@ -41,7 +44,7 @@ pub(crate) struct Bound {
     parts: Vec<Part>,
     /// The stores by their name.
     ids: BTreeMap<String, Option<usize>>,
-    before: BTreeMap<Key, BTreeSet<String>>,
+    before: BTreeMap<Key, BTreeSet<Shown>>,
     /// Which children of an element have a name, by the store, the way to
     /// the element, and the name with what its short name stands for.
     named: RefCell<Named>,
@@ -49,8 +52,8 @@ pub(crate) struct Bound {
 
 fn binding(sdt: &Element) -> Option<&Element> {
     let pr = sdt.child("w:sdtPr").filter(|_| sdt.name == "w:sdt")?;
-    // Parts that repeat show no value of their own, and a prompt is none.
-    if pr.child("w15:repeatingSection").is_some() || pr.child("w:showingPlcHdr").is_some() {
+    // Parts that repeat show no value of their own.
+    if pr.child("w15:repeatingSection").is_some() {
         return None;
     }
     pr.child("w:dataBinding").or(pr.child("w15:dataBinding"))
@@ -70,7 +73,8 @@ fn each<'a>(stories: &'a [Story], f: &mut impl FnMut(&'a Element, &'a Element)) 
 }
 
 /// The text a control shows, without what a tracked change has deleted.
-fn shown(sdt: &Element) -> String {
+/// Its prompt is none.
+fn shown(sdt: &Element) -> Shown {
     fn read(e: &Element, out: &mut String, paragraphs: &mut usize) {
         for c in e.elements() {
             match c.name.as_str() {
@@ -94,7 +98,10 @@ fn shown(sdt: &Element) -> String {
     if let Some(content) = sdt.child("w:sdtContent") {
         read(content, &mut out, &mut 0);
     }
-    out
+    let waits = sdt
+        .child("w:sdtPr")
+        .is_some_and(|pr| pr.child("w:showingPlcHdr").is_some());
+    (!waits).then_some(out)
 }
 
 /// What is to be stored for a control that shows `text`, if that can be
@@ -280,7 +287,7 @@ impl Bound {
                 .and_modify(|known| *known = None)
                 .or_insert(part);
         }
-        let mut before: BTreeMap<Key, BTreeSet<String>> = BTreeMap::new();
+        let mut before: BTreeMap<Key, BTreeSet<Shown>> = BTreeMap::new();
         each(stories, &mut |sdt, b| {
             before.entry(out.key(b)).or_default().insert(shown(sdt));
         });
@@ -394,15 +401,17 @@ impl Bound {
     /// Stores what the changed controls show now, and shows it at the other
     /// places with the same value. A control whose text cannot be stored,
     /// or that shows another text than one beside it with the same value,
-    /// goes on without the store, so that its text stays.
+    /// goes on without the store, so that its text stays. `charge` counts
+    /// the text that is put into the other places.
     pub(crate) fn keep(
         mut self,
         stories: &mut [Story],
         changed_parts: &mut BTreeMap<String, Vec<u8>>,
-    ) {
+        charge: &mut dyn FnMut(usize) -> Result<(), Trouble>,
+    ) -> Result<(), Trouble> {
         // What the changed controls of each value show, and what that is
         // in the store.
-        let mut news: BTreeMap<Key, BTreeSet<(String, Option<String>)>> = BTreeMap::new();
+        let mut news: BTreeMap<Key, BTreeSet<(Shown, Option<String>)>> = BTreeMap::new();
         let mut all = true;
         each(stories, &mut |sdt, b| {
             let text = shown(sdt);
@@ -412,15 +421,18 @@ impl Bound {
             }
             all = false;
             let value = match &key {
-                Key::Place(place) => stored(sdt, &text, &self.value(place)),
+                // An empty control belongs to an empty value.
+                Key::Place(place) => text.as_ref().map_or(Some(String::new()), |text| {
+                    stored(sdt, text, &self.value(place))
+                }),
                 Key::Words(_) => None,
             };
             news.entry(key).or_default().insert((text, value));
         });
         if all {
-            return;
+            return Ok(());
         }
-        let mut fits: BTreeMap<Key, String> = BTreeMap::new();
+        let mut fits: BTreeMap<Key, Shown> = BTreeMap::new();
         for (key, texts) in &news {
             let values: BTreeSet<&Option<String>> = texts.iter().map(|(_, v)| v).collect();
             if let (Key::Place(place), [Some(value)]) =
@@ -437,6 +449,7 @@ impl Bound {
                 self.set(place, String::new());
             }
         }
+        let mut full = Ok(());
         for story in stories.iter_mut() {
             let mut touched = false;
             crate::template::each_mut(&mut story.root, &mut |sdt| {
@@ -448,6 +461,13 @@ impl Bound {
                 match fits.get(&key) {
                     Some(_) if is_new => {}
                     Some(text) => {
+                        let text = text.as_deref().unwrap_or_default();
+                        if full.is_ok() {
+                            full = charge(text.len());
+                        }
+                        if full.is_err() {
+                            return;
+                        }
                         // Another kind of control may not take the text;
                         // Word brings it in line when it opens the file.
                         touched |= set_control(sdt, "", Some(text), None).is_ok();
@@ -468,11 +488,13 @@ impl Bound {
             });
             story.touched |= touched;
         }
+        full?;
         for part in self.parts.into_iter().filter(|p| p.changed) {
             let mut text = String::from(xml::DECLARATION);
             part.root.write(&mut text);
             changed_parts.insert(part.name, text.into_bytes());
         }
+        Ok(())
     }
 }
 

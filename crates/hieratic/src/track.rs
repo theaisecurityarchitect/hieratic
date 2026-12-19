@@ -281,10 +281,10 @@ fn paragraph(p: &mut Element, mark: &Mark, id: &mut impl FnMut() -> u32) {
     end_mark(p, mark, id());
 }
 
-/// Marks the end of a paragraph as added or taken out.
-pub(crate) fn end_mark(p: &mut Element, mark: &Mark, id: u32) {
+/// The look of the sign at the end of a paragraph, new if it has none.
+pub(crate) fn sign_props(p: &mut Element) -> &mut Element {
     let props = child_at(p, "w:pPr", |_| 0);
-    let look = child_at(props, "w:rPr", |props| {
+    child_at(props, "w:rPr", |props| {
         props
             .children
             .iter()
@@ -292,7 +292,12 @@ pub(crate) fn end_mark(p: &mut Element, mark: &Mark, id: u32) {
                 matches!(n, Node::Element(e) if matches!(e.name.as_str(), "w:sectPr" | "w:pPrChange"))
             })
             .unwrap_or(props.children.len())
-    });
+    })
+}
+
+/// Marks the end of a paragraph as added or taken out.
+pub(crate) fn end_mark(p: &mut Element, mark: &Mark, id: u32) {
+    let look = sign_props(p);
     let new = mark.element(id, Vec::new());
     let has =
         |name: &str| matches!(look.children.first(), Some(Node::Element(e)) if e.name == name);
@@ -310,14 +315,80 @@ pub fn row(tr: &mut Element, mark: &Mark, id: &mut impl FnMut() -> u32) {
     let props = child_at(tr, "w:trPr", |tr| {
         usize::from(matches!(tr.children.first(), Some(Node::Element(e)) if e.name == "w:tblPrEx"))
     });
+    let name = if mark.deleted { "w:del" } else { "w:ins" };
+    // Somebody has marked it so already: a row says it once.
+    if props.child(name).is_some() {
+        return;
+    }
+    // That it was added comes before that it was taken out.
     let end = props
         .children
         .iter()
-        .position(|n| matches!(n, Node::Element(e) if e.name == "w:trPrChange"))
+        .position(|n| {
+            matches!(n, Node::Element(e) if e.name == "w:trPrChange"
+                || !mark.deleted && e.name == "w:del")
+        })
         .unwrap_or(props.children.len());
     props
         .children
         .insert(end, Node::Element(mark.element(id(), Vec::new())));
+}
+
+/// Makes the text of a run deleted text, also in the reading aids in it.
+fn delete_text(run: &mut Element) {
+    for n in &mut run.children {
+        if let Node::Element(t) = n {
+            match t.name.as_str() {
+                "w:t" => t.name = "w:delText".into(),
+                "w:instrText" => t.name = "w:delInstrText".into(),
+                "w:ruby" | "w:rt" | "w:rubyBase" | "w:r" => delete_text(t),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A field that is one element, as the runs of a full one: only these can
+/// be marked as a whole.
+fn full_field(mut field: Element) -> Vec<Node> {
+    let run = |children| {
+        Node::Element(Element {
+            name: "w:r".into(),
+            attrs: Vec::new(),
+            children,
+        })
+    };
+    let sign = |kind: &str| Element {
+        name: "w:fldChar".into(),
+        attrs: vec![("w:fldCharType".into(), kind.into())],
+        children: Vec::new(),
+    };
+    let mut begin = sign("begin");
+    let mut words = String::new();
+    for (key, value) in std::mem::take(&mut field.attrs) {
+        match key.as_str() {
+            "w:instr" => words = value,
+            "w:dirty" | "w:fldLock" => begin.attrs.push((key, value)),
+            _ => {}
+        }
+    }
+    let (data, shown): (Vec<Node>, Vec<Node>) = field
+        .children
+        .into_iter()
+        .partition(|n| matches!(n, Node::Element(e) if e.name == "w:fldData"));
+    begin.children = data;
+    let mut instr = crate::edit::new_text(&words);
+    if let Node::Element(e) = &mut instr {
+        e.name = "w:instrText".into();
+    }
+    let mut out = vec![
+        run(vec![Node::Element(begin)]),
+        run(vec![instr]),
+        run(vec![Node::Element(sign("separate"))]),
+    ];
+    out.extend(shown);
+    out.push(run(vec![Node::Element(sign("end"))]));
+    out
 }
 
 /// The child with this name; a new one at the place `at` gives if there is
@@ -352,7 +423,11 @@ pub(crate) fn child_at<'e>(
 pub(crate) fn runs(children: Vec<Node>, mark: &Mark, id: &mut impl FnMut() -> u32) -> Vec<Node> {
     let mut out = Vec::with_capacity(children.len());
     let mut open: Vec<Node> = Vec::new();
-    for node in children {
+    let full = children.into_iter().flat_map(|node| match node {
+        Node::Element(e) if e.name == "w:fldSimple" => full_field(e),
+        node => vec![node],
+    });
+    for node in full {
         let Node::Element(mut e) = node else {
             out.push(node);
             continue;
@@ -369,22 +444,21 @@ pub(crate) fn runs(children: Vec<Node>, mark: &Mark, id: &mut impl FnMut() -> u3
             _ if number => {}
             "w:r" | "m:oMath" | "m:oMathPara" => {
                 if mark.deleted {
-                    for n in &mut e.children {
-                        if let Node::Element(t) = n {
-                            match t.name.as_str() {
-                                "w:t" => t.name = "w:delText".into(),
-                                "w:instrText" => t.name = "w:delInstrText".into(),
-                                _ => {}
-                            }
-                        }
-                    }
+                    delete_text(&mut e);
                 }
                 open.push(Node::Element(e));
                 continue;
             }
+            // New content may hold what is taken out of it at once.
+            "w:del" | "w:moveFrom" if !mark.deleted => {
+                open.push(Node::Element(e));
+                continue;
+            }
+            // Added is added, whoever says so.
+            "w:ins" | "w:moveTo" if !mark.deleted => {}
             // What somebody has added can be taken out again.
-            "w:hyperlink" | "w:sdt" | "w:sdtContent" | "w:smartTag" | "w:fldSimple"
-            | "w:customXml" | "w:ins" | "w:moveTo" | "w:dir" | "w:bdo" => {
+            "w:hyperlink" | "w:sdt" | "w:sdtContent" | "w:smartTag" | "w:customXml" | "w:ins"
+            | "w:moveTo" | "w:dir" | "w:bdo" => {
                 let inner = std::mem::take(&mut e.children);
                 e.children = runs(inner, mark, id);
             }

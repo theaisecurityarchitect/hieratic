@@ -997,22 +997,72 @@ fn join_merges(row: &mut Element, merges: &[(usize, usize)]) -> Result<(), usize
                 cell.children.insert(0, empty("w:tcPr"));
             }
             if let Some(tcpr) = child_mut(cell, "w:tcPr") {
-                let to = tcpr
-                    .children
-                    .iter()
-                    .rposition(|n| {
-                        matches!(n, Node::Element(e) if matches!(
-                            e.name.as_str(),
-                            "w:cnfStyle" | "w:tcW" | "w:gridSpan" | "w:hMerge"
-                        ))
-                    })
-                    .map_or(0, |i| i + 1);
-                tcpr.children.insert(to, empty("w:vMerge"));
+                put_merge(tcpr, false);
             }
         }
         col = col.saturating_add(wide);
     }
     Ok(())
+}
+
+/// Makes a cell part of some joined downwards, or the first of them.
+pub(crate) fn put_merge(tcpr: &mut Element, first: bool) {
+    let to = tcpr
+        .children
+        .iter()
+        .rposition(|n| {
+            matches!(n, Node::Element(e) if matches!(
+                e.name.as_str(),
+                "w:cnfStyle" | "w:tcW" | "w:gridSpan" | "w:hMerge"
+            ))
+        })
+        .map_or(0, |i| i + 1);
+    let mut merge = Element {
+        name: "w:vMerge".into(),
+        ..Element::default()
+    };
+    if first {
+        set_attr(&mut merge, "w:val", "restart".into());
+    }
+    tcpr.children.insert(to, Node::Element(merge));
+}
+
+/// Lets the cells of a row that go on with a join start it where the row
+/// above has none. Takes and gives the columns in which there is one.
+pub(crate) fn go_on(row: &mut Element, above: &BTreeSet<usize>) -> BTreeSet<usize> {
+    let mut joined = BTreeSet::new();
+    let mut col = grid_before(row);
+    let mut found = Vec::new();
+    cells_mut(row, &mut found);
+    for cell in found {
+        let wide = span(cell.child("w:tcPr"));
+        if let Some(merge) =
+            child_mut(cell, "w:tcPr").and_then(|props| child_mut(props, "w:vMerge"))
+        {
+            if merge.attr("w:val") != Some("restart") && !above.contains(&col) {
+                set_attr(merge, "w:val", "restart".into());
+            }
+            joined.insert(col);
+        }
+        col = col.saturating_add(wide);
+    }
+    joined
+}
+
+/// The element that carries a mark, looked for where blocks stand.
+pub(crate) fn with_mark<'e>(root: &'e Element, key: &str, value: &str) -> Option<&'e Element> {
+    let mut stack = vec![blocks_of(root)?];
+    while let Some(e) = stack.pop() {
+        for child in e.elements() {
+            if child.attr(key) == Some(value) {
+                return Some(child);
+            }
+            if wrapper(&child.name) {
+                stack.push(child);
+            }
+        }
+    }
+    None
 }
 
 fn grid_before(row: &Element) -> usize {
@@ -1095,6 +1145,10 @@ pub(crate) struct Places {
     /// The part each piece was made for: its pictures and links belong to
     /// that part.
     pub targets: Vec<usize>,
+    /// What tells an empty control.
+    pub prompts: crate::revision::Prompts,
+    /// What accepting and rejecting left to be done.
+    settled: crate::revision::Settled,
 }
 
 impl Places {
@@ -1109,6 +1163,15 @@ impl Places {
             deadline,
             pieces: Vec::new(),
             targets: Vec::new(),
+            prompts: crate::revision::Prompts::default(),
+            settled: crate::revision::Settled::new(),
+        }
+    }
+
+    /// Ends the accepting and rejecting that came before another change.
+    pub fn settled(&mut self, stories: &mut [Story]) {
+        if !self.settled.is_empty() {
+            crate::revision::finish(stories, &mut self.settled);
         }
     }
 
@@ -1207,7 +1270,7 @@ impl Places {
         }
     }
 
-    fn charge(&mut self, nodes: usize, bytes: usize) -> Result<(), Trouble> {
+    pub(crate) fn charge(&mut self, nodes: usize, bytes: usize) -> Result<(), Trouble> {
         if nodes > self.nodes || bytes > self.bytes {
             return Err(Trouble::new("the changes add more than a file may hold"));
         }
@@ -1343,7 +1406,14 @@ impl Places {
                         return Err(was_removed(&format!("block {block}")));
                     }
                 }
-                crate::revision::settle(stories, how, part)
+                crate::revision::settle(
+                    stories,
+                    how,
+                    part,
+                    &self.prompts,
+                    self.deadline,
+                    &mut self.settled,
+                )
             }
             Step::Bookmark { name, text } => {
                 self.charge(8, text.len())?;

@@ -6941,7 +6941,12 @@ impl Decode for Changes {
                 }
                 let mut author = None;
                 read("author", cx, &mut |v, cx| {
-                    author = change_name(v, "the name of somebody who changed the file", cx);
+                    // Some changes do not say who made them.
+                    author = if v.as_str() == Some("") {
+                        Some(String::new())
+                    } else {
+                        change_name(v, "the name of somebody who changed the file", cx)
+                    };
                 });
                 // Which of the forms it is, by the place it names, and
                 // the keys that go with it.

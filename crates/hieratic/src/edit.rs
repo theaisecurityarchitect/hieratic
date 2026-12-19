@@ -1168,7 +1168,14 @@ impl<'d> Filler<'d> {
                     i += 1;
                 }
                 _ => {
-                    out.push(Node::Element(self.other(e.clone())));
+                    let filled = self.other(e.clone());
+                    // So does a control with nothing left in it.
+                    if !(crate::places::wrapper(&e.name)
+                        && holds_blocks(e)
+                        && !holds_blocks(&filled))
+                    {
+                        out.push(Node::Element(filled));
+                    }
                     i += 1;
                 }
             }
@@ -1828,6 +1835,14 @@ fn asks(sdt: &Element) -> bool {
             .any(|t| text_of(t).contains("{{"))
 }
 
+/// Whether an element has paragraphs or tables in it, also within controls.
+fn holds_blocks(e: &Element) -> bool {
+    e.elements().any(|c| {
+        matches!(c.name.as_str(), "w:p" | "w:tbl")
+            || crate::places::wrapper(&c.name) && holds_blocks(c)
+    })
+}
+
 /// What the data put into a control is its text and not its prompt any
 /// more, and looks so.
 fn answered(sdt: &mut Element) {
@@ -1900,6 +1915,14 @@ fn fill_story(filler: &mut Filler, root: &mut Element) {
                 Node::Element(mut body) if body.name == "w:body" => {
                     let inner = std::mem::take(&mut body.children);
                     body.children = filler.blocks(inner);
+                    // The last section stands behind the text.
+                    let section = body
+                        .children
+                        .iter()
+                        .rposition(|n| matches!(n, Node::Element(e) if e.name == "w:sectPr"));
+                    let rest = section.map(|at| body.children.split_off(at));
+                    end_with_paragraph(&mut body.children);
+                    body.children.extend(rest.unwrap_or_default());
                     Node::Element(body)
                 }
                 other => other,
@@ -3809,6 +3832,7 @@ pub fn edit(
         mut changed,
         mut stories,
         mut live,
+        styles,
         ..
     } = open(archive, bounds, job.fill.is_some())?;
     let late = || {
@@ -3819,6 +3843,9 @@ pub fn edit(
     // Text that is put in may take as much room as the data may.
     let room = bounds.max_bytes.min(64 << 20);
     let mut places = Places::new(bounds.max_nodes, room, bounds.deadline);
+    if job.steps.iter().any(|(step, _)| step.settles()) {
+        places.prompts = crate::revision::Prompts::of(&stories, &styles);
+    }
     let signs = signs_of(&stories[..live]);
     let links = links_of(&stories[..live]);
     let bound = crate::bound::Bound::read(&stories[..live], &files);
@@ -3957,6 +3984,9 @@ pub fn edit(
     // rejecting comes first and is no change of its own.
     let mut before: Option<Vec<Element>> = None;
     for (step, path) in &job.steps {
+        if !step.settles() {
+            places.settled(&mut stories[..live]);
+        }
         if job.track.is_some() && before.is_none() && !step.settles() {
             let mut next = 0;
             before = Some(
@@ -4007,6 +4037,7 @@ pub fn edit(
             }
         }
     }
+    places.settled(&mut stories[..live]);
     troubles.extend(replacer.troubles());
     if !troubles.is_empty() {
         troubles.truncate(MAX_TROUBLES);
@@ -4046,12 +4077,17 @@ pub fn edit(
         });
     }
     if let Some(bound) = bound {
-        bound.keep(&mut stories[..live], &mut changed);
+        bound
+            .keep(&mut stories[..live], &mut changed, &mut |bytes| {
+                places.charge(8, bytes)
+            })
+            .map_err(one)?;
     }
     if let Some((author, date)) = &job.track
         && let Some(before) = before
     {
-        let mut pen = crate::revision::Pen::new(author, date.as_deref(), &stories, bounds.deadline);
+        let mut pen =
+            crate::revision::Pen::new(author, date.as_deref(), &stories, &before, bounds.deadline);
         for (story, mut old) in stories.iter_mut().zip(before) {
             if story.touched {
                 crate::places::unmark(&mut old);
@@ -4064,8 +4100,9 @@ pub fn edit(
         let left = signs_of(&stories[..live]);
         signs.difference(&left).cloned().collect()
     };
+    let mut lost_links = BTreeSet::new();
     if !lost.is_empty() {
-        leave_nothing(&lost, &mut stories, live, &files, &mut changed).map_err(one)?;
+        lost_links = leave_nothing(&lost, &mut stories, live, &files, &mut changed).map_err(one)?;
     }
     // Numbers the changes may have moved, and what shows them elsewhere.
     let mut recounted = false;
@@ -4079,10 +4116,10 @@ pub fn edit(
             story.touched |= crate::graft::refresh(&mut story.root, recounted);
         }
     }
-    let links: BTreeSet<(String, String)> = {
+    lost_links.extend({
         let left = links_of(&stories[..live]);
-        links.difference(&left).cloned().collect()
-    };
+        links.difference(&left).cloned().collect::<Vec<_>>()
+    });
     for story in stories.into_iter().take(live) {
         if story.touched {
             let mut text = String::from(xml::DECLARATION);
@@ -4091,7 +4128,7 @@ pub fn edit(
         }
     }
 
-    let gone = leave_no_parts(&links, &files, &mut changed).map_err(one)?;
+    let gone = leave_no_parts(&lost_links, &files, &mut changed).map_err(one)?;
     order.retain(|name| !gone.contains(name));
 
     let mut zip = ZipWriter::new();
@@ -4132,17 +4169,49 @@ fn signs_of(stories: &[Story]) -> BTreeSet<(&'static str, String)> {
 fn links_of(stories: &[Story]) -> BTreeSet<(String, String)> {
     let mut out = BTreeSet::new();
     for story in stories {
-        let mut stack = vec![&story.root];
-        while let Some(e) = stack.pop() {
-            for (key, value) in &e.attrs {
-                if (key.starts_with("r:") || key == "o:relid") && !value.is_empty() {
-                    out.insert((story.name.clone(), value.clone()));
-                }
-            }
-            stack.extend(e.elements());
-        }
+        links_in(&story.name, &story.root, &mut out);
     }
     out
+}
+
+fn links_in(name: &str, root: &Element, out: &mut BTreeSet<(String, String)>) {
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        for (key, value) in &e.attrs {
+            if (key.starts_with("r:") || key == "o:relid") && !value.is_empty() {
+                out.insert((name.to_owned(), value.clone()));
+            }
+        }
+        stack.extend(e.elements());
+    }
+}
+
+/// The name of a part as another may be told from it by: some programs
+/// write signs in a name as their numbers, or the wrong stroke between the
+/// folders, and the case says nothing.
+fn plain_name(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let code = (bytes[i] == b'%')
+            .then(|| bytes.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|d| std::str::from_utf8(d).ok())
+            .filter(|d| d.chars().all(|c| c.is_ascii_hexdigit()))
+            .and_then(|d| u8::from_str_radix(d, 16).ok());
+        match code {
+            Some(code) => {
+                out.push(code);
+                i += 3;
+            }
+            None => {
+                out.push(if bytes[i] == b'\\' { b'/' } else { bytes[i] });
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).to_lowercase()
 }
 
 /// Takes out the relationships no text uses any more, and gives the names
@@ -4183,17 +4252,19 @@ fn leave_no_parts(
             return None;
         }
         // Those of the package itself belong to no part.
-        resolve(&source_of(rels).unwrap_or_default(), e.attr("Target")?)
+        let target = e.attr("Target")?;
+        let from = source_of(rels).unwrap_or_default();
+        resolve(&plain_name(&from), &plain_name(target))
     };
     let mut users: BTreeMap<String, usize> = BTreeMap::new();
     for (rels, root) in &all {
         for target in root.elements().filter_map(|e| leads(rels, e)) {
-            *users.entry(target.to_lowercase()).or_default() += 1;
+            *users.entry(target).or_default() += 1;
         }
     }
     let mut left: Vec<String> = Vec::new();
     let mut free = |target: String, left: &mut Vec<String>| {
-        if let Some(count) = users.get_mut(&target.to_lowercase()) {
+        if let Some(count) = users.get_mut(&target) {
             *count = count.saturating_sub(1);
             if *count == 0 {
                 left.push(target);
@@ -4201,13 +4272,17 @@ fn leave_no_parts(
         }
     };
     let mut cut = BTreeSet::new();
+    let mut by_part: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (part, id) in lost {
+        by_part.entry(part).or_default().insert(id);
+    }
+    for (part, ids) in by_part {
         let rels = rels_name(part);
         let Some(root) = all.get_mut(&rels) else {
             continue;
         };
         root.children.retain(|n| match n {
-            Node::Element(e) if e.attr("Id") == Some(id) => {
+            Node::Element(e) if e.attr("Id").is_some_and(|id| ids.contains(id)) => {
                 if let Some(target) = leads(&rels, e) {
                     free(target, &mut left);
                 }
@@ -4217,14 +4292,13 @@ fn leave_no_parts(
             _ => true,
         });
     }
+    let names: BTreeMap<String, String> = files
+        .keys()
+        .chain(changed.keys())
+        .map(|n| (plain_name(n), n.clone()))
+        .collect();
     while let Some(part) = left.pop() {
-        // Word takes names as the same whatever their case.
-        let Some(name) = files
-            .keys()
-            .chain(changed.keys())
-            .find(|n| n.eq_ignore_ascii_case(&part))
-            .cloned()
-        else {
+        let Some(name) = names.get(&part).cloned() else {
             continue;
         };
         let rels = rels_name(&name);
@@ -4249,11 +4323,11 @@ fn leave_no_parts(
         && let Some(data) = changed.get(TYPES).or_else(|| files.get(TYPES))
     {
         let mut root = xml::parse_bytes(data, limits()).map_err(failed)?;
+        let gone: BTreeSet<String> = gone.iter().map(|g| plain_name(g)).collect();
         root.children.retain(|n| match n {
-            Node::Element(e) => !e.attr("PartName").is_some_and(|p| {
-                let p = p.trim().trim_start_matches('/');
-                gone.iter().any(|g| g.eq_ignore_ascii_case(p))
-            }),
+            Node::Element(e) => !e
+                .attr("PartName")
+                .is_some_and(|p| gone.contains(plain_name(p.trim()).trim_start_matches('/'))),
             Node::Text(_) => true,
         });
         let mut text = String::from(xml::DECLARATION);
@@ -4265,14 +4339,17 @@ fn leave_no_parts(
 
 /// Takes out the notes and comments whose sign went with the text it stood
 /// in. Word shows them no more, but whoever opens the package could read
-/// them.
+/// them. Gives the relationships that only these comments used.
 fn leave_nothing(
     lost: &BTreeSet<(&str, String)>,
     stories: &mut [Story],
     live: usize,
     files: &BTreeMap<String, Vec<u8>>,
     changed: &mut BTreeMap<String, Vec<u8>>,
-) -> Result<(), Trouble> {
+) -> Result<BTreeSet<(String, String)>, Trouble> {
+    let mut links = BTreeSet::new();
+    // What the paragraphs of the comments were known by elsewhere.
+    let mut known = BTreeSet::new();
     let drop = |root: &mut Element| {
         let before = root.children.len();
         root.children.retain(|n| match n {
@@ -4299,13 +4376,100 @@ fn leave_nothing(
                 };
                 let mut root = xml::parse_bytes(data, limits())
                     .map_err(|_| Trouble::new("the comments of the file cannot be read"))?;
+                let mut before = BTreeSet::new();
+                links_in(&story.name, &root, &mut before);
+                let ids = paragraph_ids(&root);
                 if drop(&mut root) {
+                    let mut left = BTreeSet::new();
+                    links_in(&story.name, &root, &mut left);
+                    links.extend(before.difference(&left).cloned());
+                    let left = paragraph_ids(&root);
+                    known.extend(ids.difference(&left).cloned());
                     let mut text = String::from(xml::DECLARATION);
                     root.write(&mut text);
                     changed.insert(story.name.clone(), text.into_bytes());
                 }
             }
             _ => {}
+        }
+    }
+    if !known.is_empty() {
+        forget_comments(known, files, changed)?;
+    }
+    Ok(links)
+}
+
+/// The numbers by which other parts know the paragraphs of comments.
+fn paragraph_ids(root: &Element) -> BTreeSet<String> {
+    root.descendants("w:p")
+        .into_iter()
+        .filter_map(|p| Some(p.attr("w14:paraId")?.to_ascii_uppercase()))
+        .collect()
+}
+
+/// Takes comments out of the parts that say more about them: which are
+/// done, which answer others, when they were written.
+fn forget_comments(
+    mut known: BTreeSet<String>,
+    files: &BTreeMap<String, Vec<u8>>,
+    changed: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), Trouble> {
+    let ending = |e: &Element, key: &str| {
+        e.attrs
+            .iter()
+            .find(|(k, _)| k.rsplit(':').next() == Some(key))
+            .map(|(_, v)| v.to_ascii_uppercase())
+    };
+    // The last of the parts knows the comments by the numbers the one
+    // before it gives them.
+    for kind in ["commentsEx", "commentsIds", "commentsExtensible"] {
+        let names: BTreeSet<String> = files
+            .keys()
+            .chain(changed.keys())
+            .filter(|n| {
+                let file = n.rsplit('/').next().unwrap_or(n).to_ascii_lowercase();
+                file.starts_with("comments") && file.ends_with(".xml")
+            })
+            .cloned()
+            .collect();
+        for name in names {
+            let Some(data) = changed.get(&name).or_else(|| files.get(&name)) else {
+                continue;
+            };
+            let mut root = xml::parse_bytes(data, limits())
+                .map_err(|_| Trouble::new("the comments of the file cannot be read"))?;
+            if root.name.rsplit(':').next() != Some(kind) {
+                continue;
+            }
+            let before = root.children.len();
+            let mut more = Vec::new();
+            root.children.retain(|n| {
+                let Node::Element(e) = n else { return true };
+                let is = |key| ending(e, key).is_some_and(|id| known.contains(&id));
+                let goes = if kind == "commentsExtensible" {
+                    is("durableId")
+                } else {
+                    is("paraId")
+                };
+                if goes {
+                    more.extend(ending(e, "durableId"));
+                }
+                !goes
+            });
+            if root.children.len() == before {
+                continue;
+            }
+            // An answer to a comment that went stands on its own.
+            for e in root.children.iter_mut().filter_map(crate::places::el_mut) {
+                e.attrs.retain(|(k, v)| {
+                    k.rsplit(':').next() != Some("paraIdParent")
+                        || !known.contains(&v.to_ascii_uppercase())
+                });
+            }
+            known.extend(more);
+            let mut text = String::from(xml::DECLARATION);
+            root.write(&mut text);
+            changed.insert(name, text.into_bytes());
         }
     }
     Ok(())

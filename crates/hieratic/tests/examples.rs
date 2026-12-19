@@ -418,6 +418,27 @@ fn the_documents_in_the_description_work() {
         assert!(files.insert("letterhead.docx", example("letterhead")));
         assert!(files.insert("order.docx", form.clone()));
         assert!(files.insert("offer.docx", offer.clone()));
+        // Other pictures for the ones in the offer.
+        if block.contains("new-logo.svg") {
+            let read = |name: &str| {
+                let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/assets");
+                std::fs::read(format!("{folder}/{name}")).unwrap()
+            };
+            // An offer that has some.
+            let offer = br#"{"hieratic": 1,
+                "page": {"header": [{"type": "image", "src": "logo.png", "width": "2cm", "alt": "Small"}]},
+                "content": [
+                  {"type": "image", "src": "logo.png", "width": "4cm", "alt": "Logo"},
+                  {"type": "image", "src": "server-room.jpg", "width": "6cm", "alt": "A chair"}]}"#;
+            let with = hieratic::Options {
+                files: assets(),
+                ..hieratic::Options::default()
+            };
+            let offer = hieratic::render(offer, &with).expect("the offer with pictures");
+            files.insert("offer.docx", offer);
+            assert!(files.insert("new-logo.svg", read("logo.svg")));
+            assert!(files.insert("desk.jpg", read("server-room.jpg")));
+        }
         let options = hieratic::Options {
             files,
             ..hieratic::Options::default()
@@ -436,6 +457,10 @@ fn the_documents_in_the_description_work() {
             Some("offer.docx") if block.contains("\"content\"") => {
                 assert!(p.text().contains("We deliver within two weeks."));
                 assert!(p.parts.contains_key("word/charts/chart1.xml"));
+            }
+            Some("offer.docx") if block.contains("new-logo.svg") => {
+                let has = |name: &str| p.parts.keys().any(|k| k.ends_with(name));
+                assert!(has(".svg") && has(".jpeg") || has(".jpg"));
             }
             Some("offer.docx") => places = Some(p.text()),
             _ => {}

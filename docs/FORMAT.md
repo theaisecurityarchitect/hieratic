@@ -1681,7 +1681,9 @@ such a control, be it `control`, `fill`, `replace` or a tracked change that
 is rejected, changes the stored value too, and with it all other places that
 show it. Where that cannot be done, as with a new text for a stored date, or
 with copies in a repeated part that now show different texts, the control
-goes on without the stored value, and keeps its text.
+goes on without the stored value, and keeps its text. A control that shows
+its prompt is an empty one: a text put into it is stored, and the prompt
+never is.
 
 Not yet: changing the numbers or the text of charts (a placeholder in a chart or a diagram is an error,
 since it would stay visible).
@@ -1790,7 +1792,14 @@ Some things are not shown as tracked:
 - what `fill` puts in: a filled form is a new document, not a correction;
 - the new number of a caption or a reference, which follows from the text;
 - a tracked change somebody else made stays theirs. Text of theirs that the
-  request takes out is marked as deleted inside it.
+  request takes out is marked as deleted inside it;
+- the look of the paragraph sign at the very end of a text, as Word cannot
+  settle a change of it: it stays as it was;
+- the day behind a date control: after rejecting a new text the old one is
+  back, and the control opens its calendar on today.
+
+A field that Word stores in one piece is written as a full one when it is
+marked, which shows and does the same.
 
 A field that goes on from one paragraph into the next cannot be taken out
 as a tracked change.
@@ -1804,14 +1813,16 @@ of the look. Two more properties choose among them:
 
 | Property | Meaning |
 | --- | --- |
-| `author` | Only the changes of this person, named as `inspect` shows it. An unknown name is an error that lists those there are. |
-| `block` | Only the changes in this block, and the one at its end. |
+| `author` | Only the changes of this person, named as `inspect` shows it; `""` for changes that do not say who made them. An unknown name is an error that lists those there are. |
+| `block` | Only the changes in this block, and the one at its end. Text that was moved is settled at both of its places. |
 
 Notes, comments, pictures and charts whose place in the text goes with a
 change go too, here as with every other change, so nothing of them is left in
 the file. In a request with `track_changes`,
 `accept` and `reject` come before the other changes: they settle what the
-file held, not what the request adds.
+file held, not what the request adds. The last paragraph of a text always
+stays. Where a section break or a content control stands in front of it, an
+empty one can be left at the end.
 
 ### What is refused
 
