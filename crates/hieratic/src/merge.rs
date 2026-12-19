@@ -3,6 +3,8 @@
 //! A merge field names a column of a list. Where the data has a value of
 //! that name the field becomes a placeholder, and is filled like one.
 
+use std::collections::{BTreeSet, HashMap};
+
 use serde_json::Value;
 
 use crate::edit::{Trouble, new_text, shorten};
@@ -73,6 +75,8 @@ fn field(code: &str) -> Option<Field> {
                     out.odd = Some(format!("\\* {how}"));
                 }
             }
+            // Word also reads the look without a space in front of it.
+            "\\*mergeformat" | "\\*charformat" => {}
             // For addresses in East Asian order, which changes no text.
             "\\m" | "\\v" => {}
             _ => {
@@ -182,9 +186,11 @@ pub(crate) fn columns(root: &Element, out: &mut Vec<String>) {
     }
 }
 
-/// The codes of all merge fields of a part, however they are put together.
+/// The codes of all merge fields of a part, however they are put together,
+/// but for those that were deleted or moved away.
 pub(crate) fn codes(root: &Element, out: &mut Vec<String>) {
-    for field in crate::template::field_codes(root).unwrap_or_default() {
+    let all = crate::template::field_codes(root).unwrap_or_default();
+    for field in all.into_iter().filter(|f| !f.gone) {
         for code in field.readings() {
             if code
                 .trim_start()
@@ -197,27 +203,144 @@ pub(crate) fn codes(root: &Element, out: &mut Vec<String>) {
     }
 }
 
-/// The name in the data that a column means: a value of the data itself, or
-/// a way to one, such as `item.price` in a part that the data repeats.
-pub(crate) fn name_for(column: &str, data: &Value) -> Option<String> {
-    let plain_column = plain(column);
-    let own = data
-        .as_object()?
-        .keys()
-        .find(|k| plain(k) == plain_column && crate::data::is_a_name(k));
-    if let Some(key) = own {
-        return Some(key.clone());
+/// The names of the data, as columns are compared with them.
+pub(crate) struct Names(HashMap<String, String>);
+
+impl Names {
+    pub fn new(data: &Value) -> Self {
+        let mut names = HashMap::new();
+        for key in data.as_object().into_iter().flat_map(|o| o.keys()) {
+            if crate::data::is_a_name(key) {
+                names.entry(plain(key)).or_insert_with(|| key.clone());
+            }
+        }
+        Self(names)
     }
-    let column = column.trim();
-    let way = column.contains('.') && column.split('.').all(crate::data::is_a_name);
-    way.then(|| column.to_owned())
+
+    /// The name a column means: a value of the data itself, or a way to
+    /// one, such as `item.price` in a part that the data repeats.
+    fn find(&self, column: &str) -> Option<String> {
+        if let Some(key) = self.0.get(&plain(column)) {
+            return Some(key.clone());
+        }
+        let column = column.trim();
+        let way = column.contains('.') && column.split('.').all(crate::data::is_a_name);
+        way.then(|| column.to_owned())
+    }
+
+    /// Whether the data has a value for a column. `repeated` are the names
+    /// the file gives to the entries of its repeated parts.
+    pub fn knows(&self, column: &str, repeated: &BTreeSet<String>) -> bool {
+        self.0.contains_key(&plain(column))
+            || column.trim().split_once('.').is_some_and(|(first, _)| {
+                self.0.contains_key(&plain(first)) || repeated.contains(first)
+            })
+    }
+}
+
+/// The names a part gives to the entries of what it repeats:
+/// `{{#each items as it}}`.
+pub(crate) fn repeated(root: &Element, out: &mut BTreeSet<String>) {
+    let text: String = root.descendants("w:t").iter().map(|t| t.text()).collect();
+    for tag in text.split("{{").filter(|t| t.contains("#each")) {
+        let tag = tag.split("}}").next().unwrap_or_default();
+        let mut words = tag.split_whitespace().skip_while(|w| *w != "as").skip(1);
+        out.insert(words.next().unwrap_or("item").to_owned());
+    }
+}
+
+/// Puts the beginning and the end of each field into runs of their own, so
+/// that what else stands in these runs is not part of the field.
+fn part_runs(e: &mut Element) {
+    let mark = |n: &Node, kind: &str| {
+        el(n).is_some_and(|p| p.name == "w:fldChar" && p.attr("w:fldCharType") == Some(kind))
+    };
+    let mut out = Vec::with_capacity(e.children.len());
+    for node in std::mem::take(&mut e.children) {
+        let Node::Element(mut run) = node else {
+            out.push(node);
+            continue;
+        };
+        let marks = run
+            .children
+            .iter()
+            .any(|n| mark(n, "begin") || mark(n, "end"));
+        if run.name != "w:r" || !marks {
+            out.push(Node::Element(run));
+            continue;
+        }
+        let look = run.child("w:rPr").cloned();
+        let mut piece: Vec<Node> = Vec::new();
+        let mut close = |piece: &mut Vec<Node>| {
+            if !piece.is_empty() {
+                let mut children: Vec<Node> = look.iter().cloned().map(Node::Element).collect();
+                children.append(piece);
+                out.push(Node::Element(Element {
+                    name: "w:r".into(),
+                    attrs: run.attrs.clone(),
+                    children,
+                }));
+            }
+        };
+        for part in std::mem::take(&mut run.children) {
+            if el(&part).is_some_and(|p| p.name == "w:rPr") {
+                continue;
+            }
+            if mark(&part, "begin") {
+                close(&mut piece);
+            }
+            let ends = mark(&part, "end");
+            piece.push(part);
+            if ends {
+                close(&mut piece);
+            }
+        }
+        close(&mut piece);
+    }
+    e.children = out;
+}
+
+/// What stands in a field without being shown by it, and goes on when the
+/// field is filled: marks such as those of a bookmark or a comment. Gives
+/// what begins there, and what ends there.
+fn marks_in(nodes: &[Node]) -> (Vec<Node>, Vec<Node>) {
+    let (mut begin, mut end) = (Vec::new(), Vec::new());
+    let mut stack: Vec<&Element> = nodes.iter().rev().filter_map(el).collect();
+    while let Some(e) = stack.pop() {
+        match e.name.as_str() {
+            "w:bookmarkStart" | "w:commentRangeStart" | "w:permStart" => {
+                begin.push(Node::Element(e.clone()));
+            }
+            "w:bookmarkEnd" | "w:commentRangeEnd" | "w:permEnd" => {
+                end.push(Node::Element(e.clone()));
+            }
+            "w:r" if e.child("w:commentReference").is_some() => {
+                let mut run = e.clone();
+                run.children.retain(|n| {
+                    el(n).is_some_and(|p| matches!(p.name.as_str(), "w:rPr" | "w:commentReference"))
+                });
+                end.push(Node::Element(run));
+            }
+            _ => {
+                let inner: Vec<&Element> = e.elements().collect();
+                stack.extend(inner.into_iter().rev());
+            }
+        }
+    }
+    (begin, end)
 }
 
 /// Makes placeholders of the merge fields of a part. Gives whether there was
 /// any.
-pub(crate) fn open(root: &mut Element, data: &Value, troubles: &mut Vec<Trouble>) -> bool {
+pub(crate) fn open(root: &mut Element, data: &Names, troubles: &mut Vec<Trouble>) -> bool {
     let mut any = false;
-    for found in fields(root).into_iter().rev() {
+    let mut all = fields(root);
+    if all.iter().any(|f| field(&f.code).is_some()) {
+        part_runs(root);
+        all = fields(root);
+    }
+    let mut filled = Vec::new();
+    for found in all {
         let name = found.code.trim_start();
         let first = parts(name).into_iter().next().unwrap_or_default();
         if matches!(
@@ -257,7 +380,7 @@ pub(crate) fn open(root: &mut Element, data: &Value, troubles: &mut Vec<Trouble>
             ));
             continue;
         }
-        let Some(key) = name_for(&field.column, data) else {
+        let Some(key) = data.find(&field.column) else {
             troubles.push(Trouble::hint(
                 format!(
                     "the data has no value for the mail merge field \"{}\"",
@@ -270,8 +393,9 @@ pub(crate) fn open(root: &mut Element, data: &Value, troubles: &mut Vec<Trouble>
         let text = if field.before.is_empty() && field.after.is_empty() {
             format!("{{{{ {key} }}}}")
         } else {
+            // Left out with an empty value, but not with the number 0.
             format!(
-                "{{{{#if {key}}}}}{}{{{{ {key} }}}}{}{{{{/if}}}}",
+                "{{{{#if {key} == 0 or {key} == false or {key}}}}}{}{{{{ {key} }}}}{}{{{{/if}}}}",
                 field.before, field.after
             )
         };
@@ -282,10 +406,27 @@ pub(crate) fn open(root: &mut Element, data: &Value, troubles: &mut Vec<Trouble>
             attrs: Vec::new(),
             children,
         });
-        root.children.splice(found.from..=found.to, [run]);
+        filled.push((found.from, found.to, run));
         any = true;
     }
-    for child in root.children.iter_mut().filter_map(el_mut) {
+    if !filled.is_empty() {
+        let mut out = Vec::with_capacity(root.children.len());
+        let mut rest = std::mem::take(&mut root.children).into_iter();
+        let mut at = 0;
+        for (from, to, run) in filled {
+            out.extend(rest.by_ref().take(from - at));
+            let gone: Vec<Node> = rest.by_ref().take(to + 1 - from).collect();
+            let (begin, end) = marks_in(&gone);
+            out.extend(begin);
+            out.push(run);
+            out.extend(end);
+            at = to + 1;
+        }
+        out.extend(rest);
+        root.children = out;
+    }
+    let there = |e: &&mut Element| !matches!(e.name.as_str(), "w:del" | "w:moveFrom");
+    for child in root.children.iter_mut().filter_map(el_mut).filter(there) {
         any |= open(child, data, troubles);
     }
     any

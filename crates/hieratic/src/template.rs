@@ -1029,8 +1029,11 @@ fn check_code(code: &str, what: &str) -> Result<(), String> {
 pub(crate) struct FieldCode {
     /// The code, with what a tracked change deleted from it.
     pub code: String,
-    /// The code without what was deleted, if anything was.
-    pub kept: Option<String>,
+    /// The other codes it can become when tracked changes in it are
+    /// accepted or rejected, each on its own.
+    pub others: Vec<String>,
+    /// Whether a tracked change deleted the field or moved it away.
+    pub gone: bool,
     /// Whether another field stands inside the code.
     pub holds_field: bool,
     /// Whether text of the document stands inside the code.
@@ -1040,7 +1043,7 @@ pub(crate) struct FieldCode {
 impl FieldCode {
     /// The code in every way Word may read it.
     pub fn readings(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.code.as_str()).chain(self.kept.as_deref())
+        std::iter::once(self.code.as_str()).chain(self.others.iter().map(String::as_str))
     }
 
     /// The name of the field, in capital letters.
@@ -1066,6 +1069,8 @@ pub(crate) enum FieldFault {
     /// The pieces of a field stand in different surroundings, so that a
     /// reader who leaves some of them out sees another field.
     Torn,
+    /// More tracked changes in one code than can be looked at.
+    Changes,
 }
 
 /// What may stand around the pieces of one field without changing what a
@@ -1099,6 +1104,50 @@ fn plain_surroundings(name: &str) -> bool {
 /// The most fields that may stand inside one another.
 const MAX_FIELD_DEPTH: usize = 32;
 
+/// The most tracked changes in the code of one field: every choice of them
+/// is looked at.
+const MAX_CODE_CHANGES: usize = 5;
+
+/// The pieces of the code of a field, each with the tracked change it stands
+/// in, if that can go another way than the field itself.
+#[derive(Default)]
+struct Pieces(Vec<(String, Option<usize>)>);
+
+impl Pieces {
+    fn add(&mut self, text: &str, change: Option<usize>) {
+        match self.0.last_mut().filter(|(_, c)| *c == change) {
+            Some((piece, _)) => piece.push_str(text),
+            None => self.0.push((text.to_owned(), change)),
+        }
+    }
+
+    /// The codes that are left if some of the changed pieces go.
+    fn others(&self) -> Result<Vec<String>, FieldFault> {
+        let changed = self.0.iter().filter(|(_, c)| c.is_some()).count();
+        if changed > MAX_CODE_CHANGES {
+            return Err(FieldFault::Changes);
+        }
+        let mut out = Vec::new();
+        for choice in 1..1u32 << changed {
+            let mut code = String::new();
+            let mut nth = 0;
+            for (piece, change) in &self.0 {
+                let goes = change.is_some() && {
+                    nth += 1;
+                    choice & (1 << (nth - 1)) != 0
+                };
+                if !goes {
+                    code.push_str(piece);
+                }
+            }
+            if !out.contains(&code) {
+                out.push(code);
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// The codes of all fields of a part.
 ///
 /// The code of a field can be cut into pieces, and fields can stand
@@ -1107,18 +1156,25 @@ const MAX_FIELD_DEPTH: usize = 32;
 pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> {
     struct Open {
         field: FieldCode,
+        /// What stays of the code whatever becomes of the changes in it.
         kept: String,
-        deleted: bool,
+        pieces: Pieces,
+        /// The tracked change the beginning stands in.
+        change: usize,
         done: bool,
         place: usize,
         /// Whether the field makes up the name of the one around it, unless
         /// it was deleted as a whole.
         names: bool,
     }
-    fn close(open: Open) -> FieldCode {
+    fn close(open: Open, bytes: &mut usize) -> Result<FieldCode, FieldFault> {
         let mut field = open.field;
-        field.kept = open.deleted.then_some(open.kept);
-        field
+        field.others = open.pieces.others()?;
+        *bytes += field.others.iter().map(String::len).sum::<usize>();
+        if *bytes > 32 << 20 {
+            return Err(FieldFault::Changes);
+        }
+        Ok(field)
     }
     // Whether the name of a field is complete.
     fn named(code: &str) -> bool {
@@ -1127,13 +1183,27 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
     }
     let mut out = Vec::new();
     let mut open: Vec<Open> = Vec::new();
-    // Each element with the number of the surroundings it stands in.
-    // and whether it was deleted.
-    let mut order: Vec<(&Element, usize, bool)> = Vec::new();
-    let mut stack = vec![(root, 0, false)];
-    while let Some((e, place, deleted)) = stack.pop() {
-        order.push((e, place, deleted));
-        let deleted = deleted || e.name == "w:del";
+    let mut bytes = 0;
+    // Each element with the number of the surroundings it stands in,
+    // whether it was deleted or moved away, and the tracked change it
+    // stands in: what was changed in the same way by the same person is
+    // one, and 0 stands for none.
+    let mut order: Vec<(&Element, usize, (bool, usize))> = Vec::new();
+    let mut stack = vec![(root, 0, (false, 0))];
+    let mut changes: BTreeMap<(usize, &str, &str), usize> = BTreeMap::new();
+    while let Some((e, place, state)) = stack.pop() {
+        order.push((e, place, state));
+        let (mut deleted, mut change) = state;
+        if matches!(
+            e.name.as_str(),
+            "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo"
+        ) {
+            deleted |= matches!(e.name.as_str(), "w:del" | "w:moveFrom");
+            let next = changes.len() + 1;
+            let author = e.attr("w:author").unwrap_or_default();
+            change = *changes.entry((change, &e.name, author)).or_insert(next);
+        }
+        let deleted = (deleted, change);
         let inner = if plain_surroundings(&e.name) {
             place
         } else {
@@ -1142,26 +1212,39 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
         let kids: Vec<&Element> = e.elements().collect();
         stack.extend(kids.into_iter().rev().map(|k| (k, inner, deleted)));
     }
-    let add =
-        |open: &mut Vec<Open>, text: &str, deleted: bool, place: usize| -> Result<(), FieldFault> {
-            let Some(top) = open.last_mut().filter(|o| !o.done) else {
-                return Ok(());
-            };
-            if top.place != place {
-                return Err(FieldFault::Torn);
-            }
-            if top.field.code.len() + text.len() > 8192 {
-                return Err(FieldFault::Long);
-            }
-            top.field.code.push_str(text);
-            if deleted {
-                top.deleted = true;
-            } else {
-                top.kept.push_str(text);
-            }
-            Ok(())
+    let add = |open: &mut Vec<Open>,
+               text: &str,
+               state: (bool, usize),
+               place: usize|
+     -> Result<(), FieldFault> {
+        let Some(top) = open.last_mut().filter(|o| !o.done) else {
+            return Ok(());
         };
-    for (e, place, deleted) in order {
+        if top.place != place {
+            return Err(FieldFault::Torn);
+        }
+        if top.field.code.len() + text.len() > 8192 {
+            return Err(FieldFault::Long);
+        }
+        top.field.code.push_str(text);
+        let (deleted, change) = state;
+        let own = change == 0 && !deleted || change == top.change;
+        if own {
+            top.kept.push_str(text);
+        }
+        top.pieces.add(text, (!own).then_some(change));
+        Ok(())
+    };
+    for (e, place, state) in order {
+        let (deleted, change) = state;
+        // The marks of a field are changed together, or it would become
+        // another one.
+        if e.name == "w:fldChar"
+            && matches!(e.attr("w:fldCharType"), Some("separate" | "end"))
+            && open.last().is_some_and(|top| top.change != change)
+        {
+            return Err(FieldFault::Torn);
+        }
         // Its marks were not deleted together with its beginning.
         if e.name == "w:fldChar"
             && !deleted
@@ -1173,6 +1256,7 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
         match e.name.as_str() {
             "w:fldSimple" => out.push(FieldCode {
                 code: e.attr("w:instr").unwrap_or_default().to_owned(),
+                gone: deleted,
                 ..FieldCode::default()
             }),
             "w:fldChar" => match e.attr("w:fldCharType") {
@@ -1192,9 +1276,13 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
                         top.field.holds_field = true;
                     }
                     open.push(Open {
-                        field: FieldCode::default(),
+                        field: FieldCode {
+                            gone: deleted,
+                            ..FieldCode::default()
+                        },
                         kept: String::new(),
-                        deleted: false,
+                        pieces: Pieces::default(),
+                        change,
                         done: false,
                         place,
                         names,
@@ -1213,15 +1301,15 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
                         if top.place != place {
                             return Err(FieldFault::Torn);
                         }
-                        out.push(close(top));
+                        out.push(close(top, &mut bytes)?);
                     }
                 }
                 _ => {}
             },
-            "w:instrText" => add(&mut open, &e.text(), false, place)?,
-            "w:delInstrText" => add(&mut open, &e.text(), true, place)?,
+            "w:instrText" => add(&mut open, &e.text(), state, place)?,
+            "w:delInstrText" => add(&mut open, &e.text(), (true, change), place)?,
             "w:tab" | "w:br" | "w:cr" | "w:noBreakHyphen" | "w:softHyphen" => {
-                add(&mut open, " ", false, place)?;
+                add(&mut open, " ", state, place)?;
             }
             "w:t" | "w:delText" => {
                 let text = e.text();
@@ -1229,7 +1317,12 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
                     && let Some(top) = open.last_mut().filter(|o| !o.done)
                 {
                     top.field.holds_text = true;
-                    add(&mut open, &text, e.name == "w:delText", place)?;
+                    add(
+                        &mut open,
+                        &text,
+                        (deleted || e.name == "w:delText", change),
+                        place,
+                    )?;
                 }
             }
             _ => {}
@@ -1238,7 +1331,9 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
     if open.iter().any(|o| o.names) {
         return Err(FieldFault::MadeUpName);
     }
-    out.extend(open.into_iter().map(close));
+    for rest in open {
+        out.push(close(rest, &mut bytes)?);
+    }
     Ok(out)
 }
 
@@ -1268,6 +1363,9 @@ pub(crate) fn safe_link_code(code: &str) -> bool {
 fn check_fields(root: &Element, what: &str) -> Result<(), String> {
     let codes = field_codes(root).map_err(|fault| match fault {
         FieldFault::Deep => format!("{what} of the template nests fields too deeply"),
+        FieldFault::Changes => format!(
+            "{what} of the template holds tracked changes; accept or reject them in Word and save the template again"
+        ),
         FieldFault::Long => format!("{what} of the template holds a field that is too long"),
         FieldFault::MadeUpName => format!(
             "{what} of the template holds a field whose name is worked out by another field; such templates are not taken"
@@ -1277,7 +1375,7 @@ fn check_fields(root: &Element, what: &str) -> Result<(), String> {
         ),
     })?;
     for field in &codes {
-        if field.kept.is_some() {
+        if !field.others.is_empty() || field.gone {
             return Err(format!(
                 "{what} of the template holds tracked changes; accept or reject them in Word and save the template again"
             ));

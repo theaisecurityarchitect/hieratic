@@ -222,6 +222,16 @@ impl Twins {
 /// The content controls around a picture: they must not be locked, and one
 /// that shows a stored picture goes on without it.
 fn free(root: &mut Element, path: &[usize], heed: bool) -> Result<(), Trouble> {
+    unlocked(root, path, heed, "picture")
+}
+
+/// The same for anything that is drawn.
+pub(crate) fn unlocked(
+    root: &mut Element,
+    path: &[usize],
+    heed: bool,
+    what: &str,
+) -> Result<(), Trouble> {
     let around: Vec<usize> = (1..path.len())
         .filter(|n| at(root, &path[..*n]).is_some_and(|e| e.name == "w:sdt"))
         .collect();
@@ -231,7 +241,7 @@ fn free(root: &mut Element, path: &[usize], heed: bool) -> Result<(), Trouble> {
         };
         if heed && crate::places::is_locked(pr) {
             return Err(Trouble::hint(
-                "the picture stands in a content control that is locked against changes",
+                format!("the {what} stands in a content control that is locked against changes"),
                 "take the lock off in Word",
             ));
         }

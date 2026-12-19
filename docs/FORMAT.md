@@ -1715,7 +1715,7 @@ never is.
 a value for at least one of them: `Last_Name` or `last_name` stands for the
 column "Last Name", and `item.price` for a value of a repeated part. Then all
 of them must be there. The texts in front and behind that Word leaves out with
-an empty value are known; other looks, address blocks, and fields inside an
+an empty value are known (the number 0 is not empty); other looks, address blocks, and fields inside an
 `IF` field are named as problems. If the data knows none of them and the file
 has placeholders too, the fields stay for Word. `inspect` lists the columns as
 `merge_fields`.
@@ -1782,14 +1782,21 @@ axis whose end was fixed and lies before a new number finds its end by itself.
 With `track_changes` the old chart stands beside the new one until somebody
 decides.
 
-Refused are charts from a pivot table, with error bars or labels that read
-cells of their workbook, forms of dots mixed with others, and the newer kinds
-(waterfall, map, treemap and so on).
+A change of the `title` or the `alt` alone leaves the numbers and the workbook
+as they are. Labels on several levels stay if `labels` is left out; new ones
+stand on one level.
+
+Refused are new numbers for charts from a pivot table, with error bars or
+labels that read cells of their workbook, and for forms of dots mixed with
+others; charts in headers and footers; the newer kinds (waterfall, map, treemap
+and so on); a chart with more than 200,000 labels and numbers in all; and a
+chart in a content control that is locked against changes.
 
 A chart and a diagram (SmartArt) can also hold placeholders such as
 `{{ year }}`: in titles, names and labels of a chart and in the texts of a
 diagram. `fill` writes the values there; `{{#each}}` and `{{#if}}` have no
-place in them. In a chart that a repeated part repeats they mean the same each
+place in them. In the place of a number has to come a number, or an empty text
+for a gap. In a chart that a repeated part repeats they mean the same each
 time.
 
 ### New content

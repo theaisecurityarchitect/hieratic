@@ -228,6 +228,9 @@ fn opened(data: Vec<u8>, path: &str, password: Option<&str>) -> Result<Vec<u8>, 
         Some(password) if office_lock::is_locked(&data) => {
             office_lock::unlock(&data, password).map_err(|e| format!("cannot open {path}: {e}"))
         }
+        Some(_) if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) => Err(format!(
+            "cannot open {path}: it is an old Office file (such as .doc), or an encrypted one that is damaged or cut off"
+        )),
         _ => Ok(data),
     }
 }
@@ -377,9 +380,19 @@ fn print(text: &str) -> Result<(), String> {
     }
 }
 
-/// Writes a line to standard error. Nothing can be done if that fails.
+/// Writes a line to standard error. Nothing can be done if that fails. What
+/// a file says must not steer the terminal, so signs that could are shown as
+/// what they are.
 fn complain(text: &str) {
-    let _ = writeln!(std::io::stderr().lock(), "{text}");
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() && c != '\n' && c != '\t' {
+            shown.extend(c.escape_default());
+        } else {
+            shown.push(c);
+        }
+    }
+    let _ = writeln!(std::io::stderr().lock(), "{shown}");
 }
 
 /// Reports the problems: as JSON on standard output, or on standard error

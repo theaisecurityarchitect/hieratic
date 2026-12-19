@@ -489,3 +489,30 @@ fn a_password_encrypts_and_opens() {
     assert_eq!(code, 2);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_damaged_file_is_named_and_the_terminal_is_left_alone() {
+    let dir = std::env::temp_dir().join(format!("hieratic-cli-damaged-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    let (password, locked) = (path("p.txt"), path("l.docx"));
+    std::fs::write(&password, "secret").unwrap();
+    let args = ["render", "-", "-o", &locked, "--password-file", &password];
+    let (code, _, err) = run(&args, GOOD);
+    assert_eq!(code, 0, "{err}");
+    let bytes = std::fs::read(&locked).unwrap();
+    std::fs::write(&locked, &bytes[..700]).unwrap();
+    let (code, _, err) = run(&["inspect", &locked, "--password-file", &password], b"");
+    assert_eq!(code, 2);
+    assert!(
+        err.contains("damaged") && !err.contains("hand over the password"),
+        "{err}"
+    );
+    let (code, _, err) = run(&["render", "\u{1b}[2Jx.json", "-o", &path("o.docx")], b"");
+    assert_eq!(code, 2);
+    assert!(
+        !err.contains('\u{1b}') && err.contains("[2Jx.json"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

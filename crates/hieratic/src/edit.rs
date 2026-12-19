@@ -2325,6 +2325,12 @@ const EDIT_FIELDS: &[&str] = &[
 fn check_fields(root: &Element, fills: bool) -> Result<(), Trouble> {
     const REMOVE: &str = "remove the field in Word, then change the file";
     let codes = field_codes(root).map_err(|fault| {
+        if fault == FieldFault::Changes {
+            return Trouble::hint(
+                "the file holds a field with many tracked changes in its code",
+                "accept or reject them in Word, then change the file",
+            );
+        }
         Trouble::hint(
             match fault {
                 FieldFault::Deep => "the file holds fields that stand too deep inside one another",
@@ -2332,7 +2338,7 @@ fn check_fields(root: &Element, fills: bool) -> Result<(), Trouble> {
                 FieldFault::MadeUpName => {
                     "the file holds a field whose name is worked out by another field"
                 }
-                FieldFault::Torn => {
+                FieldFault::Torn | FieldFault::Changes => {
                     "the file holds a field whose pieces are spread over different surroundings"
                 }
             },
@@ -3940,16 +3946,21 @@ pub fn edit(
         for story in &stories[..live] {
             crate::merge::columns(&story.root, &mut columns);
         }
-        let known = columns
-            .iter()
-            .any(|c| crate::merge::name_for(c, fill.data).is_some());
+        let names = crate::merge::Names::new(fill.data);
+        let mut repeated = BTreeSet::new();
+        if columns.iter().any(|c| c.contains('.')) {
+            for story in &stories[..live] {
+                crate::merge::repeated(&story.root, &mut repeated);
+            }
+        }
+        let known = columns.iter().any(|c| names.knows(c, &repeated));
         if known
             || !columns.is_empty() && drawn.is_empty() && !stories[..live].iter().any(|s| s.braces)
         {
             seen = true;
             for story in stories.iter_mut().take(live) {
                 let mut found = Vec::new();
-                story.braces |= crate::merge::open(&mut story.root, fill.data, &mut found);
+                story.braces |= crate::merge::open(&mut story.root, &names, &mut found);
                 for trouble in found {
                     filler.trouble(trouble);
                 }
@@ -3987,9 +3998,11 @@ pub fn edit(
         }
         if !drawn.is_empty() && !filler.stopped {
             seen = true;
+            let shared = crate::charting::shared_books(&files);
             let mut graft = graft!();
             for (part, _) in &drawn {
-                if let Err(trouble) = crate::charting::fill(&mut graft, part, &mut filler) {
+                if let Err(trouble) = crate::charting::fill(&mut graft, part, &mut filler, &shared)
+                {
                     filler.trouble(trouble);
                 }
             }

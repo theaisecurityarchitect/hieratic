@@ -360,7 +360,11 @@ fn what_does_not_fit_is_refused() {
                 false => text,
             }
         });
-        refused(&odd, r#""changes": [{"chart": 1, "title": "x"}]"#, says);
+        refused(
+            &odd,
+            r#""changes": [{"chart": 1, "series": [[1, 2], [3, 4]]}]"#,
+            says,
+        );
     }
 }
 

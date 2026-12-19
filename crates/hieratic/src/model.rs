@@ -6295,7 +6295,7 @@ impl Decode for Protection {
                 }
             });
         }
-        if !map.contains_key("allow") {
+        if map.get("allow").is_none_or(Value::is_null) {
             cx.error_hint(
                 "the protection does not say what stays allowed",
                 "write {\"allow\": \"read_only\", \"password\": \"…\"}",
