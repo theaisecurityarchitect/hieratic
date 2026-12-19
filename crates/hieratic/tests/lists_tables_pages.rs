@@ -169,7 +169,10 @@ fn table_grid_spans_and_widths() {
     assert_eq!(grid.iter().sum::<i32>(), 9072);
     let pr = tbl.child("w:tblPr").unwrap();
     assert_eq!(pr.child("w:tblW").unwrap().attr("w:w"), Some("9072"));
-    assert_eq!(pr.child("w:tblLayout").unwrap().attr("w:type"), Some("fixed"));
+    assert_eq!(
+        pr.child("w:tblLayout").unwrap().attr("w:type"),
+        Some("fixed")
+    );
     assert_eq!(val(pr, "w:jc"), Some("center"));
     assert_eq!(
         pr.child("w:tblCellMar")

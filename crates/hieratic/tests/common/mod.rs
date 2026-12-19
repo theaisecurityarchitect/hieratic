@@ -955,7 +955,11 @@ impl Package {
         }
         let test = std::thread::current().name().unwrap_or("test").to_owned();
         let name = format!("{test}-{}-{n}.docx", std::process::id()).replace("::", "-");
-        std::fs::write(std::path::Path::new(&folder).join(name), zip.finish().unwrap()).unwrap();
+        std::fs::write(
+            std::path::Path::new(&folder).join(name),
+            zip.finish().unwrap(),
+        )
+        .unwrap();
     }
 
     /// Panics with a list if the package has problems.
