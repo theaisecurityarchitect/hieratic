@@ -171,6 +171,7 @@ impl Styles {
             def.based_on = resolve(&def.based_on);
             def.next = resolve(&def.next);
         }
+        set_stripes(&mut defs, template.and_then(|t| t.styles.as_ref()));
         Self {
             defs,
             ids,
@@ -637,6 +638,54 @@ fn custom(key: &str, id: String, style: &Style) -> Def {
     }
 }
 
+/// Says how many rows make a stripe where a table style has stripes and
+/// neither it nor a style it builds on says so: without it Word draws
+/// none, though one is the default.
+fn set_stripes(defs: &mut [Def], template: Option<&crate::xml::Element>) {
+    let mut bases: BTreeMap<String, (Option<String>, bool)> = BTreeMap::new();
+    for e in template.iter().flat_map(|t| t.elements()) {
+        if e.name == "w:style"
+            && let Some(id) = e.attr("w:styleId")
+        {
+            let says = e
+                .child("w:tblPr")
+                .is_some_and(|p| p.child("w:tblStyleRowBandSize").is_some());
+            let base = e.child("w:basedOn").and_then(|b| b.attr("w:val"));
+            bases.insert(id.to_owned(), (base.map(str::to_owned), says));
+        }
+    }
+    let has = |def: &Def| {
+        def.table
+            .as_ref()
+            .is_some_and(|t| t.odd.is_some() || t.even.is_some() || t.stripe.is_some())
+    };
+    for def in defs.iter().filter(|d| d.kind == StyleKind::Table) {
+        bases
+            .entry(def.id.clone())
+            .or_insert_with(|| (def.based_on.clone(), has(def)));
+    }
+    for def in defs.iter_mut().filter(|d| d.kind == StyleKind::Table) {
+        if !has(def) {
+            continue;
+        }
+        let mut at = def.based_on.as_ref();
+        let mut said = false;
+        for _ in 0..=bases.len() {
+            let Some((base, says)) = at.and_then(|id| bases.get(id)) else {
+                break;
+            };
+            said |= *says;
+            at = base.as_ref();
+            if said {
+                break;
+            }
+        }
+        if !said && let Some(t) = &mut def.table {
+            t.stripe.get_or_insert(1);
+        }
+    }
+}
+
 /// Writes what a table style says about the table and its parts.
 fn table_look(x: &mut Xml, def: &Def, theme: &crate::model::Theme) {
     use crate::values::Stroke;
@@ -645,13 +694,8 @@ fn table_look(x: &mut Xml, def: &Def, theme: &crate::model::Theme) {
     let plain = def.id == "TableGrid";
     let pick = |a: &Stroke, b: &Stroke| if a.is_unset() { b.clone() } else { a.clone() };
     let mut props = Xml::fragment();
-    if def
-        .table
-        .as_ref()
-        .is_some_and(|t| t.odd.is_some() || t.even.is_some() || t.stripe > 1)
-    {
-        // Without it Word draws no stripes, though one is the default.
-        props.val("w:tblStyleRowBandSize", look.stripe);
+    if let Some(rows) = look.stripe {
+        props.val("w:tblStyleRowBandSize", rows);
     }
     if look.odd_columns.is_some() || look.even_columns.is_some() {
         props.val("w:tblStyleColBandSize", 1);

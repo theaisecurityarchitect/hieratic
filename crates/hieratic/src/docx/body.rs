@@ -1,7 +1,7 @@
 //! Writes the content of a document: paragraphs, lists, tables and the
 //! sections they stand in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::docx::lists::{Abstract, DEFAULT_BULLETS, Level, Marker, Numbering};
 use crate::docx::math::Formulas;
@@ -257,6 +257,9 @@ pub struct Body<'a> {
     no_gap: bool,
     /// The levels of the list styles.
     list_styles: BTreeMap<String, Abstract>,
+    /// The lists that have one inside their present entry already. The
+    /// next one there would count on.
+    sublists: BTreeSet<(u32, u8)>,
     /// Which headers and footers a section had so far: usual, first and
     /// even, headers before footers.
     margins_seen: [bool; 6],
@@ -665,6 +668,7 @@ impl<'a> Body<'a> {
             in_link: false,
             margins_seen: [false; 6],
             list_styles,
+            sublists: BTreeSet::new(),
             lists_works: true,
             frame: None,
             media_by_place: BTreeMap::new(),
@@ -1864,7 +1868,7 @@ impl<'a> Body<'a> {
                 })
             }
             Block::Enum(e) => {
-                let pattern = Pattern::parse(&e.numbering).ok()?;
+                let pattern = Pattern::parse(e.numbering.as_deref().unwrap_or("1.")).ok()?;
                 // Numbers with the levels above them need more room.
                 let room = if e.full {
                     360 + 180 * depth as i32
@@ -1872,7 +1876,7 @@ impl<'a> Body<'a> {
                     360
                 };
                 Some(Level {
-                    marker: Marker::Number(pattern, e.full, e.start),
+                    marker: Marker::Number(pattern, e.full, e.start.unwrap_or(1)),
                     at: base + e.indent.map_or(360, |s| s.0.twips()),
                     body: e.body_indent.map_or(room, |s| s.0.twips()).max(60),
                     style: None,
@@ -1908,70 +1912,86 @@ impl<'a> Body<'a> {
         // shares the numbering definition if its level is still free or
         // has the same shape; otherwise it gets a definition of its own.
         let (own, start, silent) = match block {
-            Block::List(l) => (&l.style, 1, l.marker.0.is_empty() && l.indent.is_none()),
+            Block::List(l) => (
+                &l.style,
+                None,
+                l.marker.0.is_empty() && l.indent.is_none() && l.body_indent.is_none(),
+            ),
             Block::Enum(e) => (
                 &e.style,
                 e.start,
-                e.numbering == "1." && !e.full && e.indent.is_none(),
+                e.numbering.is_none() && !e.full && e.indent.is_none() && e.body_indent.is_none(),
             ),
             _ => return,
         };
         // A list that says nothing about its marks is the next level of
         // the list style around it.
         let around = cx.list.and_then(|(parent, level)| {
-            let def = self.numbering.get(parent)?;
+            let style = self.numbering.style(parent);
             let depth = usize::from(level) + 1;
             let same = match own {
                 Some(s) => {
-                    self.list_styles.get(&s.0).and_then(|d| d.style.as_ref()) == def.style.as_ref()
+                    let wanted = self.list_styles.get(&s.0);
+                    wanted.and_then(|d| d.style.as_deref()) == style
                 }
-                None => silent && def.style.is_some(),
+                None => silent && style.is_some(),
             };
             (same && depth < crate::model::MAX_LIST_LEVELS).then_some((parent, depth))
         });
+        let again = cx.list.is_some_and(|at| !self.sublists.insert(at));
         let (num_id, depth) = match cx.list {
             _ if around.is_some() => {
                 let (parent, depth) = around.unwrap_or_default();
-                if start != 1
-                    && let Some(def) = self.numbering.get_mut(parent)
-                {
-                    def.starts[depth].get_or_insert(start);
+                // The lists around it count on.
+                let level = self.numbering.level(parent, depth).cloned();
+                match level {
+                    Some(mut level) if start.is_some() || again => {
+                        if let (Marker::Number(_, _, first), Some(n)) = (&mut level.marker, start) {
+                            *first = n;
+                        }
+                        (self.numbering.anew(parent, depth, &level), depth)
+                    }
+                    _ => (parent, depth),
                 }
-                (parent, depth)
             }
             _ if let Some(def) = own.as_ref().and_then(|s| self.list_styles.get(&s.0)) => {
                 let mut def = def.clone();
-                if start != 1 {
-                    def.starts[0] = Some(start);
-                }
+                def.starts[0] = start;
                 (self.numbering.add(def), 0)
             }
             Some((parent, level)) if usize::from(level) + 1 < crate::model::MAX_LIST_LEVELS => {
                 let depth = usize::from(level) + 1;
                 let base = self
                     .numbering
-                    .get(parent)
-                    .and_then(|d| d.levels[depth - 1].as_ref())
+                    .level(parent, depth - 1)
                     .map_or(cx.indent, |l| l.text_at() - 360);
                 let Some(wanted) = Self::level_for(block, depth, base, &cx.markers) else {
                     return;
                 };
-                let def = self.numbering.get_mut(parent);
-                match def {
-                    Some(def) if def.levels[depth].is_none() => {
-                        def.levels[depth] = Some(wanted);
+                let first = |l: &Level| match l.marker {
+                    Marker::Number(_, _, n) => Some(n),
+                    Marker::Bullet(_) => None,
+                };
+                let begins = |l: &Level| match l.marker {
+                    Marker::Number(_, _, n) => {
+                        Some(self.numbering.start(parent, depth).unwrap_or(n))
+                    }
+                    Marker::Bullet(_) => None,
+                };
+                match self.numbering.level(parent, depth) {
+                    None => {
+                        self.numbering.set_level(parent, depth, wanted);
                         (parent, depth)
                     }
-                    Some(def) if def.levels[depth].as_ref() == Some(&wanted) => (parent, depth),
-                    _ => {
-                        let mut own = self.numbering.get(parent).cloned().unwrap_or_default();
-                        own.style = None;
-                        for l in &mut own.levels[depth + 1..] {
-                            *l = None;
-                        }
-                        own.levels[depth] = Some(wanted);
-                        (self.numbering.add(own), depth)
+                    Some(l)
+                        if l.like(&wanted)
+                            && begins(l) == first(&wanted)
+                            && (!again || first(l).is_none()) =>
+                    {
+                        (parent, depth)
                     }
+                    // The numbers of the levels above go on.
+                    Some(_) => (self.numbering.anew(parent, depth, &wanted), depth),
                 }
             }
             // Deeper than Word's nine levels, or not in a list: a new list.
@@ -1987,8 +2007,7 @@ impl<'a> Body<'a> {
         };
         let text_at = self
             .numbering
-            .get(num_id)
-            .and_then(|d| d.levels[depth].as_ref())
+            .level(num_id, depth)
             .map_or(720, Level::text_at);
         let style = self.styles.id("list").to_owned();
         let markers = match block {
@@ -1998,6 +2017,7 @@ impl<'a> Body<'a> {
         let count = items.len();
         for (i, item) in items.iter().enumerate() {
             let last = cx.flush_end && i + 1 == count;
+            self.sublists.remove(&(num_id, depth as u8));
             let inner = BlockCx {
                 style: Some(style.clone()),
                 text: list_text.clone(),
@@ -3491,10 +3511,9 @@ impl<'a> Body<'a> {
             x.close("w:tblCellMar");
         }
         let parts = t.parts.clone().unwrap_or_default();
-        let there = t
-            .style
-            .as_ref()
-            .map_or([false; 4], |s| self.doc.table_parts(&s.0));
+        let there = self
+            .doc
+            .table_parts(t.style.as_ref().map_or("table", |s| &s.0));
         let shown = [
             (
                 0x20,

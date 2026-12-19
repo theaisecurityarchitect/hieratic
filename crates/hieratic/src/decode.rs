@@ -1024,6 +1024,20 @@ impl<T: Decode> Decode for Option<T> {
     }
 }
 
+impl<T: Decode> Decode for Box<T> {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        T::decode(v, cx).map(Self::new)
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        T::schema(defs)
+    }
+
+    fn item_schema(defs: &mut Defs) -> Value {
+        T::item_schema(defs)
+    }
+}
+
 impl<T: Decode> Decode for Vec<T> {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         let Value::Array(items) = v else {

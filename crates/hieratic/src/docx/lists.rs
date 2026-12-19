@@ -35,6 +35,17 @@ impl Level {
     pub fn text_at(&self) -> i32 {
         self.at + self.body
     }
+
+    /// Whether the two are the same but for the number they begin with.
+    pub fn like(&self, other: &Self) -> bool {
+        let mut same = self.clone();
+        if let (Marker::Number(_, _, start), Marker::Number(_, _, n)) =
+            (&mut same.marker, &other.marker)
+        {
+            *start = *n;
+        }
+        same == *other
+    }
 }
 
 /// A numbering definition: up to nine levels. Levels not set yet take the
@@ -47,6 +58,10 @@ pub struct Abstract {
     pub style: Option<String>,
     /// Where a level begins to count, if not where its style says.
     pub starts: [Option<u32>; 9],
+    /// The definition it goes on with, if it is only a list that begins
+    /// anew at some level, and that level. Its levels are those that are
+    /// not as in the definition.
+    pub of: Option<(u32, usize)>,
 }
 
 /// All numbering definitions of a document.
@@ -68,23 +83,72 @@ impl Numbering {
         self.abstracts.len() as u32 + self.base.map_or(0, |b| b.1)
     }
 
-    fn place(&self, num_id: u32) -> Option<usize> {
-        Some(
-            num_id
-                .checked_sub(self.base.map_or(0, |b| b.1))?
-                .checked_sub(1)? as usize,
-        )
+    /// Adds a list that goes on with `num_id`, but has a level of its own
+    /// at this depth, or counts it from another number. The numbers of the
+    /// levels above it are those of the list it goes on with.
+    pub fn anew(&mut self, num_id: u32, depth: usize, level: &Level) -> u32 {
+        let parent = self.at(num_id).map(|i| &self.abstracts[i]);
+        let mut def = match parent {
+            Some(p) if p.of.is_some() => p.clone(),
+            _ => Abstract {
+                of: Some((num_id, depth)),
+                ..Abstract::default()
+            },
+        };
+        if let Some((_, from)) = &mut def.of {
+            *from = depth;
+        }
+        for deeper in &mut def.levels[depth..] {
+            *deeper = None;
+        }
+        def.starts = [None; 9];
+        if let Marker::Number(_, _, start) = level.marker {
+            def.starts[depth] = Some(start);
+        }
+        let root = def.of.and_then(|(id, _)| self.at(id));
+        let there = root.and_then(|i| self.abstracts[i].levels[depth].as_ref());
+        if !there.is_some_and(|l| l.like(level)) {
+            def.levels[depth] = Some(level.clone());
+        }
+        self.add(def)
     }
 
-    /// The definition with this identifier.
-    pub fn get_mut(&mut self, num_id: u32) -> Option<&mut Abstract> {
-        let place = self.place(num_id)?;
-        self.abstracts.get_mut(place)
+    /// A level of a list, if a list uses it.
+    pub fn level(&self, num_id: u32, depth: usize) -> Option<&Level> {
+        let def = &self.abstracts[self.at(num_id)?];
+        def.levels[depth].as_ref().or_else(|| {
+            let (id, _) = def.of?;
+            self.abstracts[self.at(id)?].levels[depth].as_ref()
+        })
     }
 
-    /// The definition with this identifier.
-    pub fn get(&self, num_id: u32) -> Option<&Abstract> {
-        self.abstracts.get(self.place(num_id)?)
+    /// Gives a list a level it does not have yet.
+    pub fn set_level(&mut self, num_id: u32, depth: usize, level: Level) {
+        if let Some(i) = self.at(num_id) {
+            self.abstracts[i].levels[depth] = Some(level);
+        }
+    }
+
+    /// The list style a list belongs to.
+    pub fn style(&self, num_id: u32) -> Option<&str> {
+        let def = &self.abstracts[self.at(num_id)?];
+        let root = match def.of {
+            Some((id, _)) => &self.abstracts[self.at(id)?],
+            None => def,
+        };
+        root.style.as_deref()
+    }
+
+    /// The first number of a level, if the list says one of its own.
+    pub fn start(&self, num_id: u32, depth: usize) -> Option<u32> {
+        self.abstracts[self.at(num_id)?].starts[depth]
+    }
+
+    fn at(&self, num_id: u32) -> Option<usize> {
+        let place = num_id
+            .checked_sub(self.base.map_or(0, |b| b.1))?
+            .checked_sub(1)? as usize;
+        (place < self.abstracts.len()).then_some(place)
     }
 
     /// Whether there is nothing to write.
@@ -145,13 +209,22 @@ impl Numbering {
         let (first_shape, first_list) = self
             .base
             .map_or((0, 0), |b| (b.0 as usize + 1, b.1 as usize));
-        let filled: Vec<Vec<Level>> = self.abstracts.iter().map(fill).collect();
+        // Those that only begin anew have the shape of another.
+        let defs: Vec<&Abstract> = self
+            .abstracts
+            .iter()
+            .map(|d| {
+                let root = d.of.and_then(|(id, _)| self.at(id));
+                root.map_or(d, |i| &self.abstracts[i])
+            })
+            .collect();
+        let filled: Vec<Vec<Level>> = defs.iter().map(|d| fill(d)).collect();
         let mut unique: Vec<(&Vec<Level>, &Option<String>)> = Vec::new();
         let mut uses: Vec<usize> = Vec::new();
         let mut index: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
         let mut shape_of: Vec<usize> = Vec::with_capacity(filled.len());
-        for (levels, def) in filled.iter().zip(&self.abstracts) {
+        for (levels, def) in filled.iter().zip(&defs) {
             let key = format!("{:?}{levels:?}", def.style);
             let i = *index.entry(key).or_insert_with(|| {
                 unique.push((levels, &def.style));
@@ -169,38 +242,7 @@ impl Numbering {
                 x.val("w:styleLink", style);
             }
             for (l, level) in levels.iter().enumerate() {
-                let ilvl = l.to_string();
-                x.open("w:lvl", &[("w:ilvl", &ilvl)]);
-                match &level.marker {
-                    Marker::Bullet(b) => {
-                        x.val("w:start", 1).val("w:numFmt", "bullet");
-                        x.val("w:lvlText", b);
-                    }
-                    Marker::Number(pattern, full, start) => {
-                        x.val("w:start", start)
-                            .val("w:numFmt", pattern.counter(l).fmt());
-                        if let Some(style) = &level.style {
-                            x.val("w:pStyle", style);
-                        }
-                        if level.space_after {
-                            x.val("w:suff", "space");
-                        }
-                        x.val("w:lvlText", pattern.level_text(l, *full));
-                    }
-                }
-                x.val("w:lvlJc", "left");
-                x.open("w:pPr", &[]);
-                let left = (level.at + level.body).to_string();
-                let hanging = level.body.to_string();
-                x.empty("w:ind", &[("w:left", &left), ("w:hanging", &hanging)]);
-                x.close("w:pPr");
-                let mut look = Xml::fragment();
-                let extra = crate::docx::props::RunExtra::default();
-                crate::docx::props::run_props(&mut look, &level.look, extra, theme);
-                if !look.is_empty() {
-                    x.open("w:rPr", &[]).raw(&look.finish()).close("w:rPr");
-                }
-                x.close("w:lvl");
+                write_level(&mut x, l, level, theme);
             }
             x.close("w:abstractNum");
         }
@@ -211,21 +253,30 @@ impl Numbering {
             x.val("w:abstractNumId", shape + first_shape);
             // Lists that share a definition would count on from each
             // other; each one starts its numbered levels afresh.
-            if uses[*shape] > 1 {
-                for (l, level) in unique[*shape].0.iter().enumerate() {
-                    // Only levels the list really uses.
-                    if self.abstracts[i].levels[l].is_none() {
-                        continue;
+            let def = &self.abstracts[i];
+            let from = def.of.map_or(0, |(_, depth)| depth);
+            for (l, shared) in unique[*shape].0.iter().enumerate() {
+                let own = def.of.and(def.levels[l].as_ref());
+                let level = own.unwrap_or(shared);
+                // Only levels the list really uses.
+                let used = own.is_some() || defs[i].levels[l].is_some();
+                let start = match &level.marker {
+                    Marker::Number(_, _, start) if uses[*shape] > 1 && used && l >= from => {
+                        Some(def.starts[l].unwrap_or(*start))
                     }
-                    if let Marker::Number(_, _, start) = &level.marker {
-                        x.open("w:lvlOverride", &[("w:ilvl", &l.to_string())]);
-                        x.val(
-                            "w:startOverride",
-                            self.abstracts[i].starts[l].unwrap_or(*start),
-                        );
-                        x.close("w:lvlOverride");
-                    }
+                    _ => None,
+                };
+                if start.is_none() && own.is_none() {
+                    continue;
                 }
+                x.open("w:lvlOverride", &[("w:ilvl", &l.to_string())]);
+                if let Some(start) = start {
+                    x.val("w:startOverride", start);
+                }
+                if let Some(level) = own {
+                    write_level(&mut x, l, level, theme);
+                }
+                x.close("w:lvlOverride");
             }
             x.close("w:num");
         }
@@ -262,4 +313,40 @@ fn fill(def: &Abstract) -> Vec<Level> {
         out.push(level);
     }
     out
+}
+
+/// Writes one level of a definition.
+fn write_level(x: &mut Xml, l: usize, level: &Level, theme: &crate::model::Theme) {
+    let ilvl = l.to_string();
+    x.open("w:lvl", &[("w:ilvl", &ilvl)]);
+    match &level.marker {
+        Marker::Bullet(b) => {
+            x.val("w:start", 1).val("w:numFmt", "bullet");
+            x.val("w:lvlText", b);
+        }
+        Marker::Number(pattern, full, start) => {
+            x.val("w:start", start)
+                .val("w:numFmt", pattern.counter(l).fmt());
+            if let Some(style) = &level.style {
+                x.val("w:pStyle", style);
+            }
+            if level.space_after {
+                x.val("w:suff", "space");
+            }
+            x.val("w:lvlText", pattern.level_text(l, *full));
+        }
+    }
+    x.val("w:lvlJc", "left");
+    x.open("w:pPr", &[]);
+    let left = (level.at + level.body).to_string();
+    let hanging = level.body.to_string();
+    x.empty("w:ind", &[("w:left", &left), ("w:hanging", &hanging)]);
+    x.close("w:pPr");
+    let mut look = Xml::fragment();
+    let extra = crate::docx::props::RunExtra::default();
+    crate::docx::props::run_props(&mut look, &level.look, extra, theme);
+    if !look.is_empty() {
+        x.open("w:rPr", &[]).raw(&look.finish()).close("w:rPr");
+    }
+    x.close("w:lvl");
 }

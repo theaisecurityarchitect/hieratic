@@ -975,7 +975,12 @@ pub fn text_of(e: &Element) -> String {
 
 /// Whether content ends in a paragraph, or in a control that does.
 fn ends_in_paragraph(e: &Element) -> bool {
-    match e.elements().filter(|c| c.name != "w:sectPr").last() {
+    // The mark of an end can stand behind the last paragraph.
+    match e
+        .elements()
+        .filter(|c| !matches!(c.name.as_str(), "w:sectPr" | "w:bookmarkEnd"))
+        .last()
+    {
         Some(last) if last.name == "w:sdt" => {
             last.child("w:sdtContent").is_some_and(ends_in_paragraph)
         }

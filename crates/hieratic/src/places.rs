@@ -136,6 +136,19 @@ impl Step {
                 }
         )
     }
+
+    /// Whether the step brings or takes whole paragraphs, tables or rows,
+    /// so that what comes behind gets other numbers and pages.
+    pub fn moves(&self) -> bool {
+        !matches!(
+            self,
+            Self::Replace(_)
+                | Self::Bookmark { .. }
+                | Self::Control { .. }
+                | Self::Cells { .. }
+                | Self::BlockText { .. }
+        )
+    }
 }
 
 /// A part of the file that holds text.
@@ -910,11 +923,7 @@ impl Places {
             .last()
             .map(|e| e.name.clone());
         if !matches!(last.as_deref(), Some("w:p" | "w:sdt" | "w:customXml")) {
-            let to = body
-                .children
-                .iter()
-                .rposition(|n| !matches!(n, Node::Element(e) if e.name == "w:sectPr"))
-                .map_or(0, |i| i + 1);
+            let to = end_of_text(&body.children);
             body.children.insert(to, empty("w:p"));
         }
     }
@@ -1084,6 +1093,8 @@ impl Places {
             Step::BlockText { block, text } => {
                 self.charge(8, text.len())?;
                 let path = self.marked(body, BLOCK, *block, "block", self.blocks)?;
+                free(body, &path, Change::Text, &format!("block {block}"))?;
+                no_prompt(body, &path);
                 let e = at_mut(body, &path).ok_or_else(lost)?;
                 match e.name.as_str() {
                     GONE => Err(was_removed(&format!("block {block}"))),
@@ -1118,7 +1129,9 @@ impl Places {
                             }
                             _ => None,
                         };
+                        let path = outside(body, path, *after)?;
                         let (list, to) = behind_anchor(body, path.as_deref(), *after)?;
+                        beside_fields(&list[..to], *after)?;
                         insert(list, to, new, after.unwrap_or(usize::MAX));
                     }
                     Anchor::Bookmark(_) | Anchor::Control(_) => {}
@@ -1161,7 +1174,9 @@ impl Places {
                     new.push(p);
                 }
                 (self.nodes, self.bytes) = room;
+                let anchor = outside(body, anchor, *after)?;
                 let (list, to) = behind_anchor(body, anchor.as_deref(), *after)?;
+                beside_fields(&list[..to], *after)?;
                 list.splice(to..to, new);
                 Ok(())
             }
@@ -1171,6 +1186,9 @@ impl Places {
                     cells.iter().flatten().map(String::len).sum(),
                 )?;
                 let path = self.row(body, *table, *row)?;
+                let what = format!("row {row} of table {table}");
+                free(body, &path, Change::Text, &what)?;
+                no_prompt(body, &path);
                 let e = at_mut(body, &path).ok_or_else(lost)?;
                 if e.name == GONE {
                     return Err(was_removed(&format!("row {row} of table {table}")));
@@ -1203,6 +1221,11 @@ impl Places {
             }
             Step::RemoveRow { table, row } => {
                 let path = self.row(body, *table, *row)?;
+                let what = format!("row {row} of table {table}");
+                free(body, &path, Change::Removal, &what)?;
+                if let Some(e) = at(body, &path) {
+                    holds_no_locked(e, &what)?;
+                }
                 let (table_path, _) = self.table_of(body, *table)?;
                 let tbl = at(body, &table_path).ok_or_else(lost)?;
                 let mut all = Vec::new();
@@ -1359,6 +1382,45 @@ impl Places {
                 };
                 let mut full = table_path;
                 full.extend(found);
+                free(
+                    body,
+                    &full,
+                    Change::Blocks,
+                    &format!("the place in table {table}"),
+                )?;
+                // A row that the reader can repeat stands in a control of
+                // its own, and so does each new one.
+                if full.len() > 2
+                    && let Some(item) = at(body, &full[..full.len() - 2])
+                        .filter(|e| e.name == "w:sdt")
+                        .and_then(|e| e.child("w:sdtPr"))
+                        .filter(|pr| pr.child("w15:repeatingSectionItem").is_some())
+                {
+                    let mut pr = item.clone();
+                    // Word gives it a number when it opens the file.
+                    pr.children
+                        .retain(|n| !matches!(n, Node::Element(e) if e.name == "w:id"));
+                    for row in &mut new {
+                        let Node::Element(inner) =
+                            std::mem::replace(row, Node::Text(String::new()))
+                        else {
+                            continue;
+                        };
+                        *row = Node::Element(Element {
+                            name: "w:sdt".into(),
+                            attrs: vec![(AFTER.to_owned(), number.to_string())],
+                            children: vec![
+                                Node::Element(pr.clone()),
+                                Node::Element(Element {
+                                    name: "w:sdtContent".into(),
+                                    attrs: Vec::new(),
+                                    children: vec![Node::Element(inner)],
+                                }),
+                            ],
+                        });
+                    }
+                    full.truncate(full.len() - 2);
+                }
                 let (list, i) = slot(body, &full).ok_or_else(lost)?;
                 let to = if before {
                     i
@@ -1392,6 +1454,24 @@ impl Places {
         replaced: bool,
     ) -> Result<Vec<usize>, Trouble> {
         let path = self.marked(body, BLOCK, block, "block", self.blocks)?;
+        let change = if replaced {
+            Change::Blocks
+        } else {
+            Change::Removal
+        };
+        let what = format!("block {block}");
+        free(body, &path, change, &what)?;
+        if let Some(e) = at(body, &path) {
+            holds_no_locked(e, &what)?;
+        }
+        if replaced {
+            no_prompt(body, &path);
+        } else if let Some(sdt) = last_in_locked(body, &path) {
+            return Err(Trouble::hint(
+                format!("block {block} is all that stands in {sdt}, which cannot be removed"),
+                "give it an empty text instead: {\"block\": …, \"text\": \"\"}",
+            ));
+        }
         let (list, i) = slot(body, &path).ok_or_else(lost)?;
         let Some(e) = el(&list[i]) else {
             return Err(lost());
@@ -1513,6 +1593,8 @@ impl Places {
                         "accept or refuse the tracked change in Word first, or change it there",
                     ));
                 }
+                let what = format!("the content control \"{}\"", shorten(name));
+                free(&story.root, &path, Change::Inside, &what)?;
                 let Some(sdt) = at_mut(&mut story.root, &path) else {
                     continue;
                 };
@@ -1529,6 +1611,79 @@ impl Places {
         }
         Ok(())
     }
+}
+
+/// The control that cannot be removed and would be empty without a block.
+fn last_in_locked(body: &Element, path: &[usize]) -> Option<String> {
+    let mut e = body;
+    for (depth, &i) in path.iter().enumerate() {
+        e = e.children.get(i).and_then(el)?;
+        if e.name != "w:sdt" || depth + 1 >= path.len() {
+            continue;
+        }
+        let Some(pr) = e.child("w:sdtPr") else {
+            continue;
+        };
+        if val(pr, "w:lock") != Some("sdtLocked") {
+            continue;
+        }
+        let mut left = e.clone();
+        if let Some((list, i)) = slot(&mut left, &path[depth + 1..]) {
+            list[i] = gone(BLOCK, 0);
+        }
+        if emptied(&left) {
+            let name = val(pr, "w:alias").or(val(pr, "w:tag"));
+            return Some(name.map_or_else(
+                || "a content control".to_owned(),
+                |n| format!("the content control \"{}\"", shorten(n)),
+            ));
+        }
+    }
+    None
+}
+
+/// The way to what new blocks go behind: the block itself, or the content
+/// control around it if that does not take them and ends with the block.
+fn outside(
+    body: &mut Element,
+    path: Option<Vec<usize>>,
+    after: Option<usize>,
+) -> Result<Option<Vec<usize>>, Trouble> {
+    let Some(mut path) = path else {
+        return Ok(None);
+    };
+    if let Some((depth, why, hint)) = held(body, &path, Change::Blocks) {
+        // Whether nothing follows the block, up to the control.
+        let mut e = at(body, &path[..depth]);
+        let mut last = true;
+        for &i in &path[depth..] {
+            let Some(inner) = e else { break };
+            last &= inner.children[i + 1..]
+                .iter()
+                .filter_map(el)
+                .all(|e| is_mark(&e.name) || e.name == GONE || e.name == "w:sdtEndPr");
+            e = inner.children.get(i).and_then(el);
+        }
+        if !last {
+            let what = after.map_or_else(|| "the place".to_owned(), |n| format!("block {n}"));
+            return Err(Trouble::hint(format!("{what} {why}"), hint));
+        }
+        path.truncate(depth);
+    } else {
+        no_prompt(body, &path);
+    }
+    Ok(Some(path))
+}
+
+/// Refuses a place in the result of a field.
+fn beside_fields(before: &[Node], after: Option<usize>) -> Result<(), Trouble> {
+    if after.is_some() && in_a_field(before) {
+        return Err(Trouble::hint(
+            "the place is inside of a field, such as a table of contents, which Word works out again",
+            "put the new content behind the field, or in front of it",
+        ));
+    }
+    Ok(())
 }
 
 /// The list and the place in it for what is added behind a block, behind
@@ -1559,14 +1714,174 @@ fn behind_anchor<'b>(
         }
         (_, None) => {
             // At the end, before what says how the last pages look.
-            let to = body
-                .children
-                .iter()
-                .rposition(|n| !matches!(n, Node::Element(e) if e.name == "w:sectPr"))
-                .map_or(0, |i| i + 1);
+            let to = end_of_text(&body.children);
             (&mut body.children, to)
         }
     })
+}
+
+/// The end of the text: in front of what says how the last pages look,
+/// which is the last element of the body. White space may follow it.
+fn end_of_text(list: &[Node]) -> usize {
+    match list.iter().rposition(|n| el(n).is_some()) {
+        Some(i) if el(&list[i]).is_some_and(|e| e.name == "w:sectPr") => i,
+        _ => list.len(),
+    }
+}
+
+/// What a content control around a place keeps away.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// New blocks, beside or in place of those there.
+    Blocks,
+    /// A new text for a paragraph or a cell.
+    Text,
+    /// Blocks or rows that go.
+    Removal,
+    /// Something in a control inside of it.
+    Inside,
+}
+
+/// Why a content control does not take a change of what stands in it.
+fn refusal(pr: &Element, change: Change) -> Option<(String, &'static str)> {
+    let name = val(pr, "w:alias").or(val(pr, "w:tag"));
+    let name = name.map_or_else(
+        || "a content control".to_owned(),
+        |n| format!("the content control \"{}\"", shorten(n)),
+    );
+    let kind = control_kind(pr);
+    if is_locked(pr) && !(kind == "group" && change == Change::Inside) {
+        return Some((
+            format!("stands in {name}, which is locked against changes"),
+            "take the lock off in Word (Developer, Properties), or leave the place alone",
+        ));
+    }
+    if is_bound(pr) {
+        return Some((
+            format!("stands in {name}, which shows what is stored elsewhere in the file"),
+            "change it in Word",
+        ));
+    }
+    if change == Change::Inside {
+        return None;
+    }
+    if kind == "group" {
+        return Some((
+            format!("stands in {name}, whose text is fixed"),
+            "fill in the controls inside of it, or ungroup it in Word",
+        ));
+    }
+    if change == Change::Removal {
+        return None;
+    }
+    let listed = pr
+        .child("w:docPartObj")
+        .and_then(|d| val(d, "w:docPartGallery"))
+        .is_some_and(|g| g.contains("Table of") || g.contains("Bibliograph"));
+    if listed {
+        return Some((
+            format!("stands in {name}, which Word works out again"),
+            "put it behind the list, or in front of it",
+        ));
+    }
+    let free = matches!(kind, "rich text" | "repeating part" | "building block")
+        || change == Change::Text && kind == "text";
+    (!free).then(|| {
+        (
+            format!("stands in {name}, which holds {}", a(kind)),
+            "give the control a new value with \"control\", or use a rich text control in Word",
+        )
+    })
+}
+
+/// The outermost content control on the way to a place that does not take
+/// a change: how long the way to it is, and why.
+fn held(root: &Element, path: &[usize], change: Change) -> Option<(usize, String, &'static str)> {
+    let mut e = root;
+    for (depth, &i) in path.iter().enumerate() {
+        e = e.children.get(i).and_then(el)?;
+        if e.name == "w:sdt"
+            && depth + 1 < path.len()
+            && let Some((why, hint)) = e.child("w:sdtPr").and_then(|pr| refusal(pr, change))
+        {
+            return Some((depth + 1, why, hint));
+        }
+    }
+    None
+}
+
+/// Refuses a change in a content control that does not take it.
+fn free(root: &Element, path: &[usize], change: Change, what: &str) -> Result<(), Trouble> {
+    match held(root, path, change) {
+        Some((_, why, hint)) => Err(Trouble::hint(format!("{what} {why}"), hint)),
+        None => Ok(()),
+    }
+}
+
+/// Refuses to wipe out a content control that cannot be removed.
+fn holds_no_locked(e: &Element, what: &str) -> Result<(), Trouble> {
+    let locked = e.descendants("w:sdtPr").into_iter().any(|pr| {
+        matches!(
+            val(pr, "w:lock"),
+            Some("sdtLocked" | "contentLocked" | "sdtContentLocked")
+        )
+    });
+    if locked {
+        return Err(Trouble::hint(
+            format!("{what} holds a content control that is locked"),
+            "take the lock off in Word (Developer, Properties), or leave the place alone",
+        ));
+    }
+    Ok(())
+}
+
+/// What is written into a control is not its prompt any more.
+fn no_prompt(root: &mut Element, path: &[usize]) {
+    let mut e = root;
+    for &i in path {
+        let Some(next) = e.children.get_mut(i).and_then(el_mut) else {
+            return;
+        };
+        e = next;
+        if e.name == "w:sdt"
+            && let Some(pr) = child_mut(e, "w:sdtPr")
+        {
+            pr.children
+                .retain(|n| !matches!(n, Node::Element(c) if c.name == "w:showingPlcHdr"));
+        }
+    }
+}
+
+/// Whether a place in a list of blocks is inside of a field that goes over
+/// several paragraphs, such as a table of contents.
+fn in_a_field(list: &[Node]) -> bool {
+    let mut open = 0i64;
+    for e in list.iter().filter_map(el) {
+        for mark in e.descendants("w:fldChar") {
+            match mark.attr("w:fldCharType") {
+                Some("begin") => open += 1,
+                Some("end") => open -= 1,
+                _ => {}
+            }
+        }
+    }
+    open > 0
+}
+
+/// Marks for the blocks that go with something around them, so that a
+/// later change that names one of them learns what became of it.
+fn leavings(nodes: &[Node], out: &mut Vec<Node>) {
+    for e in nodes.iter().filter_map(el) {
+        if let Some(number) = e.attr(BLOCK).and_then(|n| n.parse().ok()) {
+            let mut left = gone(BLOCK, number);
+            if let (Some(table), Some(left)) = (e.attr(TABLE), el_mut(&mut left)) {
+                set_attr(left, TABLE, table.to_owned());
+            }
+            out.push(left);
+        } else if wrapper(&e.name) {
+            leavings(&e.children, out);
+        }
+    }
 }
 
 /// A paragraph one point high, which keeps two tables apart.
@@ -1605,9 +1920,6 @@ fn between_tables() -> Node {
 /// with those beside them, and the text does not end with a table. What
 /// is added later behind the same block stands behind it.
 fn insert(list: &mut Vec<Node>, to: usize, mut new: Vec<Node>, number: usize) {
-    if new.is_empty() {
-        return;
-    }
     fn block(n: &Node) -> Option<&str> {
         el(n)
             .filter(|e| matches!(e.name.as_str(), "w:p" | "w:tbl" | "w:sdt" | "w:sectPr"))
@@ -1615,7 +1927,17 @@ fn insert(list: &mut Vec<Node>, to: usize, mut new: Vec<Node>, number: usize) {
     }
     let before = list[..to].iter().rev().find_map(block);
     let after = list[to..].iter().find_map(block);
-    if before == Some("w:tbl") && new.iter().find_map(block) == Some("w:tbl") {
+    if new.is_empty() {
+        // Nothing to put there, but tables stay apart, and the text does
+        // not end with one or become empty.
+        if before == Some("w:tbl") && matches!(after, Some("w:tbl" | "w:sectPr") | None) {
+            new.push(between_tables());
+        } else if before.is_none() && matches!(after, Some("w:sectPr") | None) {
+            new.push(empty("w:p"));
+        } else {
+            return;
+        }
+    } else if before == Some("w:tbl") && new.iter().find_map(block) == Some("w:tbl") {
         new.insert(0, between_tables());
     }
     if new.iter().rev().find_map(block) == Some("w:tbl")
@@ -1689,6 +2011,23 @@ fn at_bookmark(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), 
             "new content goes into the text of the document itself; set the bookmark there, in Word",
         ));
     }
+    let what = format!("the bookmark \"{shown}\"");
+    free(&story.root, &path[..=depth], Change::Blocks, &what)?;
+    let same_number = story
+        .root
+        .descendants("w:bookmarkStart")
+        .into_iter()
+        .filter(|b| b.attr("w:id") == Some(id.as_str()))
+        .count();
+    if same_number > 1 {
+        return Err(Trouble::hint(
+            format!(
+                "the bookmark \"{shown}\" has the same number as another one, so its end is not clear"
+            ),
+            "open the file in Word and save it once; Word numbers them anew",
+        ));
+    }
+    let prompt_way = way.to_vec();
     let list = &mut at_mut(&mut story.root, way).ok_or_else(lost)?.children;
 
     /// Whether there is anything to see before and behind the end (or the
@@ -1777,6 +2116,7 @@ fn at_bookmark(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), 
         all.children.push(node.clone());
     }
     drop_mark(&mut all, &id);
+    holds_no_locked(&all, &format!("the bookmark \"{shown}\""))?;
     if let Some(what) = held_by_others(&all) {
         return Err(Trouble::hint(
             format!("the bookmark \"{shown}\" holds {what} that goes on outside it"),
@@ -1786,8 +2126,10 @@ fn at_bookmark(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), 
     let mut end = start.clone();
     end.name = "w:bookmarkEnd".into();
     end.attrs.retain(|(k, _)| k == "w:id");
-    list.splice(first..=last, std::iter::empty());
-    let mut to = first;
+    let mut left = Vec::new();
+    leavings(&list[first..=last], &mut left);
+    let mut to = first + left.len();
+    list.splice(first..=last, left);
     list.insert(to, Node::Element(start));
     to += 1;
     let before = list.len();
@@ -1800,6 +2142,7 @@ fn at_bookmark(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), 
         to += list.len() - before;
         list.insert(to, Node::Element(end));
     }
+    no_prompt(&mut story.root, &prompt_way);
     story.touched = true;
     Ok(())
 }
@@ -1850,6 +2193,9 @@ fn into_control(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(),
             "in Word, put a rich text control around a whole paragraph of the text itself, not in a table, a header or a line",
         ));
     }
+    let what = format!("the content control \"{shown}\"");
+    free(&story.root, &path, Change::Inside, &what)?;
+    no_prompt(&mut story.root, &path[..outside]);
     let sdt = at_mut(&mut story.root, &path).ok_or_else(lost)?;
     let pr = sdt.child("w:sdtPr").ok_or_else(lost)?;
     if is_locked(pr) {
@@ -1884,6 +2230,7 @@ fn into_control(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(),
             "in Word, put a rich text control around a whole paragraph of the text",
         ));
     }
+    holds_no_locked(content, &what)?;
     if let Some(what) = held_by_others(content) {
         return Err(Trouble::hint(
             format!("the content control \"{shown}\" holds {what} that goes on outside it"),
@@ -1895,11 +2242,13 @@ fn into_control(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(),
             .retain(|n| !matches!(n, Node::Element(e) if e.name == "w:showingPlcHdr"));
     }
     let content = child_mut(sdt, "w:sdtContent").ok_or_else(lost)?;
-    content.children.clear();
+    let mut left = Vec::new();
+    leavings(&content.children, &mut left);
+    content.children = left;
     if new.is_empty() {
         content.children.push(empty("w:p"));
     } else {
-        content.children = new;
+        content.children.extend(new);
     }
     story.touched = true;
     Ok(())

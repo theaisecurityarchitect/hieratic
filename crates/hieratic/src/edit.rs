@@ -2690,6 +2690,19 @@ fn xml_of(data: &[u8]) -> Option<Result<&str, ()>> {
 /// The first function of a formula that is not known to be harmless, or a
 /// link to another program ("|").
 fn odd_call(formula: &str) -> Option<String> {
+    let known = |word: &str| {
+        let name = word.to_ascii_uppercase();
+        let name = name
+            .trim_start_matches("_XLFN.")
+            .trim_start_matches("_XLWS.");
+        name.is_empty() || WORKBOOK_FUNCTIONS.binary_search(&name).is_ok()
+    };
+    // A function can be handed to another one by its name alone.
+    let handed = |word: &str| {
+        let name = word.to_ascii_uppercase();
+        name.find("_XLETA.")
+            .is_some_and(|at| at > 0 || !known(&name["_XLETA.".len()..]))
+    };
     let mut word = String::new();
     let mut chars = formula.chars();
     while let Some(c) = chars.next() {
@@ -2720,11 +2733,7 @@ fn odd_call(formula: &str) -> Option<String> {
             }
             '|' => return Some("|".into()),
             '(' => {
-                let name = word.to_ascii_uppercase();
-                let name = name
-                    .trim_start_matches("_XLFN.")
-                    .trim_start_matches("_XLWS.");
-                if !name.is_empty() && WORKBOOK_FUNCTIONS.binary_search(&name).is_err() {
+                if !known(&word) {
                     return Some(word);
                 }
                 word.clear();
@@ -2732,10 +2741,11 @@ fn odd_call(formula: &str) -> Option<String> {
             c if c.is_alphanumeric() || matches!(c, '_' | '.') => word.push(c),
             // A space may stand between a name and its bracket.
             c if c.is_whitespace() => {}
+            _ if handed(&word) => return Some(word),
             _ => word.clear(),
         }
     }
-    None
+    handed(&word).then_some(word)
 }
 
 /// The relationships a chart names for its workbook.
@@ -3299,6 +3309,8 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
     // the text Word keeps ready for inserting.
     let mut names = vec![(main.clone(), false)];
     let mut later = Vec::new();
+    // What notes and comments have to be.
+    let mut roots: BTreeMap<String, &str> = BTreeMap::new();
     let mut styles_part = None;
     for rel in &main_rels {
         if rel.external {
@@ -3313,6 +3325,16 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
             }
             continue;
         };
+        for (tail, root) in [
+            ("/footnotes", "w:footnotes"),
+            ("/endnotes", "w:endnotes"),
+            ("/comments", "w:comments"),
+        ] {
+            // Two kinds cannot share a part.
+            if ends(&[tail]) && *roots.entry(name.clone()).or_insert(root) != root {
+                return Err(one(odd_file()));
+            }
+        }
         if ends(&["/header", "/footer", "/footnotes", "/endnotes"]) {
             names.push((name, false));
         } else if ends(&["/comments"]) {
@@ -3360,6 +3382,9 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
         // The checks tell elements apart by the short names Word gives
         // its languages.
         if root.attr("xmlns:w") != Some(W) || !usual_prefixes(&root) {
+            return Err(one(odd_file()));
+        }
+        if roots.get(&name).is_some_and(|r| root.name != *r) {
             return Err(one(odd_file()));
         }
         check_fields(&root, fills && !fixed).map_err(one)?;
@@ -3548,6 +3573,7 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
             stories: &mut stories,
             live: &mut live,
             work: crate::graft::Work::default(),
+            deadline: bounds.deadline,
         };
         let taken = graft.take(new).map_err(one)?;
         places.pieces = taken.pieces;
@@ -3588,10 +3614,17 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     if counts && let Some(document) = stories.first_mut() {
         places.tidy(&mut document.root);
     }
+    // Numbers the changes may have moved, and what shows them elsewhere.
+    let mut recounted = false;
     if !captions.is_empty()
         && let Some(document) = stories.first_mut()
     {
-        crate::graft::count_captions(&mut document.root, &captions);
+        recounted = crate::graft::count_captions(&mut document.root, &captions);
+    }
+    if recounted || job.steps.iter().any(|(step, _)| step.moves()) {
+        for story in stories.iter_mut().take(live) {
+            story.touched |= crate::graft::refresh(&mut story.root, recounted);
+        }
     }
     for story in stories.into_iter().take(live) {
         if story.touched {

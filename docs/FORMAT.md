@@ -217,7 +217,9 @@ is the next level, up to nine levels; bulleted and numbered lists can be mixed.
 ```
 
 `numbering` is a pattern as for headings: `"1."`, `"a)"`, `"(i)"`, `"A."`.
-`start` sets the first number. Every `enum` starts counting again. `spacing`
+`start` sets the first number. Every `enum` starts counting again, also a
+second one in the same entry; with `full` it goes on showing the numbers of the
+entries around it. `spacing`
 sets the space between the entries; text properties such as `size` reach all
 entries, also those of lists inside. `style` names a [list
 style](#list-styles). Lists are real Word lists: pressing Enter in Word
@@ -1179,7 +1181,8 @@ real Word style, so it shows up in the style gallery and can be changed there.
 
 In `table` stand the `stroke`, `fill` and `inset` of the whole table and the
 looks of its parts: `header`, `last_row`, `first_column`, `last_column`, the
-stripes `odd` and `even` (as many rows as `stripe` says, one by default), and
+stripes `odd` and `even` (as many rows as `stripe` says; if it does not, as many
+as the style it builds on has, or one), and
 `odd_columns` and `even_columns`. A part takes `fill`, `stroke` (its edges),
 `align`, `valign` and text properties. The text properties of the style itself
 hold for all cells. A table style builds on `table`, the thin grey lines and
@@ -1216,8 +1219,9 @@ A level has a `marker` or a `numbering`, with `start` and `full`, the indents
 the mark. The last level is repeated for those below it. With a style it makes
 no difference whether the element is a `list` or an `enum`. A list inside is
 the next level of the style, unless it has a `marker`, a `numbering` or an
-`indent` of its own. `start` sets another first number for one list. List styles
-of a template cannot be named yet.
+`indent` of its own. `start` sets another first number for one list. `marker`,
+`numbering`, `full` and the indents cannot stand next to `style`, which says
+them already. List styles of a template cannot be named yet.
 
 ## Templates
 
@@ -1668,7 +1672,10 @@ also for tables and lists, as with a [template](#templates). Notes, comments,
 lists, bookmarks and captions are fitted in: numbered captions are counted
 through the whole file, so "Table 1" becomes "Table 2" if a new table stands
 before it, and Word works the references to them out again when it opens the
-file.
+file, also those in notes, headers and footers. The same holds for references to
+pages, notes and the numbers of headings whenever a change adds or removes
+blocks. Captions whose numbers depend on more than their order, as with a
+chapter number in front, are left to Word altogether.
 
 | Place | Where the content goes |
 | --- | --- |
@@ -1678,7 +1685,13 @@ file.
 | `control` | Into a rich text content control around paragraphs, in place of what stands there. |
 
 The place lies in the text of the document itself, not in a table, a header or
-a note. A later change sees the new content: `replace` finds texts in it, and
+a note. A content control around it that is locked, or that shows a value stored
+elsewhere, is not written into; behind its last paragraph, or that of a control
+that holds no more than a text, a date or a choice, the content goes behind the
+control. Nothing goes into a table of contents or another field either: Word
+would write over it. If `content` comes out empty, for example an `each` over an
+empty list, what stood there is gone, and an empty paragraph stays only where
+Word needs one, as between two tables. A later change sees the new content: `replace` finds texts in it, and
 what is added behind the same block stands behind it. It has no block numbers.
 
 `section`, `toc`, `index`, `bibliography` and citations cannot stand in new

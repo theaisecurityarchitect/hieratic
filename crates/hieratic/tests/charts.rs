@@ -542,6 +542,10 @@ fn a_workbook_that_is_more_than_numbers_is_refused() {
         r#"T1[[#All],[a']]]&amp;WEBSERVICE(A2)"#,
         "'open&amp;WEBSERVICE(A2)",
         "T1[open&amp;WEBSERVICE(A2)",
+        // Handed over by its name alone.
+        "_xlfn.BYROW(A1:A2,_xleta.WEBSERVICE)",
+        "_xlfn.BYCOL(A1:A2, _xlfn._xleta.SUM)",
+        "A1+_xleta.IMAGE",
     ] {
         for (name, text) in [
             (

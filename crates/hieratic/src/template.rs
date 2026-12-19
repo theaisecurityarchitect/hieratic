@@ -1778,7 +1778,7 @@ impl Template {
                 numbering
                     .elements()
                     .filter(|e| e.name == element)
-                    .filter_map(|e| e.attr(key)?.parse::<u32>().ok())
+                    .filter_map(|e| e.attr(key)?.trim().parse::<u32>().ok())
                     .max()
                     .unwrap_or(0)
             };

@@ -116,11 +116,15 @@ fn a_list_style_gives_the_marks() {
             val(&par, "w:ilvl").unwrap().to_owned(),
         )
     };
-    // A list inside is the next level; one with a mark of its own is not
-    // part of the style.
+    // A list inside is the next level; one with a mark of its own brings
+    // it along, and the lists around it count on.
     assert_eq!(of("c"), (of("a").0, "1".into()));
-    let (_, own) = shape_of(&of("d").0);
-    assert!(own.descendants("w:styleLink").is_empty());
+    let (own, around) = shape_of(&of("d").0);
+    assert_eq!(val(&around, "w:styleLink"), style.attr("w:styleId"));
+    let own = own.descendants("w:lvl");
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].attr("w:ilvl"), Some("2"));
+    assert_eq!(val(own[0], "w:lvlText"), Some("*"));
     // Every list begins anew, at its own number if it names one.
     let start = |text: &str| val(&shape_of(&of(text).0).0, "w:startOverride").map(str::to_owned);
     assert_ne!(of("a").0, of("e").0);

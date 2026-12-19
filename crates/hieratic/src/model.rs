@@ -240,7 +240,7 @@ impl Style {
                 }
             }
             if let Some(t) = &self.table
-                && !(1..=100).contains(&t.stripe)
+                && t.stripe.is_some_and(|s| !(1..=100).contains(&s))
             {
                 cx.key("table", |cx| {
                     cx.key("stripe", |cx| cx.error("a stripe has 1 to 100 rows", None));
@@ -947,7 +947,7 @@ object! {
         /// A character style.
         pub style: Option<CharStyleRef>,
         /// The look the text had before: marks its look as a tracked change. Text properties that are left out were those of the text around.
-        pub was: Option<crate::track::SpanWas>,
+        pub was: Option<Box<crate::track::SpanWas>>,
     }
     flatten(props: TextProps)
 }
@@ -3413,6 +3413,18 @@ object! {
 /// One entry of a list: its blocks.
 pub type Item = Content;
 
+/// Refuses what a list says next to a list style that says it already.
+fn given_by_style(keys: &[(&str, bool)], cx: &mut Cx) {
+    for (key, _) in keys.iter().filter(|(_, given)| *given) {
+        cx.key(key, |cx| {
+            cx.error_hint(
+                "the list style gives the marks and the indents",
+                "write it into \"levels\" of the list style, or leave \"style\" out",
+            );
+        });
+    }
+}
+
 object! {
     /// A bulleted list. A list inside an item is the next level.
     pub struct List {
@@ -3439,12 +3451,12 @@ object! {
     pub struct Enum {
         /// The entries. Each is a string, an element, or an array of blocks.
         pub items: Vec<Item>,
-        /// How the entries are numbered, for example "1.", "a)", "(i)" or "1.1". The signs 1, a, A, i and I count; everything else is written as it is.
-        pub numbering: String = "1.".to_owned(),
+        /// How the entries are numbered, for example "1.", "a)", "(i)" or "1.1"; "1." by default. The signs 1, a, A, i and I count; everything else is written as it is.
+        pub numbering: Option<String>,
         /// A list style, which gives the marks and indents of all levels.
         pub style: Option<ListStyleRef>,
-        /// The number of the first entry.
-        pub start: u32 = 1,
+        /// The number of the first entry; 1 by default, or what the list style says.
+        pub start: Option<u32>,
         /// Whether an entry shows the numbers of the levels above it, as in 2.1.
         pub full: bool,
         /// How far the numbers are indented.
@@ -5311,6 +5323,16 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         }
         "list" => {
             let l: List = decode_map(map, cx, skip);
+            if l.style.is_some() {
+                given_by_style(
+                    &[
+                        ("marker", !l.marker.0.is_empty()),
+                        ("indent", l.indent.is_some()),
+                        ("body_indent", l.body_indent.is_some()),
+                    ],
+                    cx,
+                );
+            }
             if l.marker.0.len() > MAX_LIST_LEVELS {
                 cx.key("marker", |cx| {
                     cx.error(format!("a list has at most {MAX_LIST_LEVELS} levels"), None);
@@ -5328,7 +5350,18 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         }
         "enum" => {
             let e: Enum = decode_map(map, cx, skip);
-            if let Err(msg) = crate::numbering::Pattern::parse(&e.numbering) {
+            if e.style.is_some() {
+                given_by_style(
+                    &[
+                        ("numbering", e.numbering.is_some()),
+                        ("full", e.full),
+                        ("indent", e.indent.is_some()),
+                        ("body_indent", e.body_indent.is_some()),
+                    ],
+                    cx,
+                );
+            }
+            if let Some(Err(msg)) = e.numbering.as_deref().map(crate::numbering::Pattern::parse) {
                 cx.key("numbering", |cx| {
                     cx.error_hint(
                         msg,
@@ -5336,7 +5369,7 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                     );
                 });
             }
-            if e.start > 32767 {
+            if e.start.is_some_and(|s| s > 32767) {
                 cx.key("start", |cx| {
                     cx.error("a list starts at 32767 at most", None)
                 });
@@ -5774,8 +5807,8 @@ object! {
         pub odd_columns: Option<TablePart>,
         /// Columns 2, 4, 6 and so on.
         pub even_columns: Option<TablePart>,
-        /// How many rows make a stripe.
-        pub stripe: u32 = 1,
+        /// How many rows make a stripe; 1 by default, or what the style it extends says.
+        pub stripe: Option<u32>,
     }
 }
 
@@ -7771,16 +7804,14 @@ impl Document {
         let mut found = [false; 4];
         let mut at = Some(name);
         for _ in 0..=self.styles.len() {
-            let Some(style) = at.and_then(|n| self.styles.get(n)) else {
-                break;
-            };
-            if let Some(t) = &style.table {
+            let Some(name) = at else { break };
+            if let Some(t) = self.styles.get(name).and_then(|s| s.table.as_ref()) {
                 found[0] |= t.last_row.is_some();
                 found[1] |= t.first_column.is_some();
                 found[2] |= t.last_column.is_some();
                 found[3] |= t.odd_columns.is_some() || t.even_columns.is_some();
             }
-            at = style.extends.as_deref();
+            at = self.base_of(name);
         }
         found
     }

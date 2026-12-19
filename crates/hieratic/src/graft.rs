@@ -36,6 +36,8 @@ pub(crate) struct Graft<'a> {
     pub live: &'a mut usize,
     /// What is being worked on.
     pub work: Work,
+    /// When it has to be done.
+    pub deadline: Option<std::time::Instant>,
 }
 
 /// Parts that grow piece by piece, and the names that are taken.
@@ -90,9 +92,39 @@ pub(crate) struct Taken {
 /// The document the content was written as.
 struct Source {
     files: BTreeMap<String, Vec<u8>>,
+    /// What kind of part each is, by its name.
+    kinds: BTreeMap<String, String>,
 }
 
 impl Source {
+    fn of(files: BTreeMap<String, Vec<u8>>) -> Result<Self, Trouble> {
+        let mut source = Self {
+            files,
+            kinds: BTreeMap::new(),
+        };
+        let types = source
+            .part(TYPES)?
+            .ok_or_else(|| Trouble::new("the new content does not say what its parts are"))?;
+        let said = |by: &str| -> BTreeMap<String, String> {
+            types
+                .elements()
+                .filter_map(|e| Some((e.attr(by)?.to_lowercase(), e.attr("ContentType")?.into())))
+                .collect()
+        };
+        let (parts, endings) = (said("PartName"), said("Extension"));
+        for name in source.files.keys() {
+            let lower = name.to_lowercase();
+            let kind = parts.get(&format!("/{lower}")).or_else(|| {
+                let (_, extension) = lower.rsplit_once('.')?;
+                endings.get(extension)
+            });
+            if let Some(kind) = kind {
+                source.kinds.insert(name.clone(), kind.clone());
+            }
+        }
+        Ok(source)
+    }
+
     fn part(&self, name: &str) -> Result<Option<Element>, Trouble> {
         match self.files.get(name) {
             Some(data) => read(data).map(Some),
@@ -178,8 +210,17 @@ impl Graft<'_> {
             .map(Vec::as_slice)
     }
 
+    fn in_time(&self) -> Result<(), Trouble> {
+        match self.deadline {
+            Some(d) if std::time::Instant::now() >= d => {
+                Err(Trouble::new("changing the file takes too long"))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn store(&mut self, part: &str, data: Vec<u8>) {
-        if !self.order.iter().any(|n| n == part) {
+        if self.bytes(part).is_none() {
             self.order.push(part.to_owned());
         }
         self.changed.insert(part.to_owned(), data);
@@ -194,22 +235,38 @@ impl Graft<'_> {
 
     /// A name no part has. Word finds parts whatever the case of their
     /// names.
-    fn fresh(&mut self, stem: &str, extension: &str) -> String {
+    fn fresh(&mut self, stem: &str, extension: &str) -> Result<String, Trouble> {
         if self.work.names.is_empty() {
-            self.work.names = self.order.iter().map(|n| n.to_lowercase()).collect();
+            let mut names: BTreeSet<String> = self.order.iter().map(|n| n.to_lowercase()).collect();
+            // What the file says about a part it does not have would be
+            // said twice.
+            names.extend(
+                self.opened(TYPES)?
+                    .root
+                    .elements()
+                    .filter_map(|e| e.attr("PartName"))
+                    .map(|n| n.trim().trim_start_matches('/').to_lowercase()),
+            );
+            self.work.names = names;
         }
         let start = format!("{}{stem}", folder(&self.main()));
         let next = self.work.next.entry(stem.to_owned()).or_insert(0);
+        let names = &mut self.work.names;
+        // Relationships can be left over as well.
+        let mut take = |name: &str| {
+            let name = name.to_lowercase();
+            !names.contains(&rels_name(&name)) && names.insert(name)
+        };
         // What a file has one of carries no number.
         let usual = format!("{start}.{extension}");
-        if !stem.contains('/') && self.work.names.insert(usual.to_lowercase()) {
-            return usual;
+        if !stem.contains('/') && take(&usual) {
+            return Ok(usual);
         }
         loop {
             *next += 1;
             let name = format!("{start}{next}.{extension}");
-            if self.work.names.insert(name.to_lowercase()) {
-                return name;
+            if take(&name) {
+                return Ok(name);
             }
         }
     }
@@ -296,7 +353,7 @@ impl Graft<'_> {
         content_type: &str,
         data: Vec<u8>,
     ) -> Result<String, Trouble> {
-        let name = self.fresh(stem, extension);
+        let name = self.fresh(stem, extension)?;
         self.declare(&name, content_type)?;
         self.store(&name, data);
         Ok(name)
@@ -313,9 +370,7 @@ impl Graft<'_> {
             },
         )
         .map_err(|e| Trouble::new(format!("the new content cannot be taken over: {e}")))?;
-        let source = Source {
-            files: entries.into_iter().map(|e| (e.name, e.data)).collect(),
-        };
+        let source = Source::of(entries.into_iter().map(|e| (e.name, e.data)).collect())?;
         let mut document = source
             .part(DOCUMENT)?
             .ok_or_else(|| Trouble::new("the new content cannot be found"))?;
@@ -328,8 +383,10 @@ impl Graft<'_> {
             roots.extend(footnotes.as_mut());
             roots.extend(endnotes.as_mut());
             roots.extend(comments.as_mut());
+            self.in_time()?;
             self.renumber(&mut roots)?;
             self.rename_bookmarks(&mut roots);
+            self.in_time()?;
             self.looks(&source, &mut roots)?;
         }
 
@@ -504,10 +561,12 @@ impl Graft<'_> {
                 ..Element::default()
             },
         };
-        let numbers = |root: &Element, name: &str, key: &str| -> BTreeSet<String> {
+        // A number can be written with spaces around it.
+        let number = |e: &Element, key: &str| -> Option<i64> { e.attr(key)?.trim().parse().ok() };
+        let numbers = |root: &Element, name: &str, key: &str| -> BTreeSet<i64> {
             root.elements()
                 .filter(|e| e.name == name)
-                .filter_map(|e| e.attr(key).map(str::to_owned))
+                .filter_map(|e| number(e, key))
                 .collect()
         };
         let had = [
@@ -518,10 +577,10 @@ impl Graft<'_> {
         if let Some(own) = &own_lists {
             for e in own.elements() {
                 let new = match e.name.as_str() {
-                    "w:abstractNum" => e
-                        .attr("w:abstractNumId")
-                        .is_some_and(|id| !had[0].contains(id)),
-                    "w:num" => e.attr("w:numId").is_some_and(|id| !had[1].contains(id)),
+                    "w:abstractNum" => {
+                        number(e, "w:abstractNumId").is_some_and(|id| !had[0].contains(&id))
+                    }
+                    "w:num" => number(e, "w:numId").is_some_and(|id| !had[1].contains(&id)),
                     _ => false,
                 };
                 if new {
@@ -754,13 +813,7 @@ impl Graft<'_> {
         let name = self.stories[i].name.clone();
         self.relations(source, &from, &name, &mut notes, carried)?;
         let story = &mut self.stories[i];
-        let mut next = story
-            .root
-            .elements()
-            .filter_map(|e| e.attr("w:id")?.trim().parse::<i64>().ok())
-            .max()
-            .unwrap_or(0)
-            .clamp(0, i64::from(i32::MAX) - 1_000_000);
+        let mut free = Free::of(&story.root, 0);
         let mut numbers = BTreeMap::new();
         for node in notes.children {
             let Node::Element(mut note) = node else {
@@ -770,7 +823,7 @@ impl Graft<'_> {
             if note.name != one || note.attr("w:type").is_some() {
                 continue;
             }
-            next += 1;
+            let next = free.next();
             for (_, v) in note.attrs.iter_mut().filter(|(k, _)| k == "w:id") {
                 numbers.insert(v.clone(), next.to_string());
                 *v = next.to_string();
@@ -831,17 +884,12 @@ impl Graft<'_> {
             Some(name) => {
                 self.relations(source, FROM, &name, &mut comments, carried)?;
                 let mut root = read(self.bytes(&name).unwrap_or_default())?;
-                let mut next = root
-                    .elements()
-                    .filter_map(|e| e.attr("w:id")?.trim().parse::<i64>().ok())
-                    .max()
-                    .unwrap_or(-1)
-                    .clamp(-1, i64::from(i32::MAX) - 1_000_000);
+                let mut free = Free::of(&root, -1);
                 for node in comments.children {
                     let Node::Element(mut comment) = node else {
                         continue;
                     };
-                    next += 1;
+                    let next = free.next();
                     for (_, v) in comment.attrs.iter_mut().filter(|(k, _)| k == "w:id") {
                         numbers.insert(v.clone(), next.to_string());
                         *v = next.to_string();
@@ -945,14 +993,14 @@ impl Graft<'_> {
         if let Some(name) = carried.get(part) {
             return Ok(name.clone());
         }
+        self.in_time()?;
         let missing = || Trouble::new("a part of the new content is missing");
         let data = source.files.get(part).ok_or_else(missing)?.clone();
-        let types = source.part(TYPES)?.ok_or_else(missing)?;
-        let kind = crate::edit::content_type(&types, part).ok_or_else(missing)?;
+        let kind = source.kinds.get(part).ok_or_else(missing)?;
         let file = part.strip_prefix("word/").unwrap_or(part);
         let (stem, extension) = file.rsplit_once('.').ok_or_else(missing)?;
         let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
-        let name = self.add_part(stem, extension, &kind, data)?;
+        let name = self.add_part(stem, extension, kind, data)?;
         carried.insert(part.to_owned(), name.clone());
         // A chart names its workbook by the first identifier, and has no
         // other relationship.
@@ -977,6 +1025,36 @@ impl Graft<'_> {
             self.store(&rels_name(&name), written(&root));
         }
         Ok(name)
+    }
+}
+
+/// The numbers that notes or comments leave free.
+struct Free {
+    used: BTreeSet<i64>,
+    last: i64,
+}
+
+impl Free {
+    /// Numbers behind those of the file, and behind `floor`.
+    fn of(root: &Element, floor: i64) -> Self {
+        let used: BTreeSet<i64> = root
+            .elements()
+            .filter_map(|e| e.attr("w:id")?.trim().parse().ok())
+            .collect();
+        // Word takes 31 bits.
+        let last = used.last().map_or(floor, |n| {
+            (*n).clamp(floor, i64::from(i32::MAX) - 1_000_000)
+        });
+        Self { used, last }
+    }
+
+    fn next(&mut self) -> i64 {
+        loop {
+            self.last += 1;
+            if !self.used.contains(&self.last) {
+                return self.last;
+            }
+        }
     }
 }
 
@@ -1085,9 +1163,9 @@ fn sequence(code: &str) -> Option<Sequence> {
 }
 
 /// Numbers the captions of these sequences anew, in the order they stand
-/// in: new ones have come between the old ones. Fields that refer to them
-/// are worked out again when Word opens the file.
-pub(crate) fn count_captions(document: &mut Element, names: &BTreeSet<String>) {
+/// in: new ones have come between the old ones. Says whether a number may
+/// have changed.
+pub(crate) fn count_captions(document: &mut Element, names: &BTreeSet<String>) -> bool {
     struct Field {
         code: String,
         shows: bool,
@@ -1101,12 +1179,19 @@ pub(crate) fn count_captions(document: &mut Element, names: &BTreeSet<String>) {
         changed: bool,
         /// Whether the old numbers are kept, and only looked at.
         look: bool,
-        odd: bool,
+        /// The sequences that are left to Word.
+        odd: BTreeSet<String>,
     }
     impl Count<'_> {
         fn number(&mut self, code: &str) -> Option<String> {
             let seq = sequence(code).filter(|s| self.names.contains(&s.name))?;
-            self.odd |= seq.odd;
+            if self.odd.contains(&seq.name) {
+                return None;
+            }
+            if seq.odd {
+                self.odd.insert(seq.name);
+                return None;
+            }
             let n = self.numbers.entry(seq.name).or_insert(0);
             *n = seq.set.unwrap_or_else(|| n.saturating_add(1));
             Some(seq.counter.format(*n))
@@ -1201,27 +1286,50 @@ pub(crate) fn count_captions(document: &mut Element, names: &BTreeSet<String>) {
         open: Vec::new(),
         changed: false,
         look: true,
-        odd: false,
+        odd: BTreeSet::new(),
     };
     count.walk(document);
     // Sequences that start anew with every chapter, or the like.
-    if count.odd || !count.changed {
-        return;
-    }
+    let odd = count.odd.clone();
     count.look = false;
     count.numbers.clear();
     count.open.clear();
     count.walk(document);
-    refresh(document);
+    let changed = count.changed || !odd.is_empty();
+    if !odd.is_empty() {
+        worked_out_again(document, &|code| {
+            sequence(code).is_some_and(|s| odd.contains(&s.name))
+        });
+    }
+    changed
 }
 
-/// Lets Word work out the fields again that refer to a place.
-fn refresh(document: &mut Element) {
-    fn is_reference(code: &str) -> bool {
-        code.split_whitespace()
-            .next()
-            .is_some_and(|w| w.eq_ignore_ascii_case("REF"))
-    }
+/// Lets Word work out the fields again that refer to a place: those that
+/// show its page, the number of a note or of a heading, and, if the
+/// numbers of captions changed, all others. Says whether there are any.
+pub(crate) fn refresh(root: &mut Element, captions: bool) -> bool {
+    worked_out_again(root, &|code| {
+        let mut words = code.split_whitespace();
+        let first = words.next().unwrap_or_default().to_ascii_uppercase();
+        match first.as_str() {
+            "PAGEREF" | "NOTEREF" => true,
+            "REF" => {
+                captions
+                    || words.any(|w| {
+                        matches!(
+                            w.to_ascii_lowercase().as_str(),
+                            "\\n" | "\\r" | "\\w" | "\\p"
+                        )
+                    })
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Marks the fields with such a code, so that Word works them out when it
+/// opens the file.
+fn worked_out_again(document: &mut Element, wanted: &dyn Fn(&str) -> bool) -> bool {
     // Which beginnings of fields, counted through the text, are theirs.
     let mut open: Vec<(usize, String)> = Vec::new();
     let mut seen = 0usize;
@@ -1235,7 +1343,7 @@ fn refresh(document: &mut Element) {
             }
             ("w:fldChar", Some("end")) => {
                 if let Some((n, code)) = open.pop()
-                    && is_reference(&code)
+                    && wanted(&code)
                 {
                     theirs.insert(n);
                 }
@@ -1253,6 +1361,7 @@ fn refresh(document: &mut Element) {
         stack.extend(kids.into_iter().rev());
     }
     let mut at = 0usize;
+    let mut marked = false;
     let mut stack: Vec<&mut Element> = vec![document];
     while let Some(e) = stack.pop() {
         let dirty = match e.name.as_str() {
@@ -1260,15 +1369,18 @@ fn refresh(document: &mut Element) {
                 at += 1;
                 theirs.contains(&(at - 1))
             }
-            "w:fldSimple" => e.attr("w:instr").is_some_and(is_reference),
+            "w:fldSimple" => e.attr("w:instr").is_some_and(wanted),
             _ => false,
         };
-        if dirty && e.attr("w:dirty").is_none() {
+        if dirty && !matches!(e.attr("w:dirty"), Some("true" | "1" | "on")) {
+            e.attrs.retain(|(k, _)| k != "w:dirty");
             e.attrs.push(("w:dirty".into(), "true".into()));
+            marked = true;
         }
         stack.extend(e.children.iter_mut().rev().filter_map(|n| match n {
             Node::Element(c) => Some(c),
             Node::Text(_) => None,
         }));
     }
+    marked
 }
