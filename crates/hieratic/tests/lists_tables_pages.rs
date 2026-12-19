@@ -238,7 +238,9 @@ fn table_grid_spans_and_widths() {
     // Row properties.
     let last = rows[4].child("w:trPr").unwrap();
     assert!(last.child("w:cantSplit").is_some());
-    assert_eq!(last.child("w:trHeight").unwrap().attr("w:val"), Some("567"));
+    // One centimetre with the 2 points above and below the text, which Word
+    // adds to what stands here.
+    assert_eq!(last.child("w:trHeight").unwrap().attr("w:val"), Some("487"));
     // Header cells are bold.
     assert!(cells(0)[0].descendants("w:b").len() == 2);
 }

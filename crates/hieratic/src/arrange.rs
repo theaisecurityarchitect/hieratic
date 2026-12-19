@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 
 use crate::decode::{Cx, Decode, Defs, Object, decode_map};
 use crate::model::{
-    Block, Cell, CellSpec, Columns, Content, Inl, Inline, Leader, MAX_COLUMNS, Par, Row, RowSpec,
-    Slot, Space, Span, Table, TableStroke, TextProps,
+    Block, Cell, CellSpec, Columns, Content, DropCap, Inl, Inline, Leader, MAX_COLUMNS, Par, Row,
+    RowSpec, Slot, Space, Span, Table, TableStroke, TextProps,
 };
 use crate::values::{Color, HAlign, Length, Sides, Size, Stroke, Width};
 use crate::{keyword, object};
@@ -160,13 +160,45 @@ impl Decode for TermEntry {
         }
         let mut item: TermItem = decode_map(map, cx, &["description"]);
         if let Some(v) = map.get("description") {
-            cx.key("description", |cx| item.set_field("description", v, cx));
+            cx.key("description", |cx| {
+                item.set_field("description", v, cx);
+                if let Some(Block::Par(p)) = item.description.0.first() {
+                    first_of_terms(p, cx);
+                }
+            });
         }
         Some(Self(item))
     }
 
     fn schema(defs: &mut Defs) -> Value {
         TermItem::schema(defs)
+    }
+}
+
+/// Reports what the first paragraph of a description cannot have, because it
+/// goes on in the line of its term.
+fn first_of_terms(p: &Par, cx: &mut Cx) {
+    let indented = p.par.first_line_indent.is_some_and(|i| i.0.0 != 0.0);
+    for (key, there, hint) in [
+        (
+            "drop_cap",
+            matches!(p.drop_cap, Some(DropCap(Some(_)))),
+            "remove \"drop_cap\"",
+        ),
+        (
+            "first_line_indent",
+            indented,
+            "remove \"first_line_indent\"; \"indent\" and \"hanging_indent\" of the list say where its lines begin",
+        ),
+    ] {
+        if there {
+            cx.error_hint(
+                format!(
+                    "the description begins in the line of its term, where \"{key}\" has no place"
+                ),
+                hint,
+            );
+        }
     }
 }
 
@@ -209,6 +241,8 @@ pub struct Role {
     pub sticky: bool,
     /// The space between the blocks of a cell.
     pub gap: Option<Size>,
+    /// The room all empty columns between the others take, in twips.
+    pub room: i32,
 }
 
 impl Object for Role {
@@ -638,10 +672,12 @@ impl Table {
         let aligns = std::mem::take(&mut self.column_align);
         let heads = self.header.len();
         let mut at = 0;
-        // Whether a row stands before that stays whatever the reader does
-        // with the changes, and the change of the last row.
-        let mut stays = false;
+        // Whether a row is left in front once all changes are accepted, or
+        // rejected, and the last change there was.
+        let mut left = [false; 2];
         let mut before: Option<crate::track::RowChanged> = None;
+        // The room below the header is part of it, and repeated with it.
+        let mut below_header = None;
         for (rows, is_head) in [(&mut self.header, true), (&mut self.rows, false)] {
             let mut out = Vec::with_capacity(rows.len() * 2);
             for (n, RowSpec(mut row)) in std::mem::take(rows).into_iter().enumerate() {
@@ -687,28 +723,55 @@ impl Table {
                     }
                     row.cells.push(CellSpec(cell));
                 }
-                // The room comes and goes with a row that was added or
-                // taken out.
-                let change = match &row.change {
-                    None if !stays => before.take(),
-                    own => own.clone(),
+                // The room between two rows is there when both of them are.
+                let stays = match &row.change {
+                    None => [true; 2],
+                    Some(c) => [!c.deleted, c.deleted],
                 };
-                stays |= row.change.is_none();
-                before = row.change.clone();
-                if down > 0 && (n > 0 || (!is_head && heads > 0)) {
-                    out.push(RowSpec(Row {
+                let wanted = [left[0] && stays[0], left[1] && stays[1]];
+                let spanned = slots.iter().any(|s| matches!(s, Slot::Continue(_)));
+                let change = match wanted {
+                    [true, true] => Some(None),
+                    // A cell that reaches over it counts it.
+                    [false, false] => spanned.then(|| row.change.clone()),
+                    [accepted, _] => {
+                        let one = row.change.as_ref().or(before.as_ref());
+                        one.map(|c| {
+                            Some(crate::track::RowChanged {
+                                deleted: !accepted,
+                                by: c.by.clone(),
+                            })
+                        })
+                    }
+                };
+                left = [left[0] || stays[0], left[1] || stays[1]];
+                if row.change.is_some() {
+                    before.clone_from(&row.change);
+                }
+                if down > 0
+                    && (n > 0 || (!is_head && heads > 0))
+                    && let Some(change) = change
+                {
+                    let between = RowSpec(Row {
                         height: Some(gap(down)),
                         exact_height: true,
                         breakable: Some(false),
                         change,
                         ..Row::default()
-                    }));
+                    });
+                    if n > 0 {
+                        out.push(between);
+                    } else {
+                        below_header = Some(between);
+                    }
                 }
                 out.push(RowSpec(row));
             }
             *rows = out;
         }
+        self.header.extend(below_header);
         if across > 0 {
+            self.role.room = across * (columns as i32 - 1);
             let given = self.columns.take().map(|c| c.0).unwrap_or_default();
             let mut all = Vec::with_capacity(wide);
             for c in 0..columns {

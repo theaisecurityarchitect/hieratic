@@ -44,6 +44,10 @@ struct Def {
     list: Option<u32>,
 }
 
+/// The distance above and below the content of a cell in the usual style of
+/// tables, in twips.
+const USUAL_ROOM: i32 = 40;
+
 fn size(pt: f64) -> Option<Size> {
     Some(Size(Length::pt(pt)))
 }
@@ -278,6 +282,65 @@ impl Styles {
             lines = lines.or(Some(DEFAULT_LINES));
         }
         (size, lines, font)
+    }
+
+    /// Looks a style up, then those it builds on, until one of them says
+    /// what is wanted: in the template, or among the styles of the document.
+    fn along<T>(
+        &self,
+        id: &str,
+        template: Option<&crate::xml::Element>,
+        in_file: impl Fn(&crate::xml::Element) -> Option<T>,
+        own: impl Fn(&Def) -> Option<T>,
+    ) -> Option<T> {
+        let mut at = id.to_owned();
+        // A style may build on itself by way of others.
+        for _ in 0..16 {
+            let (found, next) = if let Some(styles) = template {
+                let e = styles
+                    .elements()
+                    .find(|e| e.name == "w:style" && e.attr("w:styleId") == Some(&at))?;
+                let base = e.child("w:basedOn").and_then(|b| b.attr("w:val"));
+                (in_file(e), base.map(str::to_owned))
+            } else {
+                let def = self.defs.iter().find(|d| d.id == at)?;
+                (own(def), def.based_on.clone())
+            };
+            if found.is_some() {
+                return found;
+            }
+            at = next?;
+        }
+        None
+    }
+
+    /// The space a paragraph style keeps above, in points.
+    pub fn space_above(&self, id: &str, template: Option<&crate::xml::Element>) -> f64 {
+        let in_file = |e: &crate::xml::Element| {
+            let space = e.child("w:pPr")?.child("w:spacing")?.attr("w:before")?;
+            space.parse::<f64>().ok().map(|v| v / 20.0)
+        };
+        self.along(id, template, in_file, |d| d.par.above.map(|s| s.0.0))
+            .unwrap_or(0.0)
+    }
+
+    /// The distance a table style keeps between the content of a cell and
+    /// its upper and lower edge, in twips.
+    pub fn cell_room(&self, id: &str, template: Option<&crate::xml::Element>) -> (i32, i32) {
+        let in_file = |e: &crate::xml::Element| {
+            let room = e.child("w:tblPr")?.child("w:tblCellMar")?;
+            let side = |name: &str| {
+                let v = room.child(name).and_then(|s| s.attr("w:w"));
+                v.and_then(|v| v.parse::<i32>().ok())
+                    .map_or(0, |v| v.clamp(0, 31_680))
+            };
+            Some((side("w:top"), side("w:bottom")))
+        };
+        let own = |d: &Def| match d.table.as_ref().and_then(|t| t.inset) {
+            Some(inset) => Some((inset.top.0.twips(), inset.bottom.0.twips())),
+            None => (d.id == "TableGrid").then_some((USUAL_ROOM, USUAL_ROOM)),
+        };
+        self.along(id, template, in_file, own).unwrap_or((0, 0))
     }
 
     /// The identifier of the style of a heading that is left out of the
@@ -731,7 +794,8 @@ fn table_look(x: &mut Xml, def: &Def, theme: &crate::model::Theme) {
             .close("w:tblBorders");
     }
     let usual = plain.then(|| {
-        let (up, side) = (Size(Length::pt(2.0)), Size(Length::pt(5.4)));
+        let up = Size(Length::pt(f64::from(USUAL_ROOM) / 20.0));
+        let side = Size(Length::pt(5.4));
         crate::values::Sides {
             left: side,
             top: up,

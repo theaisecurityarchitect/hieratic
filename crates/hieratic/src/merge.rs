@@ -64,19 +64,22 @@ fn field(code: &str) -> Option<Field> {
         ..Field::default()
     };
     while let Some(part) = parts.next() {
+        // Word also reads a look without a space in front of it.
+        let (part, stuck) = match part.strip_prefix("\\*") {
+            Some(how) if !how.is_empty() => ("\\*".to_owned(), Some(how.to_owned())),
+            _ => (part, None),
+        };
         match part.to_ascii_lowercase().as_str() {
             "\\b" => out.before = parts.next().unwrap_or_default(),
             "\\f" => out.after = parts.next().unwrap_or_default(),
             "\\*" => {
-                let how = parts.next().unwrap_or_default();
+                let how = stuck.or_else(|| parts.next()).unwrap_or_default();
                 if !how.eq_ignore_ascii_case("MERGEFORMAT")
                     && !how.eq_ignore_ascii_case("CHARFORMAT")
                 {
                     out.odd = Some(format!("\\* {how}"));
                 }
             }
-            // Word also reads the look without a space in front of it.
-            "\\*mergeformat" | "\\*charformat" => {}
             // For addresses in East Asian order, which changes no text.
             "\\m" | "\\v" => {}
             _ => {
@@ -204,17 +207,20 @@ pub(crate) fn codes(root: &Element, out: &mut Vec<String>) {
 }
 
 /// The names of the data, as columns are compared with them.
-pub(crate) struct Names(HashMap<String, String>);
+///
+/// The second are the names the file gives to the entries of its repeated
+/// parts.
+pub(crate) struct Names<'a>(HashMap<String, String>, BTreeSet<String>, &'a Value);
 
-impl Names {
-    pub fn new(data: &Value) -> Self {
+impl<'a> Names<'a> {
+    pub fn new(data: &'a Value, repeated: BTreeSet<String>) -> Self {
         let mut names = HashMap::new();
         for key in data.as_object().into_iter().flat_map(|o| o.keys()) {
             if crate::data::is_a_name(key) {
                 names.entry(plain(key)).or_insert_with(|| key.clone());
             }
         }
-        Self(names)
+        Self(names, repeated, data)
     }
 
     /// The name a column means: a value of the data itself, or a way to
@@ -225,15 +231,39 @@ impl Names {
         }
         let column = column.trim();
         let way = column.contains('.') && column.split('.').all(crate::data::is_a_name);
-        way.then(|| column.to_owned())
+        if !way {
+            return None;
+        }
+        let (first, rest) = column.split_once('.')?;
+        let Some(key) = self.0.get(&plain(first)) else {
+            return Some(column.to_owned());
+        };
+        if self.1.contains(first) {
+            return Some(column.to_owned());
+        }
+        // Each step is compared like a whole name. One that is not there
+        // stays as it is written, for the message.
+        let mut out = key.clone();
+        let mut at = self.2.get(key);
+        for step in rest.split('.') {
+            let there = at.and_then(Value::as_object).and_then(|o| {
+                let like = |(k, _): &(&String, &Value)| {
+                    crate::data::is_a_name(k) && plain(k) == plain(step)
+                };
+                o.get_key_value(step).or_else(|| o.iter().find(like))
+            });
+            out.push('.');
+            out.push_str(there.map_or(step, |(k, _)| k));
+            at = there.map(|(_, v)| v);
+        }
+        Some(out)
     }
 
-    /// Whether the data has a value for a column. `repeated` are the names
-    /// the file gives to the entries of its repeated parts.
-    pub fn knows(&self, column: &str, repeated: &BTreeSet<String>) -> bool {
+    /// Whether the data has a value for a column.
+    pub fn knows(&self, column: &str) -> bool {
         self.0.contains_key(&plain(column))
             || column.trim().split_once('.').is_some_and(|(first, _)| {
-                self.0.contains_key(&plain(first)) || repeated.contains(first)
+                self.0.contains_key(&plain(first)) || self.1.contains(first)
             })
     }
 }
@@ -332,7 +362,7 @@ fn marks_in(nodes: &[Node]) -> (Vec<Node>, Vec<Node>) {
 
 /// Makes placeholders of the merge fields of a part. Gives whether there was
 /// any.
-pub(crate) fn open(root: &mut Element, data: &Names, troubles: &mut Vec<Trouble>) -> bool {
+pub(crate) fn open(root: &mut Element, data: &Names<'_>, troubles: &mut Vec<Trouble>) -> bool {
     let mut any = false;
     let mut all = fields(root);
     if all.iter().any(|f| field(&f.code).is_some()) {

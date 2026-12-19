@@ -539,6 +539,7 @@ pub(crate) fn more_than_text(e: &Element) -> Option<&'static str> {
             | "w:r"
             | "w:t"
             | "w:tab"
+            | "w:ptab"
             | "w:br"
             | "w:cr"
             | "w:noBreakHyphen"
@@ -589,7 +590,9 @@ pub(crate) fn in_place_of(old: &[&Element], new: Option<Node>) -> Vec<Node> {
     fn marks<'a>(e: &'a Element, seen: &mut usize, out: &mut Vec<(&'a Element, usize)>) {
         match e.name.as_str() {
             "w:pPr" | "w:rPr" | "w:tcPr" => {}
-            "w:t" | "w:tab" | "w:br" | "w:cr" | "w:noBreakHyphen" | "w:softHyphen" => *seen += 1,
+            "w:t" | "w:tab" | "w:ptab" | "w:br" | "w:cr" | "w:noBreakHyphen" | "w:softHyphen" => {
+                *seen += 1;
+            }
             name if is_mark(name) => out.push((e, *seen)),
             _ => {
                 for child in e.elements() {
@@ -636,9 +639,32 @@ pub(crate) fn in_place_of(old: &[&Element], new: Option<Node>) -> Vec<Node> {
         };
         if first { &mut before } else { &mut behind }.push(Node::Element((*e).clone()));
     }
-    before.extend(new);
+    before.extend(new.map(|new| keep_leaders(old, new)));
     before.extend(behind);
     before
+}
+
+/// Tabs of the new text that stand where the old one had a tab to the edge
+/// of the line, with the dots in front of it, are such tabs again.
+fn keep_leaders(old: &[&Element], mut new: Node) -> Node {
+    fn tabs<'a>(e: &'a Element, out: &mut Vec<&'a Element>) {
+        match e.name.as_str() {
+            "w:pPr" | "w:rPr" | "w:tcPr" | "w:del" | "w:moveFrom" => {}
+            "w:tab" | "w:ptab" => out.push(e),
+            _ => e.elements().for_each(|c| tabs(c, out)),
+        }
+    }
+    let mut there = Vec::new();
+    old.iter().for_each(|e| tabs(e, &mut there));
+    if let Node::Element(run) = &mut new {
+        let own = run.children.iter_mut().filter_map(el_mut);
+        for (tab, was) in own.filter(|e| e.name == "w:tab").zip(there) {
+            if was.name == "w:ptab" {
+                *tab = was.clone();
+            }
+        }
+    }
+    new
 }
 
 /// What stands in the way of taking something out, if anything.
@@ -3402,7 +3428,7 @@ fn plain(nodes: &[Node], out: &mut String, room: usize) -> bool {
         left -= 1;
         match e.name.as_str() {
             "w:t" => out.push_str(&text_of(e)),
-            "w:tab" => out.push('\t'),
+            "w:tab" | "w:ptab" => out.push('\t'),
             "w:br" | "w:cr" => out.push('\n'),
             "w:pPr" | "w:rPr" | "w:del" | "w:moveFrom" | "w:instrText" | "w:sdtPr" => {}
             _ => {

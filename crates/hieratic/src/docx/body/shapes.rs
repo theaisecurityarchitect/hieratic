@@ -455,6 +455,7 @@ impl Body<'_> {
         let breaks = (self.page_break, self.col_break);
         (self.page_break, self.col_break) = (false, false);
         let after_table = self.after_table.take();
+        let bare = std::mem::take(&mut self.bare);
         let mark = self.note_mark.take();
         let avail = self.avail;
         self.blocks(x, rels, blocks, &inner, None);
@@ -465,6 +466,7 @@ impl Body<'_> {
         self.avail = avail;
         self.note_mark = mark;
         self.after_table = after_table;
+        self.bare = bare;
         (self.page_break, self.col_break) = breaks;
     }
 

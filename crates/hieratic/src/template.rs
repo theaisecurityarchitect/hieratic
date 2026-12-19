@@ -1308,7 +1308,7 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
             },
             "w:instrText" => add(&mut open, &e.text(), state, place)?,
             "w:delInstrText" => add(&mut open, &e.text(), (true, change), place)?,
-            "w:tab" | "w:br" | "w:cr" | "w:noBreakHyphen" | "w:softHyphen" => {
+            "w:tab" | "w:ptab" | "w:br" | "w:cr" | "w:noBreakHyphen" | "w:softHyphen" => {
                 add(&mut open, " ", state, place)?;
             }
             "w:t" | "w:delText" => {

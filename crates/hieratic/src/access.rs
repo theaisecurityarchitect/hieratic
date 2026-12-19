@@ -30,8 +30,11 @@ struct Look {
     /// In half points.
     size: Option<f64>,
     bold: Option<bool>,
+    hidden: Option<bool>,
     /// Whether a table style colours anything.
     colours: bool,
+    /// Whether a table style draws lines or backgrounds, if it says so.
+    lines: Option<bool>,
 }
 
 struct Style {
@@ -44,6 +47,8 @@ struct Checker<'a> {
     plain: Look,
     /// The style of the paragraphs that name none.
     usual: Option<String>,
+    /// The same for tables.
+    usual_table: Option<String>,
     /// Whether the page is white where nothing says otherwise: no colour
     /// for all pages, and nothing that lies behind the text.
     white: bool,
@@ -105,6 +110,9 @@ fn letters(props: Option<&Element>, look: &mut Look) {
     if let Some(bold) = on(props.child("w:b")) {
         look.bold = Some(bold);
     }
+    if let Some(hidden) = on(props.child("w:vanish")) {
+        look.hidden = Some(hidden);
+    }
     // Word's own marker has colours of its own, so it counts as unknown.
     if props.child("w:highlight").is_some() {
         look.fill = Some("?".into());
@@ -125,6 +133,8 @@ impl Look {
         self.fill = over.fill.clone().or(self.fill.take());
         self.size = over.size.or(self.size);
         self.bold = over.bold.or(self.bold);
+        self.hidden = over.hidden.or(self.hidden);
+        self.lines = over.lines.or(self.lines);
         self.colours |= over.colours;
     }
 }
@@ -157,7 +167,7 @@ fn shown(e: &Element) -> String {
     while let Some(e) = stack.pop() {
         match e.name.as_str() {
             "w:t" | "m:t" => out.push_str(&e.text()),
-            "w:tab" | "w:br" => out.push(' '),
+            "w:tab" | "w:ptab" | "w:br" => out.push(' '),
             "w:del" | "w:moveFrom" | "w:txbxContent" | "mc:Fallback" | "w:pPr" | "w:rPr" => {}
             _ => {
                 let inner: Vec<&Element> = e.elements().collect();
@@ -169,6 +179,97 @@ fn shown(e: &Element) -> String {
         }
     }
     out
+}
+
+/// Whether something is deleted here, or moved to another place, and only
+/// its trace is left.
+fn gone(e: &Element) -> bool {
+    ["w:del", "w:moveFrom"]
+        .iter()
+        .any(|name| !e.descendants(name).is_empty())
+}
+
+/// Whether one of these lines is drawn.
+fn drawn(borders: &Element) -> bool {
+    borders
+        .elements()
+        .any(|l| !matches!(l.attr("w:val"), Some("none" | "nil")))
+}
+
+/// Whether a table style draws lines or backgrounds, for all of a table or
+/// for parts of it.
+fn style_lines(style: &Element) -> Option<bool> {
+    let says = |name: &str| style.descendants(name);
+    let any = ["w:tblBorders", "w:tcBorders"]
+        .iter()
+        .flat_map(|name| says(name))
+        .any(drawn)
+        || says("w:shd")
+            .iter()
+            .any(|s| s.attr("w:fill").is_some_and(|f| f != "auto"));
+    if any {
+        return Some(true);
+    }
+    (!says("w:tblBorders").is_empty()).then_some(false)
+}
+
+/// The text of a link that is written as a field.
+#[derive(Default)]
+struct FieldLink {
+    code: String,
+    text: String,
+    shows: bool,
+    draws: bool,
+    gone: bool,
+}
+
+/// The links of a paragraph that are fields between marks, as older files
+/// have them.
+fn field_links(p: &Element) -> Vec<FieldLink> {
+    let mut out = Vec::new();
+    let mut open: Vec<FieldLink> = Vec::new();
+    let mut stack = vec![p];
+    while let Some(e) = stack.pop() {
+        match (e.name.as_str(), e.attr("w:fldCharType")) {
+            ("w:fldChar", Some("begin")) => {
+                // What is nested deeper than this is no text to read.
+                if open.len() >= CHAIN {
+                    return out;
+                }
+                open.push(FieldLink::default());
+            }
+            ("w:fldChar", Some("separate")) => {
+                if let Some(field) = open.last_mut() {
+                    field.shows = true;
+                }
+            }
+            ("w:fldChar", Some("end")) => out.extend(open.pop().filter(|f| is_link(&f.code))),
+            ("w:instrText", _) => {
+                if let Some(field) = open.last_mut().filter(|f| !f.shows && f.code.len() < 100) {
+                    field.code.push_str(&e.text());
+                }
+            }
+            ("w:t" | "m:t", _) => {
+                let shown = open.iter_mut().filter(|f| f.shows && f.text.len() < 2000);
+                let text = e.text();
+                shown.for_each(|f| f.text.push_str(&text));
+            }
+            ("w:drawing" | "w:pict", _) => open.iter_mut().for_each(|f| f.draws = true),
+            ("w:del" | "w:moveFrom", _) => open.iter_mut().for_each(|f| f.gone = true),
+            ("mc:Fallback" | "w:pPr" | "w:rPr", _) => {}
+            _ => {
+                let inner: Vec<&Element> = e.elements().collect();
+                stack.extend(inner.into_iter().rev());
+            }
+        }
+    }
+    out
+}
+
+fn is_link(code: &str) -> bool {
+    code.split_whitespace()
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("HYPERLINK"))
 }
 
 /// Whether a picture stands here.
@@ -271,7 +372,9 @@ impl Checker<'_> {
             for c in inner.into_iter().rev() {
                 stack.push(c);
             }
-            if e.name == "w:tr" {
+            // A row that was taken out is no longer part of it.
+            let out = e.child("w:trPr").and_then(|p| p.child("w:del")).is_some();
+            if e.name == "w:tr" && !out {
                 rows.push(e);
             }
         }
@@ -281,15 +384,28 @@ impl Checker<'_> {
             r.child("w:trPr")
                 .is_some_and(|p| on(p.child("w:tblHeader")) == Some(true))
         });
-        // Without any lines it only puts things side by side.
-        let layout = props.is_some_and(|p| {
-            let lines = p.child("w:tblBorders");
-            let drawn = lines.is_some_and(|b| {
-                b.elements()
-                    .any(|l| !matches!(l.attr("w:val"), Some("none" | "nil")))
-            });
-            !drawn && (lines.is_some() || p.child("w:tblStyle").is_none())
-        });
+        let named = props.and_then(|p| val(p, "w:tblStyle"));
+        let style = self.style(named.or(self.usual_table.as_deref()));
+        // Without any lines it only puts things side by side. A table that
+        // says itself that it has none is one of these too, even if single
+        // cells have a frame: cards, not data.
+        let layout = match props.and_then(|p| p.child("w:tblBorders")) {
+            Some(lines) => !drawn(lines),
+            None => {
+                let single = |row: &&Element| {
+                    let own = row
+                        .child("w:tblPrEx")
+                        .and_then(|p| p.child("w:tblBorders"))
+                        .is_some_and(drawn);
+                    own || cells(row).iter().any(|c| {
+                        c.child("w:tcPr")
+                            .and_then(|p| p.child("w:tcBorders"))
+                            .is_some_and(drawn)
+                    })
+                };
+                style.lines != Some(true) && !rows.iter().any(single)
+            }
+        };
         if rows.len() > 1 && wide > 1 && !heads && !layout {
             self.say(
                 "table",
@@ -297,7 +413,6 @@ impl Checker<'_> {
                 "give it a \"header\", or in Word mark the first row as a header row that is repeated",
             );
         }
-        let style = self.style(props.and_then(|p| val(p, "w:tblStyle")));
         for row in rows {
             for cell in cells(row) {
                 let mut inner = Around {
@@ -331,12 +446,17 @@ impl Checker<'_> {
             self.paragraphs += 1;
         }
         if let Some(level) = look.level.filter(|l| *l > 0 && !around.boxed) {
-            if !text.trim().is_empty() || !draws(p) {
+            if text.trim().is_empty() && gone(p) {
+                // Nothing is left of it once the change is accepted.
+            } else if !text.trim().is_empty() || !draws(p) {
                 self.heading(level, text.trim());
             } else if self.place == "document" {
                 self.headings += 1;
                 self.last = level;
             }
+        }
+        for link in field_links(p) {
+            self.link(&link.text, link.draws || link.gone);
         }
         self.line(p, &look, around);
     }
@@ -376,18 +496,25 @@ impl Checker<'_> {
             match child.name.as_str() {
                 "w:r" => self.run(child, look, around),
                 "w:hyperlink" => {
-                    self.link(child);
+                    self.link(&shown(child), draws(child) || gone(child));
+                    self.line(child, look, around);
+                }
+                "w:fldSimple" => {
+                    if child.attr("w:instr").is_some_and(is_link) {
+                        self.link(&shown(child), draws(child) || gone(child));
+                    }
                     self.line(child, look, around);
                 }
                 "w:ins" | "w:moveTo" | "w:sdt" | "w:sdtContent" | "w:smartTag" | "w:customXml"
-                | "w:fldSimple" | "w:dir" | "w:bdo" => self.line(child, look, around),
+                | "w:dir" | "w:bdo" => self.line(child, look, around),
                 _ => {}
             }
         }
     }
 
-    fn link(&mut self, link: &Element) {
-        let text = shown(link);
+    /// Looks at the text of a link. `more` says that there is something else
+    /// in it, or was.
+    fn link(&mut self, text: &str, more: bool) {
         let text = text.trim();
         let bare = text
             .trim_end_matches(['.', '…', '»', '>', ' '])
@@ -414,7 +541,7 @@ impl Checker<'_> {
                 format!("a link is called \"{}\"", cut(text)),
                 "let its text say where it leads: readers hear a list of links without the sentences around them",
             );
-        } else if text.is_empty() && !draws(link) {
+        } else if text.is_empty() && !more {
             self.say(
                 "link",
                 "a link has no text".into(),
@@ -444,13 +571,13 @@ impl Checker<'_> {
             return;
         }
         let props = run.child("w:rPr");
-        if props.is_some_and(|p| on(p.child("w:vanish")) == Some(true)) {
-            return;
-        }
         let mut look = look.clone();
         let style = self.style(props.and_then(|p| val(p, "w:rStyle")));
         look.lay_over(&style);
         letters(props, &mut look);
+        if look.hidden == Some(true) {
+            return;
+        }
         let Some(color) = look.color.filter(|c| c != "auto") else {
             return;
         };
@@ -587,6 +714,7 @@ pub(crate) fn check(
             .is_some_and(|l| !l.trim().is_empty() && l != "x-none")
     };
     let mut usual = None;
+    let mut usual_table = None;
     for e in styles.into_iter().flat_map(Element::elements) {
         match e.name.as_str() {
             "w:docDefaults" => {
@@ -614,11 +742,17 @@ pub(crate) fn check(
                 {
                     look.level = Some(level);
                 }
-                look.colours = e.attr("w:type") == Some("table")
+                let table = e.attr("w:type") == Some("table");
+                let default = matches!(e.attr("w:default"), Some("1" | "true" | "on"));
+                look.colours = table
                     && (!e.descendants("w:shd").is_empty() || !e.descendants("w:color").is_empty());
-                if e.attr("w:type") == Some("paragraph")
-                    && matches!(e.attr("w:default"), Some("1" | "true" | "on"))
-                {
+                if table {
+                    look.lines = style_lines(e);
+                    if default {
+                        usual_table = Some(id.to_owned());
+                    }
+                }
+                if e.attr("w:type") == Some("paragraph") && default {
                     usual = Some(id.to_owned());
                     spoken |= says_language(e.child("w:rPr"));
                 }
@@ -639,6 +773,7 @@ pub(crate) fn check(
         styles: known,
         plain,
         usual,
+        usual_table,
         white: document.is_some_and(|d| d.child("w:background").is_none())
             && !stories.iter().any(|s| {
                 s.root

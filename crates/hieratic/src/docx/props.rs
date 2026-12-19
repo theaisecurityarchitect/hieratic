@@ -5,6 +5,9 @@ use crate::model::{Case, Highlight, Leader, ParProps, Script, TabAlign, TextProp
 use crate::values::{Color, Dir, HAlign, LineSpacing, Sides, Size, Stroke};
 use crate::xml::Xml;
 
+/// The longest way Word knows, 22 inches, in twips.
+const MOST_TWIPS: i32 = 31_680;
+
 /// What a run has beyond its text properties.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RunExtra<'a> {
@@ -387,7 +390,12 @@ pub fn par_props(x: &mut Xml, p: &ParProps, dir: Option<Dir>, extra: &ParExtra, 
         // A hanging indent moves the lines after the first one inwards;
         // the first line stays where "indent" puts it.
         let left = match (p.indent, p.hanging_indent) {
-            (i, Some(h)) => Some(i.map_or(0, |l| l.twips()).saturating_add(h.0.twips())),
+            // Word knows no longer way than 22 inches.
+            (i, Some(h)) => Some(
+                i.map_or(0, |l| l.twips())
+                    .saturating_add(h.0.twips())
+                    .clamp(-MOST_TWIPS, MOST_TWIPS),
+            ),
             (i, None) => i.map(|l| l.twips()),
         }
         .map(|v| v.to_string());

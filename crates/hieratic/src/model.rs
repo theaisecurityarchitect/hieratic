@@ -5415,6 +5415,13 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         );
         return None;
     }
+    if cx.in_cell && matches!(tag.as_str(), "pagebreak" | "colbreak") {
+        cx.error_hint(
+            format!("the element \"{tag}\" has no place in a table, a block, a stack or a grid"),
+            "Word breaks pages and columns only in the text around: end the table there, or start the next element on a new page with \"page_break_before\"",
+        );
+        return None;
+    }
     let skip = &["type"];
     Some(match tag.as_str() {
         "paragraph" => {
@@ -5505,11 +5512,7 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         "block" => Block::Table(Box::new(crate::arrange::boxed(map, cx))),
         "pad" => Block::Table(Box::new(crate::arrange::pad(map, cx))),
         "stack" => Block::Table(Box::new(crate::arrange::stack(map, cx)?)),
-        "terms" => {
-            let t = crate::arrange::terms(map, cx)?;
-            no_drop_cap(&t.items, cx);
-            Block::Terms(Box::new(t))
-        }
+        "terms" => Block::Terms(Box::new(crate::arrange::terms(map, cx)?)),
         "table" | "grid" => {
             let before = cx.problem_count();
             let mut t: Table = decode_map(map, cx, skip);

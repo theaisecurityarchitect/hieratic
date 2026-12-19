@@ -913,7 +913,10 @@ fn rewrite(root: &mut Element, new: &New) -> Result<Vec<u8>, Trouble> {
         });
     }
     widen_axes(area, &lines, dots);
-    if let Some(Labels::Numbers(list, _)) = &labels {
+    // An axis that was cut off on purpose stays so while the days do.
+    if new.labels.is_some()
+        && let Some(Labels::Numbers(list, _)) = &labels
+    {
         widen_days(area, list);
     }
     // The series go back into their groups, behind what says how the group

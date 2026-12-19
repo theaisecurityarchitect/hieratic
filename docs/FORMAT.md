@@ -183,7 +183,7 @@ code blocks.
 | --- | --- |
 | `content` | The blocks inside. |
 | `width` | A length or a share of the width available; all of it by default. |
-| `height` | The least height, a length. With `"clip": true` it is exact, and what does not fit is cut off. |
+| `height` | The least height, a length. With `"clip": true` it is exact, and what does not fit is cut off. The distance to the content is part of it. Without a `height`, `clip` changes nothing. |
 | `fill`, `stroke`, `inset` | The background, the lines (one for all sides, or one for each) and the distance to the content. |
 | `align` | Where the box stands, and how its content is aligned. |
 | `breakable` | `false` keeps the box on one page. |
@@ -218,7 +218,9 @@ Each entry is a paragraph in the style `list` that starts with the bold term.
 `separator` stands between the term and its description, a wide space by
 default. `hanging_indent` is how far everything after the first line is
 indented (22pt), and `indent` how far the whole list is. `tight`, `spacing`
-and the text properties are those of a `list`.
+and the text properties are those of a `list`. The first paragraph of a
+description goes on in the line of the term, so it has no `drop_cap` and no
+`first_line_indent`.
 
 ### Large first letters
 
@@ -1078,13 +1080,13 @@ except by its page.
 | `columns` | How many, or the width of each: a length, a share of the table (`"30%"`), a part of what is left (`"1fr"`), or `"auto"`. Worked out from the rows by default. At most 63. |
 | `width` | The width of the table: a length, a share of the text width, or `"auto"`. |
 | `header` | Header rows: bold, and repeated on every page the table runs over (`"repeat": false` turns that off). |
-| `rows` | The rows of the body. A row is an array of cells, or an object with `cells`, `height`, `exact_height` and `breakable`. |
+| `rows` | The rows of the body. A row is an array of cells, or an object with `cells`, `height`, `exact_height` and `breakable`. A height is that of the whole row, with the distance from the lines to the content. |
 | `column_align`, `align` | The alignment of each column, and of the table on the page. |
 | `stroke` | One line for everything, or an object with `outer`, `rows`, `columns`, `header`, `top`, `bottom` and `all`. |
 | `fill` | One colour, or an object with `all`, `odd`, `even` and `header` for striped tables. |
 | `inset` | The distance from the edge of a cell to its content. |
 | `grid` | `true` makes a layout grid: no lines and no bold header. |
-| `above`, `below` | The space above and below the table. Word has no such property: the space above is a paragraph of that height, the space below is carried by the paragraph that follows, or by a small one between two tables. |
+| `above`, `below` | The space above and below the table. Word has no such property: the space above is a paragraph of that height, the space below is carried by the paragraph that follows, or by a small one in front of a table, a table of contents or an index. If what follows wants a space above it as well, the larger one counts. |
 | `breakable` | `false` keeps every row on one page. |
 | `style`, `label` | A [table style](#table-styles), and a name for links. |
 | `parts` | Which parts of the style are shown, see there. |
@@ -2070,8 +2072,8 @@ file has no `block`. At most 500 findings are listed.
 | `title`, `language` | The file does not say its title, or its language. |
 | `heading` | A heading is empty or leaves out a level, or a text of more than 25 paragraphs has no heading. |
 | `picture` | A picture, a chart, a diagram or a shape without text has neither a description nor the mark of decoration. |
-| `table` | A table of several rows and columns does not mark its first row as a header. One without any lines is taken for a layout and left alone. |
-| `link` | A link has no text, or is only called "here", "more" or the like (in English, German, and the words for "here" in French, Spanish and Italian). |
+| `table` | A table of several rows and columns does not mark its first row as a header. One without any lines is taken for a layout and left alone; the lines may come from the table, its cells or its style. So is a table that says itself that it has no lines, even if single cells have a frame: a `grid` of cards. |
+| `link` | A link has no text, or is only called "here", "more" or the like (in English, German, and the words for "here" in French, Spanish and Italian). Links that are `HYPERLINK` fields count as well. |
 | `contrast` | Letters and what is behind them are less than 4.5 to 1 apart, or 3 to 1 for letters from 18 points, or 14 points in bold (WCAG 2.2, AA). Each pair of colours is reported once. |
 
 Not judged is what cannot be known from the file alone: whether a description

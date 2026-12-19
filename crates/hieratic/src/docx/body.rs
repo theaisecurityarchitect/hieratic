@@ -216,7 +216,10 @@ pub struct Body<'a> {
     heading_pattern: Option<Pattern>,
     page_break: bool,
     col_break: bool,
-    after_table: Option<f64>,
+    after_table: Option<After>,
+    /// Whether nothing stands behind the last table but paragraphs that
+    /// were added or taken out: one day they may be gone.
+    bare: bool,
     /// The moment at which writing gives up.
     pub deadline: Option<std::time::Instant>,
     /// Whether writing gave up because it took too long.
@@ -635,6 +638,7 @@ impl<'a> Body<'a> {
             page_break: false,
             col_break: false,
             after_table: None,
+            bare: false,
             deadline,
             timed_out,
             max_bytes: usize::MAX,
@@ -841,11 +845,12 @@ impl<'a> Body<'a> {
                 ..BlockCx::default()
             };
             let blocks = doc.content.0.get(start..*end).unwrap_or_default();
+            self.bare = false;
             self.blocks(x, rels, blocks, &cx, None);
             self.flush_breaks(x);
             // The text that follows in the file knows nothing of the
             // space a table wants below it.
-            if let Some(space) = self.after_table.take() {
+            if let Some(After { space, .. }) = self.after_table.take() {
                 self.space(
                     x,
                     &Space {
@@ -908,6 +913,7 @@ impl<'a> Body<'a> {
         self.page_break = false;
         self.col_break = false;
         let after_table = std::mem::take(&mut self.after_table);
+        let bare = std::mem::take(&mut self.bare);
         let mut behind = Xml::fragment();
         if header {
             self.background(&mut behind, &mut rels, setup);
@@ -915,6 +921,7 @@ impl<'a> Body<'a> {
         let section = std::mem::replace(&mut self.section, section_room(setup));
         self.blocks(&mut inner, &mut rels, &content.0, &cx, None);
         self.after_table = after_table;
+        self.bare = bare;
         (self.page_break, self.col_break) = breaks;
         let mark = match &setup.watermark {
             Some(mark) if header && *mark != Watermark::None => Some(mark),
@@ -1308,6 +1315,18 @@ impl<'a> Body<'a> {
         x.close("w:r").close("w:p");
         self.page_break = false;
         self.col_break = false;
+        self.bare = false;
+    }
+
+    /// Puts the space that is wanted below a table into a paragraph of its
+    /// own, in front of something that cannot carry it.
+    fn leave_room(&mut self, x: &mut Xml) {
+        if let Some(After { space, given: true }) = self.after_table.take()
+            && space > 0.0
+        {
+            gap_par(x, space);
+            self.bare = false;
+        }
     }
 
     /// Writes blocks. `sect` is a section mark for the last of them, which
@@ -1321,9 +1340,6 @@ impl<'a> Body<'a> {
         sect: Option<&str>,
     ) {
         let count = blocks.len();
-        // Whether nothing stands behind a table but paragraphs that were
-        // added or taken out: one day they may be gone.
-        let mut bare = false;
         for (i, block) in blocks.iter().enumerate() {
             let sect = if i + 1 == count { sect } else { None };
             if self.tick(x) {
@@ -1339,17 +1355,20 @@ impl<'a> Body<'a> {
             };
             let table = table || starts_with_table(block);
             let behind_table = x.ends_with("</w:tbl>");
-            if table && (bare || behind_table) {
-                // It carries the space below the first, unless the second
-                // has a space of its own above it.
-                let own = matches!(block, Block::Table(t) if t.above.is_some());
-                let space = self.after_table.take().filter(|_| !own && behind_table);
-                gap_par(x, space.unwrap_or(1.0));
-                bare = false;
-            } else if matches!(block, Block::Change(_)) {
-                bare |= behind_table;
-            } else {
-                bare = false;
+            if table && (self.bare || behind_table) {
+                // It carries the space below the first. What the second
+                // wants above it counts towards that.
+                let own = match block {
+                    Block::Table(t) => t.above.map(|a| a.0.0.max(0.0)),
+                    _ => None,
+                };
+                let space = match (self.after_table.take().filter(|_| behind_table), own) {
+                    (Some(After { space, given: true }), own) => space - own.unwrap_or(0.0),
+                    (Some(After { space, .. }), None) => space,
+                    _ => 1.0,
+                };
+                gap_par(x, space);
+                self.bare = false;
             }
             match block {
                 Block::Par(p) if std::mem::take(&mut self.lead) => {
@@ -1385,7 +1404,11 @@ impl<'a> Body<'a> {
                         Self::bookmark_end(x, id);
                     }
                     self.table(x, rels, t, cx);
-                    self.after_table = Some(t.below.map_or(8.0, |b| b.0.0));
+                    self.after_table = Some(After {
+                        space: t.below.map_or(8.0, |b| b.0.0),
+                        given: t.below.is_some(),
+                    });
+                    self.bare = false;
                     continue;
                 }
                 Block::Pagebreak => {
@@ -1406,6 +1429,8 @@ impl<'a> Body<'a> {
                 Block::Section(s) => self.blocks(x, rels, &s.content.0, cx, None),
                 Block::Toc(t) => {
                     self.flush_breaks(x);
+                    self.leave_room(x);
+                    self.bare = false;
                     self.toc(x, t, cx);
                 }
                 Block::Bibliography(b) => {
@@ -1414,6 +1439,8 @@ impl<'a> Body<'a> {
                 }
                 Block::Index(i) => {
                     self.flush_breaks(x);
+                    self.leave_room(x);
+                    self.bare = false;
                     self.index(x, i, cx.avail);
                 }
                 Block::Quote(q) => self.quote(x, rels, q, cx),
@@ -1426,7 +1453,11 @@ impl<'a> Body<'a> {
                     continue;
                 }
                 Block::Change(c) => {
+                    // What the change holds may be gone one day. Then what
+                    // was in front of it is in front of what follows.
+                    let bare = self.bare || x.ends_with("</w:tbl>");
                     self.block_change(x, rels, c, cx);
+                    self.bare = bare;
                     continue;
                 }
                 Block::Control(c) => {
@@ -1436,6 +1467,7 @@ impl<'a> Body<'a> {
                 }
                 Block::Equation(e, formula) => {
                     if self.equation(x, e, formula, cx) {
+                        self.bare = false;
                         continue;
                     }
                 }
@@ -1500,6 +1532,13 @@ impl<'a> Body<'a> {
         self.avail = (cx.avail - kept).max(20);
         // What the place of the paragraph adds to its own properties.
         let after_table = self.after_table.take();
+        self.bare = false;
+        // The space its style keeps above it, where that counts.
+        let styled = style.filter(|_| after_table.is_some_and(|a| a.given));
+        let styled = styled.map_or(0.0, |style| {
+            let template = self.doc.template().and_then(|t| t.styles.as_ref());
+            self.styles.space_above(style, template)
+        });
         let no_gap = std::mem::take(&mut self.no_gap);
         let page_break = std::mem::take(&mut self.page_break);
         let fit = |par: &ParProps, style: Option<&str>| {
@@ -1522,9 +1561,14 @@ impl<'a> Body<'a> {
             }
             // Word puts no space under a table. Text that follows one keeps
             // a little distance, unless it is a caption or brings its own.
-            if let Some(space) = after_table {
+            // Where both ask for a space, the larger one counts.
+            if let Some(After { space, given }) = after_table {
                 let own_space = style.is_some_and(|s| s == "Caption" || s.starts_with("Heading"));
-                if par.above.is_none() && !own_space {
+                let there = match par.above {
+                    Some(own) => Some(own.0.0),
+                    None => own_space.then_some(styled),
+                };
+                if there.is_none_or(|own| given && own < space) {
                     par.above = Some(Size(Length::pt(space)));
                 }
             }
@@ -2733,6 +2777,7 @@ impl<'a> Body<'a> {
                 // something, and no table grows together with the next.
                 if x.len() == from || ends_without_paragraph(&part.0) {
                     tiny_par(x);
+                    self.bare = false;
                 }
             }
             if c.items.is_some() {
@@ -2794,6 +2839,7 @@ impl<'a> Body<'a> {
         let breaks = (self.page_break, self.col_break);
         (self.page_break, self.col_break) = (false, false);
         let after_table = self.after_table.take();
+        let bare = std::mem::take(&mut self.bare);
         if blocks
             .first()
             .is_some_and(|b| matches!(b, Block::Par(_)) || leads(b))
@@ -2813,6 +2859,7 @@ impl<'a> Body<'a> {
         }
         self.note_mark = None;
         self.after_table = after_table;
+        self.bare = bare;
         (self.page_break, self.col_break) = breaks;
         let notes = if footnote {
             &mut self.footnotes
@@ -3206,7 +3253,10 @@ impl<'a> Body<'a> {
             x.close("w:p").close("w:tc");
         }
         x.close("w:tr").close("w:tbl");
-        self.after_table = Some(0.0);
+        self.after_table = Some(After {
+            space: 0.0,
+            given: false,
+        });
         true
     }
 
@@ -3666,12 +3716,58 @@ impl<'a> Body<'a> {
         let rows: Vec<&Row> = t.all_rows().collect();
         let header_line = stroke.as_ref().map(|s| s.lines.header.clone());
         // Word makes the columns as wide as what stands in them.
-        let mut given = t.columns.iter().flat_map(|c| &c.0);
-        let fits = table_width.is_none() && given.all(|w| *w == Width::Auto);
+        let fits = |c: usize, span: usize| {
+            let given = t.columns.as_ref().map_or(&[][..], |c| &c.0);
+            let mut given = given.iter().skip(c).take(span);
+            // The room between two coloured cells is not theirs.
+            let between = |w: &Width| t.role.room > 0 && matches!(w, Width::Fixed(_));
+            table_width.is_none() && given.all(|w| *w == Width::Auto || span > 1 && between(w))
+        };
         // The cells that reach down into further rows, by column.
         let mut above: Vec<Option<&Cell>> = vec![None; ncols];
         let (across, down) = t.gutters();
         let pad = inset.map_or(216, |s| s.left.0.twips() + s.right.0.twips());
+        // Word adds the distance from the edges of the cells to the height
+        // of a row, where Hieratic means the height with all that is in it.
+        let usual_room = match &inset {
+            Some(inset) => (inset.top.0.twips(), inset.bottom.0.twips()),
+            None => {
+                let style = t
+                    .style
+                    .as_ref()
+                    .map_or("TableGrid", |s| self.styles.id(&s.0));
+                let template = self.doc.template().and_then(|t| t.styles.as_ref());
+                self.styles.cell_room(style, template)
+            }
+        };
+        let room = |cell: Option<&Cell>, row: &Row, (r, c, span): (usize, usize, usize)| {
+            let mut own = cell.and_then(|c| c.inset);
+            // The room between two rows has none itself.
+            if t.role.plain && row.exact_height && row.cells.is_empty() {
+                own = Some(Sides::default());
+            }
+            if across > 0 || down > 0 {
+                // Half of the room on each side of it.
+                let table_wide = Sides {
+                    left: Size(Length::pt(5.4)),
+                    right: Size(Length::pt(5.4)),
+                    ..Sides::default()
+                };
+                let mut all = own.or(inset).unwrap_or(table_wide);
+                let high = cell.map_or(1, |c| usize::from(c.rowspan));
+                let half = |size: &mut Size, room: i32, inside: bool| {
+                    if inside {
+                        size.0.0 += f64::from(room) / 40.0;
+                    }
+                };
+                half(&mut all.left, across, c > 0);
+                half(&mut all.right, across, c + span < ncols);
+                half(&mut all.top, down, r > 0);
+                half(&mut all.bottom, down, r + high < rows.len());
+                own = Some(all);
+            }
+            own
+        };
         for (r, row) in rows.iter().enumerate() {
             // Rows of empty cells are no blocks, but they are work and
             // bytes all the same.
@@ -3696,10 +3792,32 @@ impl<'a> Body<'a> {
             if let Some(mut h) = row.height {
                 let sides = i32::from(r > 0) + i32::from(r + 1 < rows.len());
                 h.0.0 += f64::from(down * sides) / 40.0;
-                let rule = if row.exact_height { "exact" } else { "atLeast" };
+                let (mut top, mut bottom) = (0, 0);
+                let mut c = 0;
+                while c < ncols {
+                    let (cell, span) = match grid[r].get(c) {
+                        Some(Slot::Start(i)) => {
+                            let cell = &row.cells[usize::from(*i)].0;
+                            (Some(cell), usize::from(cell.colspan))
+                        }
+                        Some(Slot::Continue(w)) => (None, usize::from(*w)),
+                        _ => (None, 1),
+                    };
+                    let (above, below) = room(cell, row, (r, c, span))
+                        .map_or(usual_room, |s| (s.top.0.twips(), s.bottom.0.twips()));
+                    (top, bottom) = (top.max(above), bottom.max(below));
+                    c += span.max(1);
+                }
+                // An exact height already holds the distance at the top.
+                let (rule, added) = if row.exact_height {
+                    ("exact", bottom)
+                } else {
+                    ("atLeast", top.saturating_add(bottom))
+                };
+                let height = h.0.twips().saturating_sub(added).clamp(20, 31_680);
                 trpr.empty(
                     "w:trHeight",
-                    &[("w:val", &h.0.twips().to_string()), ("w:hRule", rule)],
+                    &[("w:val", &height.to_string()), ("w:hRule", rule)],
                 );
             }
             if is_header && t.repeat {
@@ -3724,7 +3842,7 @@ impl<'a> Body<'a> {
                 let span = span.min(ncols - c);
                 let width: i32 = widths[c..c + span].iter().sum();
                 x.open("w:tc", &[]).open("w:tcPr", &[]);
-                if fits {
+                if fits(c, span) {
                     x.empty("w:tcW", &[("w:w", "0"), ("w:type", "auto")]);
                 } else {
                     x.empty("w:tcW", &[("w:w", &width.to_string()), ("w:type", "dxa")]);
@@ -3784,32 +3902,7 @@ impl<'a> Body<'a> {
                 if let Some(fill) = fill {
                     shading(x, fill, theme);
                 }
-                let mut own_inset = cell.and_then(|c| c.inset);
-                // Word adds the distance at the top to an exact height: the
-                // room between two rows has none.
-                if t.role.plain && row.exact_height && row.cells.is_empty() {
-                    own_inset = Some(Sides::default());
-                }
-                if across > 0 || down > 0 {
-                    // Half of the room on each side of it.
-                    let table_wide = Sides {
-                        left: Size(Length::pt(5.4)),
-                        right: Size(Length::pt(5.4)),
-                        ..Sides::default()
-                    };
-                    let mut all = own_inset.or(inset).unwrap_or(table_wide);
-                    let high = cell.map_or(1, |c| usize::from(c.rowspan));
-                    let half = |size: &mut Size, room: i32, inside: bool| {
-                        if inside {
-                            size.0.0 += f64::from(room) / 40.0;
-                        }
-                    };
-                    half(&mut all.left, across, c > 0);
-                    half(&mut all.right, across, c + span < ncols);
-                    half(&mut all.top, down, r > 0);
-                    half(&mut all.bottom, down, r + high < rows.len());
-                    own_inset = Some(all);
-                }
+                let own_inset = room(cell, row, (r, c, span));
                 if let Some(inset) = own_inset {
                     x.open("w:tcMar", &[]);
                     cell_margins(x, inset);
@@ -3849,6 +3942,7 @@ impl<'a> Body<'a> {
                         self.page_break = false;
                         self.col_break = false;
                         self.after_table = None;
+                        self.bare = false;
                         self.blocks(x, rels, &cell.content.0, &inner, None);
                         self.after_table = None;
                         (self.page_break, self.col_break) = breaks;
@@ -3912,6 +4006,15 @@ impl<'a> Body<'a> {
         repeating(x, spec.item_title.as_deref(), spec.adding);
         x.close("w:sdtPr").open("w:sdtContent", &[]);
     }
+}
+
+/// The space wanted below a table.
+#[derive(Debug, Clone, Copy)]
+struct After {
+    /// In points.
+    space: f64,
+    /// Whether the document asks for it, or it is only the usual one.
+    given: bool,
 }
 
 /// The first block of a control or of a tracked change.
@@ -4134,7 +4237,10 @@ pub(super) fn cell_margins(x: &mut Xml, inset: Sides<Size>) {
     ] {
         x.empty(
             name,
-            &[("w:w", &v.0.twips().to_string()), ("w:type", "dxa")],
+            &[
+                ("w:w", &v.0.twips().min(31_680).to_string()),
+                ("w:type", "dxa"),
+            ],
         );
     }
 }
@@ -4148,23 +4254,29 @@ pub fn column_widths(t: &Table, ncols: usize, avail: i32) -> (Vec<i32>, Option<i
     let flexible = specs
         .iter()
         .any(|w| matches!(w, Width::Auto | Width::Fraction(_)));
+    // A share is one of what the columns have, without the room between
+    // them.
+    let shared = |base: i32| f64::from((base - t.role.room).max(0));
     let fixed_sum = |base: i32| -> i32 {
         specs
             .iter()
             .map(|w| match w {
                 Width::Fixed(l) => l.twips(),
-                Width::Ratio(r) => (f64::from(base) * r).round() as i32,
+                Width::Ratio(r) => (shared(base) * r).round() as i32,
                 _ => 0,
             })
             .sum()
     };
+    // Without a width of its own, a table of shares takes them of the text
+    // and has the room between them on top.
+    let grown = avail + t.role.room;
     let table_width = match t.width {
         Some(Width::Auto) => None,
         Some(Width::Fixed(l)) => Some(l.twips()),
         Some(Width::Ratio(r)) => Some((f64::from(avail) * r).round() as i32),
         Some(Width::Fraction(_)) => Some(avail),
         None if flexible => Some(avail),
-        None => Some(fixed_sum(avail)),
+        None => Some(fixed_sum(grown)),
     };
     // The room between the columns is not theirs to share.
     let across = t.gutters().0;
@@ -4188,7 +4300,7 @@ pub fn column_widths(t: &Table, ncols: usize, avail: i32) -> (Vec<i32>, Option<i
         .map(|w| {
             let v = match w {
                 Width::Fixed(l) => l.twips(),
-                Width::Ratio(r) => (f64::from(if grows { avail } else { base }) * r).round() as i32,
+                Width::Ratio(r) => (shared(if grows { grown } else { base }) * r).round() as i32,
                 Width::Auto if shares > 0.0 => (f64::from(rest) / shares).round() as i32,
                 Width::Fraction(f) if shares > 0.0 => (f64::from(rest) * f / shares).round() as i32,
                 _ => 0,

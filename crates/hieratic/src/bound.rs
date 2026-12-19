@@ -80,7 +80,7 @@ fn shown(sdt: &Element) -> Shown {
             match c.name.as_str() {
                 "w:t" => out.push_str(&text_of(c)),
                 "w:br" | "w:cr" => out.push('\n'),
-                "w:tab" => out.push('\t'),
+                "w:tab" | "w:ptab" => out.push('\t'),
                 "w:noBreakHyphen" => out.push('-'),
                 "w:del" | "w:moveFrom" | "w:pPr" | "w:rPr" | "w:sdtPr" => {}
                 "w:p" => {

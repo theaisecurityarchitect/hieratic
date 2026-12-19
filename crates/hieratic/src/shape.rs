@@ -1627,6 +1627,48 @@ impl Shape {
     }
 }
 
+/// How high a table comes out, roughly, in points.
+fn table_height(t: &crate::model::Table, width: f64) -> f64 {
+    use crate::model::Slot;
+    let (grid, columns) = t.layout();
+    let (widths, _) = crate::docx::body::column_widths(t, columns, (width * 20.0) as i32);
+    // The usual style keeps a little room in each cell.
+    let side = |l: f64, t: f64| Sides {
+        left: Size(Length::pt(l)),
+        top: Size(Length::pt(t)),
+        right: Size(Length::pt(l)),
+        bottom: Size(Length::pt(t)),
+    };
+    let usual = t.inset.unwrap_or(if t.role.plain {
+        side(0.0, 0.0)
+    } else {
+        side(5.4, 2.0)
+    });
+    let between = f64::from(t.gutters().1) / 20.0;
+    let mut sum: f64 = 0.0;
+    for (row, slots) in t.all_rows().zip(&grid) {
+        let least = row.height.map_or(0.0, |h| h.0.0);
+        let mut high: f64 = if row.cells.is_empty() { 0.0 } else { 14.0 };
+        for (c, slot) in slots.iter().enumerate() {
+            let Slot::Start(i) = slot else { continue };
+            let cell = &row.cells[usize::from(*i)].0;
+            let inset = cell.inset.unwrap_or(usual);
+            let wide: i32 = widths.iter().skip(c).take(usize::from(cell.colspan)).sum();
+            let wide = f64::from(wide) / 20.0 - inset.left.0.0 - inset.right.0.0;
+            let content = content_height(&cell.content.0, wide.max(10.0));
+            let own = content + inset.top.0.0 + inset.bottom.0.0;
+            // A cell over several rows is shared by them.
+            high = high.max(own / f64::from(cell.rowspan.max(1)));
+        }
+        sum += if row.exact_height {
+            least
+        } else {
+            high.max(least)
+        } + between;
+    }
+    (sum - between).max(0.0)
+}
+
 /// How high blocks come out, roughly, in points.
 fn content_height(blocks: &[Block], width: f64) -> f64 {
     let lines = |text: &str, size: f64| {
@@ -1671,7 +1713,7 @@ fn content_height(blocks: &[Block], width: f64) -> f64 {
                 let narrow = width - t.indent.0 - t.hanging.0;
                 t.items.iter().map(|i| content_height(&i.0, narrow)).sum()
             }
-            Block::Table(t) => t.all_rows().count() as f64 * 18.0,
+            Block::Table(t) => table_height(t, width),
             Block::Space(s) => s.amount.0.0,
             Block::Quote(q) => content_height(&q.content.0, width - 36.0),
             Block::Figure(f) => content_height(&f.content.0, width) + 18.0,

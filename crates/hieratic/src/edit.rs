@@ -3946,14 +3946,14 @@ pub fn edit(
         for story in &stories[..live] {
             crate::merge::columns(&story.root, &mut columns);
         }
-        let names = crate::merge::Names::new(fill.data);
         let mut repeated = BTreeSet::new();
         if columns.iter().any(|c| c.contains('.')) {
             for story in &stories[..live] {
                 crate::merge::repeated(&story.root, &mut repeated);
             }
         }
-        let known = columns.iter().any(|c| names.knows(c, &repeated));
+        let names = crate::merge::Names::new(fill.data, repeated);
+        let known = columns.iter().any(|c| names.knows(c));
         if known
             || !columns.is_empty() && drawn.is_empty() && !stories[..live].iter().any(|s| s.braces)
         {

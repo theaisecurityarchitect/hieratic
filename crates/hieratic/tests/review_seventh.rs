@@ -87,10 +87,7 @@ fn a_new_text_wipes_out_nothing_but_text() {
             r#"<w:r><w:ruby><w:rt/><w:rubyBase/></w:ruby></w:r>"#,
             "a reading aid",
         ),
-        (
-            r#"<w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r>"#,
-            "more than plain text",
-        ),
+        (r#"<w:r><w:pgNum/></w:r>"#, "more than plain text"),
         (
             r#"<w:moveFromRangeStart w:id="3" w:name="m"/>"#,
             "a marked range",
