@@ -79,7 +79,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] New content in an existing file, written as in a new document, with its styles, lists, pictures, charts, notes and comments; behind a block, in place of one, at a bookmark or in a content control
 - [x] New content in table cells, headers and footers; changes in headers and footers by number; the old form fields of Word (text, checkbox, choice)
 - [x] Other pictures in the file, by number or alternative text; pictures as values, in repeated parts as well
-- [ ] Placeholders and new numbers in the charts of a file, placeholders in diagrams
+- [x] Other numbers, labels and titles for the charts of a file, also tracked; placeholders in its charts and diagrams (not the newer kinds such as waterfalls)
 - [x] Content controls that show a value the file stores apart from its text, such as the title on a cover page: the stored value is changed with the text
 - [x] What is removed leaves nothing behind: its notes, comments, pictures and charts go as well
 - [x] Changes that Word shows as tracked, with an author; accepting and rejecting the tracked changes of a file

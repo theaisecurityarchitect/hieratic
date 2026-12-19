@@ -18,9 +18,13 @@
 //! limited by [`Limits`]. See `docs/ROADMAP.md` for what is done and what is
 //! planned.
 
+// For the JSON Schema, which is written as one large value.
+#![recursion_limit = "256"]
+
 pub mod bib;
 mod bound;
 pub mod chart;
+mod charting;
 pub mod control;
 pub mod csv;
 pub mod curve;

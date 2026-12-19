@@ -439,6 +439,14 @@ fn the_documents_in_the_description_work() {
             assert!(files.insert("new-logo.svg", read("logo.svg")));
             assert!(files.insert("desk.jpg", read("server-room.jpg")));
         }
+        if block.contains("report.docx") {
+            let report = br#"{"hieratic": 1, "content": [
+                {"type": "chart", "kind": "column", "title": "Revenue by quarter", "labels": ["Q1", "Q2"],
+                 "series": [{"name": "2026", "values": [1, 2]}]},
+                {"type": "chart", "kind": "scatter", "series": [{"name": "a", "points": [[1, 2]]}]}]}"#;
+            let report = hieratic::render(report, &hieratic::Options::default());
+            assert!(files.insert("report.docx", report.expect("the report with charts")));
+        }
         let options = hieratic::Options {
             files,
             ..hieratic::Options::default()

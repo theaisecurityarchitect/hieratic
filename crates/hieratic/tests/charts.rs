@@ -630,13 +630,13 @@ fn a_workbook_that_is_more_than_numbers_is_refused() {
         ),
     ]);
     change(with_chart("t", &own(), BOOK, &fine)).unwrap_or_else(|e| panic!("{e:?}"));
-    // A placeholder that stays would be seen by a reader.
+    // A placeholder is filled, or told if there is nothing for it.
     check(
         "Sales {{year}}",
         &own(),
         BOOK,
         &plain,
-        "{{year}} in a chart",
+        "{{year}} (in a chart)",
     );
     // Only charts bring a workbook.
     let raw = Raw::new(&p("old text"))

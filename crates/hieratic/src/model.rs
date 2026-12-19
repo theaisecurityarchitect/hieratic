@@ -6629,9 +6629,14 @@ const CHANGE_KEYS: &[&str] = &[
     "alt",
     "fit",
     "fallback",
+    "chart",
+    "labels",
+    "categories",
+    "series",
+    "title",
 ];
 
-const CHANGE_FORMS: &str = "a change is one of: {\"fill\": true}, {\"replace\": {\"old\": \"new\"}}, {\"bookmark\": \"name\", \"text\": \"…\"}, {\"control\": \"tag\", \"text\": \"…\"}, {\"control\": \"tag\", \"checked\": true}, {\"table\": 1, \"row\": 2, \"cells\": [\"…\"]}, {\"table\": 1, \"row\": 2, \"remove\": true}, {\"table\": 1, \"after_row\": 2, \"add\": [[\"…\"]]}, {\"block\": 3, \"text\": \"…\"}, {\"block\": 3, \"remove\": true}, {\"after\": 3, \"add\": [\"…\"]}, {\"accept\": true} and {\"reject\": true} for the tracked changes of the file, with \"author\" or \"block\" for some of them, and {\"after\": 3, \"content\": […]} with \"block\", \"bookmark\" or \"control\" in place of \"after\" as well, or with \"table\", \"row\" and \"cell\"; \"in\": \"header 1\" beside a block, a table or \"after\" names a place in a header or a footer; {\"image\": \"Logo\", \"src\": \"new.png\"} puts another file into a picture";
+const CHANGE_FORMS: &str = "a change is one of: {\"fill\": true}, {\"replace\": {\"old\": \"new\"}}, {\"bookmark\": \"name\", \"text\": \"…\"}, {\"control\": \"tag\", \"text\": \"…\"}, {\"control\": \"tag\", \"checked\": true}, {\"table\": 1, \"row\": 2, \"cells\": [\"…\"]}, {\"table\": 1, \"row\": 2, \"remove\": true}, {\"table\": 1, \"after_row\": 2, \"add\": [[\"…\"]]}, {\"block\": 3, \"text\": \"…\"}, {\"block\": 3, \"remove\": true}, {\"after\": 3, \"add\": [\"…\"]}, {\"accept\": true} and {\"reject\": true} for the tracked changes of the file, with \"author\" or \"block\" for some of them, and {\"after\": 3, \"content\": […]} with \"block\", \"bookmark\" or \"control\" in place of \"after\" as well, or with \"table\", \"row\" and \"cell\"; \"in\": \"header 1\" beside a block, a table or \"after\" names a place in a header or a footer; {\"image\": \"Logo\", \"src\": \"new.png\"} puts another file into a picture; {\"chart\": 1, \"labels\": [\"…\"], \"series\": [{\"values\": [1, 2]}]} gives a chart other numbers";
 
 /// A text that a change puts into the file: a line end in it is a line
 /// break, a tab a tab.
@@ -6724,6 +6729,263 @@ fn change_cells(v: &Value, cx: &mut Cx) -> Option<Vec<Option<String>>> {
         });
     }
     sound.then_some(out)
+}
+
+/// The most series, labels and numbers a chart of a file can get.
+const MAX_CHART_SERIES: usize = 255;
+const MAX_CHART_LABELS: usize = 4000;
+const MAX_CHART_VALUES: usize = 20_000;
+
+/// A text in a chart: one line, not long.
+fn chart_text(v: &Value, what: &str, cx: &mut Cx) -> Option<String> {
+    match v {
+        Value::String(text) if text.chars().count() <= 255 => {
+            if text.chars().any(|c| c.is_control() || hidden_sign(c)) {
+                cx.error_hint(
+                    "the text holds a line end, a tab or a sign that cannot be seen",
+                    "texts in a chart stand on one line; leave such signs out",
+                );
+                return None;
+            }
+            Some(text.clone())
+        }
+        Value::String(_) => {
+            cx.error("a text in a chart has at most 255 characters", None);
+            None
+        }
+        _ => {
+            cx.expected(what, v);
+            None
+        }
+    }
+}
+
+/// A number of a chart; `null` leaves a gap.
+#[allow(clippy::option_option)]
+fn chart_number(v: &Value, cx: &mut Cx) -> Option<Option<f64>> {
+    match v {
+        Value::Null => Some(None),
+        Value::Number(n) => match n.as_f64() {
+            Some(n) if n.abs() <= 1e15 => Some(Some(n)),
+            _ => {
+                cx.error("a number in a chart lies between -1e15 and 1e15", None);
+                None
+            }
+        },
+        _ => {
+            cx.expected("a number, or null for a gap", v);
+            None
+        }
+    }
+}
+
+/// A list with at most `most` entries, each read by `read`.
+fn chart_list<T>(
+    v: &Value,
+    what: &str,
+    most: usize,
+    cx: &mut Cx,
+    read: &mut dyn FnMut(&Value, &mut Cx) -> Option<T>,
+) -> Option<Vec<T>> {
+    let Value::Array(items) = v else {
+        cx.expected(what, v);
+        return None;
+    };
+    if items.is_empty() {
+        cx.error("the list is empty", None);
+        return None;
+    }
+    if items.len() > most {
+        cx.error(format!("there are at most {most} here"), None);
+        return None;
+    }
+    if !cx.count_elements(items.len()) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let one = cx.index(i, |cx| read(item, cx));
+        out.extend(one);
+    }
+    (out.len() == items.len()).then_some(out)
+}
+
+/// The numbers of one series of a chart of the file.
+fn chart_series(v: &Value, cx: &mut Cx) -> Option<crate::charting::Series> {
+    const KEYS: &[&str] = &["name", "values", "points", "x", "sizes"];
+    let map = match v {
+        // Only numbers: the values of a series that keeps its name.
+        Value::Array(_) => {
+            let values = chart_list(v, "a list", MAX_CHART_LABELS, cx, &mut chart_number)?;
+            return Some(crate::charting::Series {
+                values,
+                ..Default::default()
+            });
+        }
+        Value::Object(map) => map,
+        _ => {
+            cx.expected("a series: {\"name\": \"…\", \"values\": [1, 2]}", v);
+            return None;
+        }
+    };
+    let mut sound = true;
+    for key in map.keys().filter(|k| !KEYS.contains(&k.as_str())) {
+        sound = false;
+        cx.key(key, |cx| {
+            let hint = cx.suggest(key, KEYS);
+            cx.error(
+                format!(
+                    "a series of a chart of the file does not have the property \"{}\"",
+                    shorten(key)
+                ),
+                hint.or_else(|| {
+                    Some("it has \"name\" and \"values\" or \"points\"; how it looks stays".into())
+                }),
+            );
+        });
+    }
+    let mut out = crate::charting::Series::default();
+    if let Some(v) = map.get("name") {
+        out.name = cx.key("name", |cx| chart_text(v, "the name of the series", cx));
+        sound &= out.name.is_some();
+    }
+    if map.contains_key("points") {
+        for key in ["values", "x", "sizes"] {
+            if map.contains_key(key) {
+                sound = false;
+                cx.key(key, |cx| {
+                    cx.error(format!("\"{key}\" does not go with \"points\""), None);
+                });
+            }
+        }
+    } else if !map.contains_key("values") {
+        sound = false;
+        cx.error_hint(
+            "the series has no numbers",
+            "give it \"values\", or \"points\" for a chart of dots",
+        );
+    }
+    let what = "a list of numbers";
+    for (key, list) in [
+        ("values", &mut out.values),
+        ("x", &mut out.x),
+        ("sizes", &mut out.sizes),
+    ] {
+        if let Some(v) = map.get(key) {
+            let read = cx.key(key, |cx| {
+                chart_list(v, what, MAX_CHART_LABELS, cx, &mut chart_number)
+            });
+            sound &= read.is_some();
+            *list = read.unwrap_or_default();
+        }
+    }
+    if let Some(v) = map.get("points") {
+        let points = cx.key("points", |cx| {
+            let what = "a list of points: [[1, 2], [3, 4]]";
+            chart_list(v, what, MAX_CHART_LABELS, cx, &mut |v, cx| {
+                let p = chart_list(v, "a point: [x, y]", 3, cx, &mut chart_number)?;
+                if p.len() < 2 {
+                    cx.error_hint("a point has two numbers", "write [x, y]");
+                    return None;
+                }
+                Some(p)
+            })
+        });
+        sound &= points.is_some();
+        let points = points.unwrap_or_default();
+        let sized = points.iter().filter(|p| p.len() == 3).count();
+        if sized > 0 && sized < points.len() {
+            sound = false;
+            cx.error("some points have a size and some have none", None);
+        }
+        for p in points {
+            out.x.push(p[0]);
+            out.values.push(p[1]);
+            out.sizes.extend(p.get(2));
+        }
+    }
+    sound.then_some(out)
+}
+
+/// Other numbers or texts for a chart of the file that is changed.
+fn decode_rechart(
+    map: &serde_json::Map<String, Value>,
+    cx: &mut Cx,
+) -> Option<crate::places::Step> {
+    use crate::imagery::Which;
+    let which = cx.key("chart", |cx| match map.get("chart") {
+        Some(v @ Value::Number(_)) => change_number(v, 1, cx).map(Which::Number),
+        v => change_name(
+            v.unwrap_or(&Value::Null),
+            "the number of a chart, or its title, alternative text or name",
+            cx,
+        )
+        .map(Which::Name),
+    });
+    let key = if map.contains_key("labels") {
+        "labels"
+    } else {
+        "categories"
+    };
+    if key == "labels" && map.contains_key("categories") {
+        cx.key("categories", |cx| {
+            cx.error("\"categories\" is another word for \"labels\"", None);
+        });
+    }
+    let labels = map.get(key).and_then(|v| {
+        cx.key(key, |cx| {
+            chart_list(
+                v,
+                "a list of texts",
+                MAX_CHART_LABELS,
+                cx,
+                &mut |v, cx| match v {
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => chart_text(v, "a text", cx),
+                },
+            )
+        })
+    });
+    let series = map.get("series").and_then(|v| {
+        cx.key("series", |cx| {
+            let what = "a list of series: [{\"name\": \"…\", \"values\": [1, 2]}]";
+            let series = chart_list(v, what, MAX_CHART_SERIES, cx, &mut chart_series)?;
+            let all: usize = series.iter().map(|s| s.values.len()).sum();
+            if all > MAX_CHART_VALUES {
+                cx.error(
+                    format!("a chart holds at most {MAX_CHART_VALUES} values"),
+                    None,
+                );
+                return None;
+            }
+            Some(series)
+        })
+    });
+    let title = map
+        .get("title")
+        .and_then(|v| cx.key("title", |cx| chart_text(v, "the title, \"\" for none", cx)));
+    let alt = map
+        .get("alt")
+        .and_then(|v| cx.key("alt", |cx| change_text(v, cx)))
+        .map(|alt| alt.replace(['\n', '\t'], " "));
+    if map.len() == 1 {
+        cx.error_hint(
+            "the change names a chart and nothing that is to change",
+            "write {\"chart\": 1, \"labels\": [\"Jan\", \"Feb\"], \"series\": [{\"values\": [3, 4]}]}",
+        );
+    }
+    if !cx.is_ok() {
+        return None;
+    }
+    Some(crate::places::Step::Chart {
+        which: which?,
+        new: crate::charting::New {
+            labels,
+            series,
+            title,
+            alt,
+        },
+    })
 }
 
 /// Another file for a picture of the file that is changed.
@@ -6951,7 +7213,12 @@ impl Decode for Changes {
                 // Which of the forms it is, by the place it names, and
                 // the keys that go with it.
                 let has = |key: &str| map.contains_key(key);
-                let form: Option<(&str, &[&str])> = if has("image") {
+                let form: Option<(&str, &[&str])> = if has("chart") {
+                    Some((
+                        "chart",
+                        &["labels", "categories", "series", "title", "alt"],
+                    ))
+                } else if has("image") {
                     Some(("image", &["src", "alt", "fit", "fallback", "in"]))
                 } else if has("accept") {
                     Some(("accept", &["author", "block", "in"]))
@@ -7063,6 +7330,7 @@ impl Decode for Changes {
                     pieces += 1;
                 } else if fits && sound && cx.is_ok() {
                     match form {
+                        Some(("chart", _)) => change.place = decode_rechart(map, cx),
                         Some(("image", _)) => {
                             let (step, file) = decode_exchange(map, images, cx);
                             if file.is_some() {
@@ -7280,6 +7548,51 @@ impl Decode for Changes {
         let text = json!({ "type": "string", "maxLength": MAX_REPLACE_NEW });
         let number = json!({ "type": "integer", "minimum": 1, "maximum": MAX_PLACE });
         let behind = json!({ "type": "integer", "minimum": 0, "maximum": MAX_PLACE });
+        let numbers = json!({
+            "type": "array", "minItems": 1, "maxItems": MAX_CHART_LABELS,
+            "items": { "type": ["number", "null"] }
+        });
+        let labels = json!({
+            "description": "With `chart`: what the numbers belong to, one label for each. `categories` is another word for it.",
+            "type": "array", "minItems": 1, "maxItems": MAX_CHART_LABELS,
+            "items": { "type": ["string", "number"], "maxLength": 255 }
+        });
+        let chart = json!({
+            "description": "A chart of the file that is to show other numbers or texts: its number in the text, or its title, alternative text or name. Its form and colours stay. With `labels` and `series`, `title` or `alt`.",
+            "anyOf": [
+                { "type": "integer", "minimum": 1, "maximum": MAX_PLACE },
+                { "type": "string", "minLength": 1, "maxLength": 255 }
+            ]
+        });
+        let series = json!({
+            "description": "With `chart`: all its series anew, in their order. Each keeps the look of the one in its place, and its name where none is given; more than there were look like the last one in another colour.",
+            "type": "array", "minItems": 1, "maxItems": MAX_CHART_SERIES,
+            "items": { "anyOf": [
+                numbers,
+                {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "maxLength": 255 },
+                        "values": numbers,
+                        "points": {
+                            "description": "For dots: [x, y] each, for circles [x, y, size].",
+                            "type": "array", "minItems": 1, "maxItems": MAX_CHART_LABELS,
+                            "items": {
+                                "type": "array", "minItems": 2, "maxItems": 3,
+                                "items": { "type": ["number", "null"] }
+                            }
+                        },
+                        "x": numbers,
+                        "sizes": numbers
+                    },
+                    "additionalProperties": false
+                }
+            ] }
+        });
+        let title = json!({
+            "description": "With `chart`: the title in the chart; empty takes it out.",
+            "type": "string", "maxLength": 255
+        });
         let cells = json!({
             "type": "array",
             "maxItems": MAX_CHANGE_CELLS,
@@ -7331,8 +7644,13 @@ impl Decode for Changes {
                         "description": "With `image`: the name of a file handed over by the caller, or a `data:` address.",
                         "type": "string"
                     },
+                    "chart": chart,
+                    "labels": labels,
+                    "categories": labels,
+                    "series": series,
+                    "title": title,
                     "alt": {
-                        "description": "With `image`: the new alternative text. Without it the old one stays.",
+                        "description": "With `image` or `chart`: the new alternative text. Without it the old one stays.",
                         "type": "string"
                     },
                     "fit": {

@@ -164,7 +164,7 @@ pub(crate) enum Kind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Tag {
-    kind: Kind,
+    pub kind: Kind,
     /// What is calculated: the value, the list or the test. For an end,
     /// the word of the part it ends.
     name: String,
@@ -190,7 +190,7 @@ impl Tag {
         }
     }
 
-    fn shown(&self) -> String {
+    pub fn shown(&self) -> String {
         shorten(&self.raw)
     }
 }
@@ -684,18 +684,18 @@ enum Round<'d> {
     Entry(Cow<'d, Value>, usize),
 }
 
-struct Filler<'d> {
+pub(crate) struct Filler<'d> {
     scope: Scope<'d>,
     /// Where the change that asks for filling stands in the request.
     path: String,
-    troubles: Vec<Trouble>,
+    pub troubles: Vec<Trouble>,
     /// How many elements may still be written.
     budget: usize,
     /// How many bytes of text may still be written.
     bytes: usize,
     /// In which part of the file the work is, for messages: empty for
     /// the text itself.
-    place: &'static str,
+    pub place: &'static str,
     deadline: Option<std::time::Instant>,
     ticks: u32,
     stopped: bool,
@@ -736,7 +736,7 @@ fn holds_tags(root: &Element) -> bool {
 }
 
 impl<'d> Filler<'d> {
-    fn trouble(&mut self, trouble: Trouble) {
+    pub fn trouble(&mut self, trouble: Trouble) {
         let trouble = trouble.at(&self.path);
         if self.troubles.len() < MAX_TROUBLES && !self.troubles.contains(&trouble) {
             self.troubles.push(trouble);
@@ -870,7 +870,7 @@ impl<'d> Filler<'d> {
     }
 
     /// The text a value stands for.
-    fn value_text(&mut self, tag: &Tag) -> String {
+    pub fn value_text(&mut self, tag: &Tag) -> String {
         if crate::imagery::asked(&tag.name).is_some() {
             self.trouble(Trouble::hint(
                 format!(
@@ -3202,48 +3202,6 @@ fn check_workbook(
     Ok(())
 }
 
-/// A placeholder in the text of a chart or a diagram, where it is not
-/// filled.
-fn left_in_drawing(root: &Element) -> Option<Trouble> {
-    fn gather(e: &Element, out: &mut String) {
-        for child in e.elements() {
-            if child.name.ends_with(":t") {
-                out.push_str(&child.text());
-            } else {
-                gather(child, out);
-            }
-        }
-    }
-    let mut stack = vec![root];
-    while let Some(e) = stack.pop() {
-        let text = if e.name.ends_with(":p") {
-            let mut text = String::new();
-            gather(e, &mut text);
-            text
-        } else if e.name.ends_with(":v") {
-            e.text()
-        } else {
-            stack.extend(e.elements());
-            continue;
-        };
-        let found = text.contains("{{").then(|| find_tags(&text));
-        if let Some((_, Some(tag))) = found
-            .into_iter()
-            .flatten()
-            .find(|(_, tag)| tag.as_ref().is_some_and(|t| t.kind != Kind::Braces))
-        {
-            return Some(Trouble::hint(
-                format!(
-                    "the file has the placeholder {} in a chart or a diagram, where it is not filled",
-                    tag.shown()
-                ),
-                "write the placeholder into the text, not into a chart or a diagram",
-            ));
-        }
-    }
-    None
-}
-
 /// Whether text in the language of Word documents may stand in bytes that
 /// cannot be read as XML.
 fn may_be_word_text(bytes: &[u8]) -> bool {
@@ -3312,6 +3270,8 @@ struct Opened {
     styles: BTreeMap<String, String>,
     /// The pages each header and footer stands on, by its part.
     pages: BTreeMap<String, Vec<String>>,
+    /// The other parts with placeholders, such as charts, and these.
+    drawn: Vec<(String, Vec<String>)>,
 }
 
 /// Reads a Word file and refuses what must not be passed on.
@@ -3553,6 +3513,7 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
             changed.insert(name.clone(), text.into_bytes());
         }
     }
+    let mut drawn = Vec::new();
     for (name, bytes) in &files {
         // A workbook is looked into whether something points at it or not.
         let kind = content_type(&types, name).unwrap_or_default();
@@ -3591,11 +3552,11 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
             continue;
         };
         let word = speaks_word(&root);
-        if fills
-            && !root.name.starts_with("w:")
-            && let Some(trouble) = left_in_drawing(&root)
-        {
-            return Err(one(trouble));
+        if bytes.contains(&b'{') && !root.name.starts_with("w:") {
+            let tags = crate::charting::placeholders(&root);
+            if !tags.is_empty() {
+                drawn.push((name.clone(), tags));
+            }
         }
         if !word && links.is_none() {
             continue;
@@ -3792,6 +3753,7 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
         live,
         styles,
         pages,
+        drawn,
     })
 }
 
@@ -3808,8 +3770,22 @@ pub fn inspect(archive: &[u8], bounds: &EditLimits) -> Result<Value, Vec<Trouble
     }
     // What is only looked at and never changed is not described: a change
     // could not name it.
+    let main = &opened.stories[0].name;
+    let leads: BTreeMap<String, String> = rels_of(&opened.files, main)
+        .map_err(|e| vec![Trouble::new(e)])?
+        .into_iter()
+        .filter(|r| !r.external)
+        .filter_map(|r| Some((r.id, resolve(main, &r.target)?)))
+        .collect();
+    let part = |id: &str| {
+        let data = opened.files.get(leads.get(id)?)?;
+        xml::parse_bytes(data, limits()).ok()
+    };
+    let drawn = opened.drawn.iter().flat_map(|(_, tags)| tags);
     crate::places::describe(
         &opened.stories[..opened.live],
+        &part,
+        drawn,
         &opened.styles,
         &opened.pages,
         bounds.deadline,
@@ -3833,6 +3809,7 @@ pub fn edit(
         mut stories,
         mut live,
         styles,
+        drawn,
         ..
     } = open(archive, bounds, job.fill.is_some())?;
     let late = || {
@@ -3852,6 +3829,21 @@ pub fn edit(
     let counts = job.steps.iter().any(|(step, _)| step.counts());
     if counts {
         places.mark(&mut stories[..live], &job.steps);
+    }
+    let mut work = crate::graft::Work::default();
+    /// Everything of the file that a change can add to.
+    macro_rules! graft {
+        () => {
+            crate::graft::Graft {
+                files: &files,
+                order: &mut order,
+                changed: &mut changed,
+                stories: &mut stories,
+                live: &mut live,
+                work: std::mem::take(&mut work),
+                deadline: bounds.deadline,
+            }
+        };
     }
     let mut troubles = Vec::new();
     if let Some((fill, path)) = &job.fill {
@@ -3893,6 +3885,16 @@ pub fn edit(
                 fill_story(&mut filler, &mut story.root);
             }
         }
+        if !drawn.is_empty() && !filler.stopped {
+            seen = true;
+            let mut graft = graft!();
+            for (part, _) in &drawn {
+                if let Err(trouble) = crate::charting::fill(&mut graft, part, &mut filler) {
+                    filler.trouble(trouble);
+                }
+            }
+            work = std::mem::take(&mut graft.work);
+        }
         if !seen {
             troubles.push(
                 Trouble::hint(
@@ -3916,21 +3918,6 @@ pub fn edit(
             }
         }
         troubles.extend(filler.troubles);
-    }
-    let mut work = crate::graft::Work::default();
-    /// Everything of the file that a change can add to.
-    macro_rules! graft {
-        () => {
-            crate::graft::Graft {
-                files: &files,
-                order: &mut order,
-                changed: &mut changed,
-                stories: &mut stories,
-                live: &mut live,
-                work: std::mem::take(&mut work),
-                deadline: bounds.deadline,
-            }
-        };
     }
     if troubles.is_empty() && !filled_images.is_empty() {
         let mut graft = graft!();
@@ -4029,6 +4016,14 @@ pub fn edit(
                     }
                 }
                 work = std::mem::take(&mut graft.work);
+            }
+            Step::Chart { which, new } => {
+                let mut graft = graft!();
+                let done = crate::charting::exchange(&mut graft, which, new);
+                work = std::mem::take(&mut graft.work);
+                if let Err(trouble) = done {
+                    troubles.push(trouble.at(path));
+                }
             }
             other => {
                 if let Err(trouble) = places.apply(other, &mut stories[..live]) {

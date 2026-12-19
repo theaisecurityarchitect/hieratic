@@ -1620,7 +1620,7 @@ holds, as JSON: its paragraphs and tables with their numbers and the start
 of their text, the rows of its tables, its headers and footers with the pages
 they stand on and what they hold, its bookmarks, its content controls and old
 form fields with their kind and choices, its tracked changes with their
-authors, and its placeholders. A program reads this before it writes its
+authors, its pictures, its charts with their numbers, and its placeholders. A program reads this before it writes its
 changes.
 
 **Numbers** of blocks, tables and rows count from 1 in the file as it was
@@ -1685,9 +1685,6 @@ goes on without the stored value, and keeps its text. A control that shows
 its prompt is an empty one: a text put into it is stored, and the prompt
 never is.
 
-Not yet: changing the numbers or the text of charts (a placeholder in a chart or a diagram is an error,
-since it would stay visible).
-
 ### Other pictures
 
 ```json
@@ -1710,6 +1707,49 @@ default) shows all of it, as large as fits into the old frame; `cover` fills the
 frame and cuts off the rest; `stretch` distorts. What was cut off from the old
 picture does not count. `alt` gives a new alternative text; without it the old
 one stays. If nothing shows the old file any more, it is taken out.
+
+### Charts of the file
+
+```json
+{"hieratic": 1, "edit": "report.docx", "changes": [
+  {"chart": "Revenue by quarter", "title": "Revenue by quarter, 2027",
+   "labels": ["Q1", "Q2", "Q3"],
+   "series": [
+     {"values": [140000, 151000, 149000]},
+     {"name": "Plan", "values": [145000, 150000, null]}
+   ]},
+  {"chart": 2, "series": [{"points": [[1, 2.5], [2, 3.1]]}]}
+]}
+```
+
+A chart of the file shows other numbers and keeps its form, its colours and
+its place. `chart` says which one: by its number in the text, or by its title,
+its alternative text or its name. `hieratic inspect` lists the charts with
+their labels and numbers in the same words, so what it prints can be changed
+and handed back.
+
+| Property | Meaning |
+| --- | --- |
+| `labels` | What the numbers belong to, all of it anew; `categories` says the same. Where the chart counts in days, dates such as `"2027-01-31"`. Without it the labels stay. |
+| `series` | All series anew, in their order, each with `values` (one for each label, `null` where there is none) or, for dots and circles, `points`. Each takes the look of the one that stood in its place, and its name if it has no `name`. A plain list of numbers will do. More series than there were look like the last one, in another colour of the theme; fewer take the last ones away. |
+| `title` | The title in the chart; `""` takes it out. |
+| `alt` | Another alternative text. Without it the old one stays, unless it told the numbers as Hieratic writes them: then it tells the new ones. |
+
+The small workbook behind "Edit data" is written anew and holds what the chart
+shows, nothing else: formulas or notes that somebody kept in it are gone. An
+axis whose end was fixed and lies before a new number finds its end by itself.
+With `track_changes` the old chart stands beside the new one until somebody
+decides.
+
+Refused are charts from a pivot table, with error bars or labels that read
+cells of their workbook, forms of dots mixed with others, and the newer kinds
+(waterfall, map, treemap and so on).
+
+A chart and a diagram (SmartArt) can also hold placeholders such as
+`{{ year }}`: in titles, names and labels of a chart and in the texts of a
+diagram. `fill` writes the values there; `{{#each}}` and `{{#if}}` have no
+place in them. In a chart that a repeated part repeats they mean the same each
+time.
 
 ### New content
 

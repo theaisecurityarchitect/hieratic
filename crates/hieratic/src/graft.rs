@@ -142,7 +142,7 @@ fn read(data: &[u8]) -> Result<Element, Trouble> {
         .map_err(|e| Trouble::new(format!("the new content cannot be taken over: {e}")))
 }
 
-fn written(root: &Element) -> Vec<u8> {
+pub(crate) fn written(root: &Element) -> Vec<u8> {
     let mut text = String::from(xml::DECLARATION);
     root.write(&mut text);
     text.into_bytes()
@@ -173,12 +173,18 @@ fn rels_name(part: &str) -> String {
     format!("{folder}_rels/{}.rels", &part[folder.len()..])
 }
 
-/// The name of a part as one in `from` writes it: from the top of the
-/// package, unless it lies below the same folder.
-fn target(from: &str, to: &str) -> String {
+/// The name of a part as one in `from` writes it: below the same
+/// folder, below the one above it, or from the top of the package.
+pub(crate) fn target(from: &str, to: &str) -> String {
     match to.strip_prefix(folder(from)) {
         Some(rest) => rest.to_owned(),
-        None => format!("/{to}"),
+        None => {
+            let own = folder(from).trim_end_matches('/');
+            match to.strip_prefix(folder(own)) {
+                Some(rest) if !folder(own).is_empty() => format!("../{rest}"),
+                _ => format!("/{to}"),
+            }
+        }
     }
 }
 
@@ -207,7 +213,7 @@ fn each_number(root: &mut Element, f: &mut impl FnMut(&mut String)) {
 }
 
 impl Graft<'_> {
-    fn bytes(&self, part: &str) -> Option<&[u8]> {
+    pub fn bytes(&self, part: &str) -> Option<&[u8]> {
         self.changed
             .get(part)
             .or_else(|| self.files.get(part))
@@ -223,7 +229,7 @@ impl Graft<'_> {
         }
     }
 
-    fn store(&mut self, part: &str, data: Vec<u8>) {
+    pub fn store(&mut self, part: &str, data: Vec<u8>) {
         if self.bytes(part).is_none() {
             self.order.push(part.to_owned());
         }
@@ -239,7 +245,7 @@ impl Graft<'_> {
 
     /// A name no part has. Word finds parts whatever the case of their
     /// names.
-    fn fresh(&mut self, stem: &str, extension: &str) -> Result<String, Trouble> {
+    pub fn fresh(&mut self, stem: &str, extension: &str) -> Result<String, Trouble> {
         if self.work.names.is_empty() {
             let mut names: BTreeSet<String> = self.order.iter().map(|n| n.to_lowercase()).collect();
             // What the file says about a part it does not have would be
@@ -311,7 +317,7 @@ impl Graft<'_> {
     }
 
     /// Adds a relationship to a part and gives its identifier.
-    fn relate(
+    pub fn relate(
         &mut self,
         part: &str,
         kind: &str,
@@ -336,7 +342,7 @@ impl Graft<'_> {
     }
 
     /// Says what kind of part this is.
-    fn declare(&mut self, part: &str, content_type: &str) -> Result<(), Trouble> {
+    pub fn declare(&mut self, part: &str, content_type: &str) -> Result<(), Trouble> {
         let open = self.opened(TYPES)?;
         let name = format!("{}Override", open.prefix);
         open.root.children.push(node(
@@ -350,7 +356,7 @@ impl Graft<'_> {
     }
 
     /// Adds a new part next to the document and gives its name.
-    fn add_part(
+    pub fn add_part(
         &mut self,
         stem: &str,
         extension: &str,
@@ -361,6 +367,54 @@ impl Graft<'_> {
         self.declare(&name, content_type)?;
         self.store(&name, data);
         Ok(name)
+    }
+
+    /// What a part is related to.
+    pub fn leads(&mut self, part: &str) -> Result<Vec<Rel>, Trouble> {
+        let rels = rels_name(part);
+        if self.bytes(&rels).is_none() && !self.work.open.contains_key(&rels) {
+            return Ok(Vec::new());
+        }
+        let open = self.opened(&rels)?;
+        let said = |e: &Element, key: &str| e.attr(key).unwrap_or_default().to_owned();
+        Ok(open
+            .root
+            .elements()
+            .map(|e| Rel {
+                id: said(e, "Id"),
+                kind: said(e, "Type"),
+                target: said(e, "Target"),
+                external: said(e, "TargetMode").eq_ignore_ascii_case("external"),
+            })
+            .collect())
+    }
+
+    /// A copy of a part that leads nowhere, such as the colours of a chart;
+    /// the part itself if it does or is not there.
+    pub fn copy_small(&mut self, part: &str) -> Result<String, Trouble> {
+        let kind = crate::edit::content_type(&self.opened(TYPES)?.root, part);
+        let (Some(kind), true) = (kind, self.leads(part)?.is_empty()) else {
+            return Ok(part.to_owned());
+        };
+        let Some(data) = self.bytes(part).map(<[u8]>::to_vec) else {
+            return Ok(part.to_owned());
+        };
+        let Some((stem, extension)) = part
+            .strip_prefix(folder(&self.main()))
+            .and_then(|p| p.rsplit_once('.'))
+        else {
+            return Ok(part.to_owned());
+        };
+        let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+        self.add_part(stem, extension, &kind, data)
+    }
+
+    /// The language of the document, if its styles say one.
+    pub fn language(&self) -> Option<String> {
+        let name = self.related("styles").ok().flatten()?;
+        let root = read(self.bytes(&name)?).ok()?;
+        let lang = root.child("w:docDefaults")?.descendants("w:lang");
+        lang.first()?.attr("w:val").map(str::to_owned)
     }
 
     /// Takes the content over. `targets` says for each piece which of the

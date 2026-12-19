@@ -21,7 +21,7 @@ const MAX_NAME: usize = 255;
 /// Larger numbers are no longer exact.
 const LARGEST: f64 = 1e15;
 /// The most characters of a description made from the numbers.
-const MAX_ALT: usize = 2000;
+pub(crate) const MAX_ALT: usize = 2000;
 
 keyword! {
     /// The form of a chart.
@@ -301,6 +301,25 @@ impl ValueFormat {
             Self::Number(None) | Self::Code(_) => locale.number_auto(d, 6),
         }
     }
+}
+
+/// A number of a chart as text, as its number format of Excel writes it as
+/// far as that is understood.
+pub(crate) fn shown(v: f64, code: Option<&str>, locale: &Locale) -> String {
+    let code = code.unwrap_or("General");
+    // The places behind the sign in front of them, as in `0.00`.
+    let first = code.split(';').next().unwrap_or(code);
+    let places = first.split_once('.').map_or(0, |(_, rest)| {
+        rest.chars().take_while(|c| matches!(c, '0' | '#')).count() as u32
+    });
+    let format = if first.contains('%') {
+        ValueFormat::Percent(Some(places.min(10)))
+    } else if first.contains('0') {
+        ValueFormat::Number(Some(places.min(10)))
+    } else {
+        ValueFormat::Number(None)
+    };
+    format.shown(v, locale)
 }
 
 impl Decode for ValueFormat {

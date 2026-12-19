@@ -39,7 +39,7 @@ const LISTED: usize = 5000;
 const ROWS_SHOWN: usize = 50;
 
 /// One thing to do with a file, after its placeholders are filled.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     /// Exchange texts, old for new.
     Replace(Vec<(String, String)>),
@@ -113,6 +113,13 @@ pub enum Step {
         fit: crate::imagery::Fit,
         /// The new alternative text.
         alt: Option<String>,
+    },
+    /// Other numbers or texts for a chart.
+    Chart {
+        /// Which chart.
+        which: crate::imagery::Which,
+        /// What it is to show.
+        new: crate::charting::New,
     },
     /// Accepts or rejects tracked changes.
     Settle(crate::revision::Settle),
@@ -221,6 +228,10 @@ impl Step {
                     which: crate::imagery::Which::Name(_),
                     ..
                 }
+                | Self::Chart {
+                    which: crate::imagery::Which::Name(_),
+                    ..
+                }
                 | Self::Bookmark { .. }
                 | Self::Control { .. }
                 | Self::Insert {
@@ -240,6 +251,7 @@ impl Step {
             self,
             Self::Replace(_)
                 | Self::Image { .. }
+                | Self::Chart { .. }
                 | Self::Bookmark { .. }
                 | Self::Control { .. }
                 | Self::Cells { .. }
@@ -1196,6 +1208,7 @@ impl Places {
                 mark_blocks(list, &mut blocks, &mut tables, &mut 0);
                 self.counts.insert(at, (blocks, tables));
                 crate::imagery::mark(&mut story.root);
+                crate::charting::mark(&mut story.root);
                 story.touched = true;
             }
         }
@@ -1391,7 +1404,7 @@ impl Places {
         (self.blocks, self.tables) = self.counts.get(&at_story).copied().unwrap_or_default();
         match step {
             // Made where the parts of the file are at hand.
-            Step::Replace(_) | Step::In(..) | Step::Image { .. } => Ok(()),
+            Step::Replace(_) | Step::In(..) | Step::Image { .. } | Step::Chart { .. } => Ok(()),
             Step::Settle(how) => {
                 self.removed = true;
                 let mut part = part;
@@ -1854,6 +1867,7 @@ impl Places {
             | Step::Control { .. }
             | Step::Settle(_)
             | Step::Image { .. }
+            | Step::Chart { .. }
             | Step::In(..) => Ok(()),
         }
     }
@@ -3600,8 +3614,10 @@ fn bookmark_ends(list: &[Node]) -> std::collections::BTreeMap<usize, usize> {
 
 /// What a file holds that changes can name, as JSON; nothing if it takes
 /// too long.
-pub(crate) fn describe(
+pub(crate) fn describe<'t>(
     stories: &[Story],
+    part: &dyn Fn(&str) -> Option<Element>,
+    drawn: impl Iterator<Item = &'t String>,
     styles: &std::collections::BTreeMap<String, String>,
     pages: &std::collections::BTreeMap<String, Vec<String>>,
     deadline: Option<std::time::Instant>,
@@ -3616,6 +3632,7 @@ pub(crate) fn describe(
     let mut parts = std::collections::BTreeMap::new();
     let (mut headers, mut footers) = (Vec::new(), Vec::new());
     let mut images = Vec::new();
+    let mut charts = Vec::new();
     let mut listed_there = 0usize;
     let names = story_names(stories);
     for (story, name_of_part) in stories.iter().zip(&names) {
@@ -3686,6 +3703,12 @@ pub(crate) fn describe(
             let block_of =
                 |path: &[usize]| (1..=path.len()).find_map(|n| ways.get(&path[..n]).copied());
             crate::imagery::describe(&story.root, name_of_part, &block_of, &mut images, LISTED);
+        }
+        if kind == "document" && !story.root.descendants("a:graphicData").is_empty() {
+            let ways = block_ways(&story.root);
+            let block_of =
+                |path: &[usize]| (1..=path.len()).find_map(|n| ways.get(&path[..n]).copied());
+            charts = crate::charting::describe(&story.root, part, &block_of, 200, deadline)?;
         }
         let mut stack = vec![(&story.root, false)];
         while let Some((e, inside)) = stack.pop() {
@@ -3819,6 +3842,11 @@ pub(crate) fn describe(
             stack.extend(inner);
         }
     }
+    for tag in drawn {
+        if placeholders.len() < LISTED && !placeholders.contains(tag) {
+            placeholders.push(tag.clone());
+        }
+    }
     let mut out = serde_json::Map::new();
     out.insert("blocks".into(), Value::Array(blocks));
     if block > LISTED {
@@ -3828,6 +3856,7 @@ pub(crate) fn describe(
     out.insert("headers".into(), Value::Array(headers));
     out.insert("footers".into(), Value::Array(footers));
     out.insert("images".into(), Value::Array(images));
+    out.insert("charts".into(), Value::Array(charts));
     out.insert("bookmarks".into(), Value::Array(bookmarks));
     out.insert("controls".into(), Value::Array(controls));
     out.insert("placeholders".into(), json!(placeholders));
