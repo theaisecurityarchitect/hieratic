@@ -1,0 +1,9 @@
+{
+  "right": {
+    "plain": {"hieratic": 1, "content": [{"type": "heading", "level": 1, "text": "Minutes"}, {"type": "paragraph", "text": "Present: Ada, Ben", "align": "center"}, {"type": "table", "header": [["Task", "Who", "When"]], "rows": [["Order tea", "Ada", "Friday"]], "columns": 3}, {"type": "list", "items": ["Next meeting: Monday"]}]}
+  },
+  "wrong": {
+    "a column is lost": {"hieratic": 1, "content": [{"type": "heading", "level": 1, "text": "Minutes"}, {"type": "paragraph", "text": "Present: Ada, Ben", "align": "center"}, {"type": "table", "header": [["Task", "Who"]], "rows": [["Order tea", "Ada"]], "columns": 2}, {"type": "list", "items": ["Next meeting: Monday"]}]},
+    "no longer in the middle": {"hieratic": 1, "content": [{"type": "heading", "level": 1, "text": "Minutes"}, {"type": "paragraph", "text": "Present: Ada, Ben"}, {"type": "table", "header": [["Task", "Who", "When"]], "rows": [["Order tea", "Ada", "Friday"]], "columns": 3}, {"type": "list", "items": ["Next meeting: Monday"]}]}
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "right": {
+    "plain": {"hieratic": 1, "lang": "de-DE", "content": ["Nordlicht GmbH", ["Eva Sommer", {"type": "linebreak"}, "Lindenweg 4", {"type": "linebreak"}, "20095 Hamburg"], [{"type": "strong", "text": "Ihre Bestellung 4711"}], "Sehr geehrte Eva Sommer,", "die Lieferung kommt am 12. Januar 2027.", "Mit freundlichen Grüßen", "Nordlicht GmbH"]},
+    "the sender in the header": {"hieratic": 1, "lang": "de-DE", "content": [["Eva Sommer", {"type": "linebreak"}, "Lindenweg 4", {"type": "linebreak"}, "20095 Hamburg"], [{"type": "strong", "text": "Ihre Bestellung 4711"}], "Sehr geehrte Eva Sommer,", "die Lieferung kommt am 12. Januar 2027.", "Mit freundlichen Grüßen"], "page": {"header": "Nordlicht GmbH"}},
+    "bold through a style": {"hieratic": 1, "lang": "de-DE", "content": ["Nordlicht GmbH", ["Eva Sommer", {"type": "linebreak"}, "Lindenweg 4", {"type": "linebreak"}, "20095 Hamburg"], {"type": "paragraph", "text": "Ihre Bestellung 4711", "style": "Betreff"}, "Sehr geehrte Eva Sommer,", "die Lieferung kommt am 12. Januar 2027.", "Mit freundlichen Grüßen", "Nordlicht GmbH"], "styles": {"Betreff": {"bold": true}}},
+    "spaces that do not break": {"hieratic": 1, "lang": "de-DE", "content": ["Nordlicht GmbH", ["Eva Sommer", {"type": "linebreak"}, "Lindenweg 4", {"type": "linebreak"}, "20095 Hamburg"], [{"type": "strong", "text": "Ihre Bestellung 4711"}], "Sehr geehrte Eva Sommer,", "die Lieferung kommt am 12. Januar 2027.", "Mit freundlichen Grüßen", "Nordlicht GmbH"]}
+  },
+  "wrong": {
+    "another line is bold": {"hieratic": 1, "lang": "de-DE", "content": [{"type": "paragraph", "text": "Nordlicht GmbH", "bold": true}, ["Eva Sommer", {"type": "linebreak"}, "Lindenweg 4", {"type": "linebreak"}, "20095 Hamburg"], "Ihre Bestellung 4711", "Sehr geehrte Eva Sommer,", "die Lieferung kommt am 12. Januar 2027.", "Mit freundlichen Grüßen", "Nordlicht GmbH"]},
+    "no language": {"hieratic": 1, "content": ["Nordlicht GmbH", ["Eva Sommer", {"type": "linebreak"}, "Lindenweg 4", {"type": "linebreak"}, "20095 Hamburg"], [{"type": "strong", "text": "Ihre Bestellung 4711"}], "Sehr geehrte Eva Sommer,", "die Lieferung kommt am 12. Januar 2027.", "Mit freundlichen Grüßen", "Nordlicht GmbH"]}
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "right": {
+    "plain": {"hieratic": 1, "content": [{"type": "enum", "items": ["Cup", ["Boil water", {"type": "list", "items": ["fresh water", "95 degrees"]}], "Pour", "Wait", "Drink"]}]}
+  },
+  "wrong": {
+    "bullets in place of numbers": {"hieratic": 1, "content": [{"type": "list", "items": ["Cup", ["Boil water", {"type": "list", "items": ["fresh water", "95 degrees"]}], "Pour", "Wait", "Drink"]}]},
+    "the points below another step": {"hieratic": 1, "content": [{"type": "enum", "items": ["Cup", "Boil water", ["Pour", {"type": "list", "items": ["fresh water", "95 degrees"]}], "Wait", "Drink"]}]}
+  }
+}

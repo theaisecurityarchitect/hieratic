@@ -1,0 +1,8 @@
+{
+  "right": {
+    "plain": {"hieratic": 1, "content": [["Name: ", {"type": "control", "title": "Name", "placeholder": "Your name"}], ["Date: ", {"type": "control", "kind": "date", "title": "Date"}], ["Course: ", {"type": "control", "kind": "dropdown", "title": "Course", "options": ["Beginners", "Advanced"]}], [{"type": "control", "kind": "checkbox", "title": "Agreed"}, " I agree to the terms"]]}
+  },
+  "wrong": {
+    "no list to choose from": {"hieratic": 1, "content": [["Name: ", {"type": "control", "title": "Name", "placeholder": "Your name"}], ["Date: ", {"type": "control", "kind": "date", "title": "Date"}], "Course: Beginners or Advanced", [{"type": "control", "kind": "checkbox", "title": "Agreed"}, " I agree to the terms"]]}
+  }
+}

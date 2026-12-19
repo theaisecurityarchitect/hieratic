@@ -1,0 +1,9 @@
+{
+  "right": {
+    "plain": {"hieratic": 1, "content": ["How it goes.", {"type": "diagram", "alt": "x", "source": "flowchart TD\n A[Order comes in] --> B{In stock?}\n B -->|yes| C[Ship]\n B -->|no| D[Refund]"}]},
+    "a label in two lines": {"hieratic": 1, "content": ["How it goes.", {"type": "diagram", "alt": "x", "source": "flowchart TD\n A[Order comes in] --> B{\"In<br>stock?\"}\n B -->|yes| C[Ship]\n B -->|no| D[Refund]"}]}
+  },
+  "wrong": {
+    "yes and no changed over": {"hieratic": 1, "content": ["How it goes.", {"type": "diagram", "alt": "x", "source": "flowchart TD\n A[Order comes in] --> B{In stock?}\n B -->|no| C[Ship]\n B -->|yes| D[Refund]"}]}
+  }
+}

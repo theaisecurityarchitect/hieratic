@@ -1,0 +1,10 @@
+{
+  "right": {
+    "plain": {"hieratic": 1, "edit": "contract.docx", "changes": [{"replace": {"Old Mill Ltd": "Harbour Bakery Ltd"}}, {"after": 3, "content": ["Payment is due within 30 days."]}]}
+  },
+  "wrong": {
+    "a line is lost": {"hieratic": 1, "edit": "contract.docx", "changes": [{"replace": {"Old Mill Ltd": "Harbour Bakery Ltd"}}, {"after": 3, "content": ["Payment is due within 30 days."]}, {"block": 4, "remove": true}]},
+    "the new line at the end": {"hieratic": 1, "edit": "contract.docx", "changes": [{"replace": {"Old Mill Ltd": "Harbour Bakery Ltd"}}, {"after": 4, "content": ["Payment is due within 30 days."]}]},
+    "written anew": {"hieratic": 1, "content": ["Harbour Bakery Ltd", "The price is £900.", "Payment is due within 30 days.", "signs here:"]}
+  }
+}

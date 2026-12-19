@@ -1,0 +1,8 @@
+{
+  "right": {
+    "plain": {"hieratic": 1, "content": ["Summary", {"type": "section", "page": {"landscape": true}, "content": [{"type": "table", "header": [["", "Q1", "Q2", "Q3", "Q4"]], "rows": [["North", "1", "2", "3", "4"], ["South", "1", "2", "3", "4"]]}]}]}
+  },
+  "wrong": {
+    "the other part on its side": {"hieratic": 1, "content": [{"type": "section", "page": {"landscape": true}, "content": ["Summary"]}, {"type": "table", "header": [["", "Q1", "Q2", "Q3", "Q4"]], "rows": [["North", "1", "2", "3", "4"], ["South", "1", "2", "3", "4"]]}]}
+  }
+}

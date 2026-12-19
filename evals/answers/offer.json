@@ -1,0 +1,11 @@
+{
+  "right": {
+    "plain": {"hieratic": 1, "content": [{"type": "table", "columns": ["1fr", "auto", "auto", "auto"], "column_align": ["left", "right", "right", "right"], "header": [["Item", "Quantity", "Price", "Amount"]], "rows": [["Till", "3", "£800", "£2,400"], ["Training", "1", "£900", "£900"], [{"content": "Total", "colspan": 3}, "£3,300"]]}]},
+    "narrow spaces in numbers": {"hieratic": 1, "content": [{"type": "table", "columns": ["1fr", "auto", "auto", "auto"], "column_align": ["left", "right", "right", "right"], "header": [["Item", "Quantity", "Price", "Amount"]], "rows": [["Till", "3", "£800", "£2 400.00"], ["Training", "1", "£900", "£900"], [{"content": "Total", "colspan": 3}, "£3 300.00"]]}]}
+  },
+  "wrong": {
+    "the total is wrong": {"hieratic": 1, "content": [{"type": "table", "columns": ["1fr", "auto", "auto", "auto"], "column_align": ["left", "right", "right", "right"], "header": [["Item", "Quantity", "Price", "Amount"]], "rows": [["Till", "3", "£800", "£2,400"], ["Training", "1", "£900", "£900"], [{"content": "Total", "colspan": 3}, "£3,400"]]}]},
+    "numbers on the left": {"hieratic": 1, "content": [{"type": "table", "columns": ["1fr", "auto", "auto", "auto"], "header": [["Item", "Quantity", "Price", "Amount"]], "rows": [["Till", "3", "£800", "£2,400"], ["Training", "1", "£900", "£900"], [{"content": "Total", "colspan": 3}, "£3,300"]]}]},
+    "words outside the table": {"hieratic": 1, "content": ["Item Quantity Price Amount 2,400 3,300", {"type": "table", "columns": 1, "header": [["x"]], "rows": [["y"], ["z"]]}]}
+  }
+}

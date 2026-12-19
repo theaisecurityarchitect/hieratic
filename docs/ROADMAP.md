@@ -94,7 +94,7 @@ exported to PDF by Word, and the pages looked at.
 
 ## 7. Quality
 - [x] The format in pieces, for models that cannot take in the whole schema (425,000 characters): `schema table` (at most 29,000 characters a part), `example table`; an unknown name brings the list
-- [x] Ten tasks in plain words with fixed checks (`evals/tasks.json`, `evals/check.py`), tried with right, wrong and hostile files of our own
+- [x] Ten tasks in plain words with fixed checks (`evals/tasks.json`, `evals/check.py`), tried with right and wrong answers of our own (`evals/selftest.py`) and with hostile files
 - [ ] A model has worked on these tasks
 - [x] Warnings for what a document says without any effect
 - [x] Accessibility: headings, repeated table headers, alternative text and language are written; `accessibility` reports what is missing in any Word file: title, language, headings, descriptions, table headers, names of links, contrast
