@@ -2,7 +2,13 @@
 //! the time, the program, words and small copies of the picture. None of it
 //! is shown, and none of it should go into a document unasked.
 //!
-//! Only what surrounds the picture is taken out; its data stays as it is.
+//! Only what surrounds the picture is taken out; its data stays as it is. An
+//! SVG is XML, so there the same is a matter of elements and attributes.
+
+use std::fmt::Write as _;
+
+use crate::picture::{SVG_NS, data_address, is_note_namespace};
+use crate::xml::{self, Element, Node, XmlLimits};
 
 /// The picture without such notes, or `None` if it has none or is not made
 /// as it should be; then it stays as it is.
@@ -13,10 +19,223 @@ pub fn without_notes(data: &[u8]) -> Option<Vec<u8>> {
         jpeg(data)
     } else if data.starts_with(b"GIF8") {
         gif(data)
-    } else {
+    } else if data.starts_with(b"BM") {
         None
+    } else {
+        svg(data)
     }?;
     (out.len() != data.len() || out != data).then_some(out)
+}
+
+/// The SVG without its notes: what stands in `metadata`, `title` and `desc`,
+/// what drawing programs add for themselves, comments, and the notes in the
+/// bitmaps it carries. Names of its parts and its style sheets stay, since
+/// what is drawn can hang on them.
+///
+/// The picture must have been looked at by `probe`, which bounds its depth
+/// and its namespaces.
+fn svg(data: &[u8]) -> Option<Vec<u8>> {
+    let limits = XmlLimits {
+        max_depth: 128,
+        max_nodes: 500_000,
+        max_attrs: 256,
+    };
+    let root = xml::parse_bytes(data, limits).ok()?;
+    if root.name.rsplit(':').next() != Some("svg") {
+        return None;
+    }
+    let mut sheets = String::new();
+    let mut stack = vec![&root];
+    while let Some(e) = stack.pop() {
+        if e.name.rsplit(':').next() == Some("style") {
+            sheets.push_str(&e.text());
+        }
+        stack.extend(e.elements());
+    }
+    let remark = |mark: &[u8]| data.windows(mark.len()).any(|w| w == mark);
+    let mut clean = CleanSvg {
+        out: String::with_capacity(data.len()),
+        styled: !sheets.trim().is_empty(),
+        by_attribute: sheets.contains('['),
+        changed: remark(b"<!--") || remark(b"<?xpacket"),
+    };
+    clean.element(&root, &mut Vec::new());
+    clean.changed.then(|| clean.out.into_bytes())
+}
+
+/// An SVG that is written again without its notes.
+struct CleanSvg {
+    out: String,
+    /// It has a style sheet, which may count the elements.
+    styled: bool,
+    /// Its style sheet may ask for any attribute.
+    by_attribute: bool,
+    changed: bool,
+}
+
+/// What a prefix stands for, among the namespaces in force.
+fn namespace<'a>(scopes: &[(&str, &'a str)], prefix: &str) -> &'a str {
+    scopes
+        .iter()
+        .rfind(|(p, _)| *p == prefix)
+        .map_or("", |(_, uri)| uri)
+}
+
+/// The prefix an attribute declares, if it declares one.
+fn declared(key: &str) -> Option<&str> {
+    match key {
+        "xmlns" => Some(""),
+        _ => key.strip_prefix("xmlns:"),
+    }
+}
+
+/// Adds the namespaces an element declares. What holds already is passed
+/// over, so that the list stays as short as `probe` allows.
+fn declare<'a>(e: &'a Element, scopes: &mut Vec<(&'a str, &'a str)>) {
+    for (key, value) in &e.attrs {
+        if let Some(prefix) = declared(key)
+            && namespace(scopes, prefix) != value
+        {
+            scopes.push((prefix, value));
+        }
+    }
+}
+
+/// Whether an element is a note, by its namespace and name.
+fn is_note(e: &Element, scopes: &[(&str, &str)]) -> bool {
+    let (prefix, name) = e.name.split_once(':').unwrap_or(("", &e.name));
+    let uri = namespace(scopes, prefix);
+    is_note_namespace(uri) || (uri == SVG_NS && matches!(name, "metadata" | "title" | "desc"))
+}
+
+/// Whether a note holds what counts outside it: a part with a name, which
+/// can be drawn elsewhere, or a style sheet.
+fn holds_parts<'a>(e: &'a Element, scopes: &mut Vec<(&'a str, &'a str)>) -> bool {
+    let before = scopes.len();
+    declare(e, scopes);
+    let found = (!is_note(e, scopes) && (e.attr("id").is_some() || e.name.ends_with("style")))
+        || e.elements().any(|child| holds_parts(child, scopes));
+    scopes.truncate(before);
+    found
+}
+
+// The depth is bounded by `svg`, so these may call themselves.
+impl CleanSvg {
+    fn element<'a>(&mut self, e: &'a Element, scopes: &mut Vec<(&'a str, &'a str)>) {
+        let before = scopes.len();
+        declare(e, scopes);
+        if is_note(e, scopes) {
+            if holds_parts(e, scopes) {
+                self.emptied(e, scopes);
+                scopes.truncate(before);
+                return;
+            }
+            scopes.truncate(before);
+            // An empty one in its place, if a style sheet may count.
+            let mark = if namespace(scopes, "") == SVG_NS {
+                "<metadata/>".to_owned()
+            } else {
+                format!("<metadata xmlns=\"{SVG_NS}\"/>")
+            };
+            let is_mark = e.children.is_empty()
+                && e.name == "metadata"
+                && e.attrs.iter().all(|(k, v)| k == "xmlns" && v == SVG_NS);
+            self.changed |= !(self.styled && is_mark);
+            if self.styled {
+                self.out.push_str(&mark);
+            }
+            return;
+        }
+        self.out.push('<');
+        self.out.push_str(&e.name);
+        for (key, value) in &e.attrs {
+            let note = match declared(key) {
+                Some(_) => is_note_namespace(value),
+                None => {
+                    let of = key
+                        .split_once(':')
+                        .map_or("", |(p, _)| namespace(scopes, p));
+                    let words = key.starts_with("data-") || key.starts_with("aria-");
+                    is_note_namespace(of) || (words && !self.by_attribute)
+                }
+            };
+            if note {
+                self.changed = true;
+                continue;
+            }
+            let bitmap = matches!(key.rsplit(':').next(), Some("href" | "src"))
+                .then(|| self.bitmap(value))
+                .flatten();
+            let value = xml::escape(bitmap.as_deref().unwrap_or(value));
+            let _ = write!(self.out, " {key}=\"{value}\"");
+        }
+        if e.children.is_empty() {
+            self.out.push_str("/>");
+        } else {
+            self.out.push('>');
+            for child in &e.children {
+                match child {
+                    Node::Element(child) => self.element(child, scopes),
+                    Node::Text(text) => {
+                        for c in text.chars() {
+                            match c {
+                                '&' => self.out.push_str("&amp;"),
+                                '<' => self.out.push_str("&lt;"),
+                                '>' => self.out.push_str("&gt;"),
+                                // Written out, or it would be read as "\n".
+                                '\r' => self.out.push_str("&#13;"),
+                                c => self.out.push(c),
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = write!(self.out, "</{}>", e.name);
+        }
+        scopes.truncate(before);
+    }
+
+    /// A note that has to stay for the parts in it: a `metadata` without
+    /// words of its own, which is never drawn either.
+    fn emptied<'a>(&mut self, e: &'a Element, scopes: &mut Vec<(&'a str, &'a str)>) {
+        let start = self.out.len();
+        let _ = write!(self.out, "<metadata xmlns=\"{SVG_NS}\"");
+        for (key, value) in &e.attrs {
+            if key.starts_with("xmlns:") && !is_note_namespace(value) {
+                let _ = write!(self.out, " {key}=\"{}\"", xml::escape(value));
+            }
+        }
+        self.out.push('>');
+        let mut own = String::new();
+        own.push('<');
+        own.push_str(&e.name);
+        for (key, value) in &e.attrs {
+            let _ = write!(own, " {key}=\"{}\"", xml::escape(value));
+        }
+        own.push('>');
+        self.changed |= own != self.out[start..];
+        for child in &e.children {
+            match child {
+                Node::Element(child) => self.element(child, scopes),
+                Node::Text(text) => self.changed |= !text.is_empty(),
+            }
+        }
+        self.out.push_str("</metadata>");
+    }
+
+    /// The address of a bitmap carried along, without the notes in it.
+    fn bitmap(&mut self, address: &str) -> Option<String> {
+        let address = address.trim_start();
+        let data = data_address(address).ok()?;
+        // Only bitmaps: an SVG in an SVG is refused.
+        if data.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<') {
+            return None;
+        }
+        let clean = without_notes(&data)?;
+        self.changed = true;
+        let (head, _) = address.split_once(',')?;
+        Some(format!("{head},{}", crate::lock::base64(&clean)))
+    }
 }
 
 /// Which way up the picture is to be shown, from the notes of a camera: a
@@ -290,11 +509,68 @@ mod tests {
     }
 
     #[test]
+    fn an_svg_loses_its_words_and_keeps_its_look() {
+        let mut photo = String::from("data:image/jpeg;base64,");
+        photo.push_str(&crate::lock::base64(&self::photo(6)));
+        let sheet = "<style>.a:nth-child(2){fill:red}</style>";
+        for style in ["", sheet] {
+            let noted = format!(
+                r##"<?xml version="1.0"?><!-- GPS --><svg xmlns="http://www.w3.org/2000/svg"
+ xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+ xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+ xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" sodipodi:docname="GPS" viewBox="0 0 4 4"
+ aria-label="GPS" data-name="GPS"><title>GPS</title><desc>GPS</desc>{style}<sodipodi:namedview inkscape:x="GPS"/>
+<metadata>GPS<rdf:RDF><rdf:li>GPS</rdf:li></rdf:RDF><g id="q"><title>GPS</title></g></metadata>
+<rect class="a" width="2" height="2" inkscape:label="GPS"/><!-- GPS --><text x="1">a &amp; &lt;b&gt; "c"</text>
+<image width="1" height="1" xlink:href="{photo}"/><use href="#q"/></svg>"##
+            );
+            assert!(probe(noted.as_bytes(), 100).is_ok());
+            let clean = without_notes(noted.as_bytes()).unwrap();
+            let text = String::from_utf8(clean.clone()).unwrap();
+            for gone in ["GPS", "inkscape", "sodipodi", "rdf", "<title", "<desc"] {
+                assert!(!text.contains(gone), "{gone}: {text}");
+            }
+            for kept in [
+                r#"<rect class="a" width="2" height="2"/>"#,
+                r#"a &amp; &lt;b&gt; "c"</text>"#,
+                r#"<g id="q">"#,
+                r##"<use href="#q"/>"##,
+                style,
+            ] {
+                assert!(text.contains(kept), "{kept}: {text}");
+            }
+            // With a style sheet every element keeps its number.
+            let count = |t: &str| {
+                xml::parse(t, XmlLimits::default())
+                    .unwrap()
+                    .elements()
+                    .count()
+            };
+            assert_eq!(count(&text) == count(&noted), !style.is_empty());
+            let at = text.find("base64,").unwrap() + 7;
+            let end = at + text[at..].find('"').unwrap();
+            let inner = crate::picture::base64(&text[at..end]).unwrap();
+            assert_eq!(Some(inner), without_notes(&self::photo(6)));
+            assert!(probe(&clean, 100).is_ok());
+            assert!(without_notes(&clean).is_none(), "{text}");
+        }
+        // Nothing to take out: not a byte is another.
+        let plain = b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><g></g></svg>";
+        assert!(without_notes(plain).is_none());
+        // With prefixes, and a sheet that asks for attributes.
+        let odd = br#"<s:svg xmlns:s="http://www.w3.org/2000/svg" width="4" height="4"><s:style>[data-a]{fill:red}</s:style><s:title>GPS</s:title><s:g data-a="1"/></s:svg>"#;
+        let clean = without_notes(odd).unwrap();
+        assert!(!has(&clean, b"GPS") && has(&clean, b"data-a=\"1\""));
+        assert!(probe(&clean, 100).is_ok() && without_notes(&clean).is_none());
+    }
+
+    #[test]
     fn damaged_pictures_stay_as_they_are() {
         for whole in [
             photo(6),
             solid_png(3, 3, [0; 4]),
             b"GIF89a\x01\0\x01\0\x80\0\0".to_vec(),
+            b"<svg xmlns='http://www.w3.org/2000/svg'><title>a</title></svg>".to_vec(),
         ] {
             for end in 0..whole.len() {
                 // None of these may stop the program.

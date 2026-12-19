@@ -738,3 +738,95 @@ fn list_styles_of_the_template_are_used_by_name() {
     let e = made(r#"[{"type": "list", "style": "Nothing", "items": ["x"]}]"#).unwrap_err();
     assert!(e.problems()[0].to_string().contains("no style named"));
 }
+
+/// A template whose list style has bullets drawn from pictures: the first
+/// level as older versions of Word write it, the second as newer ones do.
+fn with_picture_bullets() -> Vec<u8> {
+    let json = r#"{"hieratic": 1, "styles": {"Ticks": {"kind": "list",
+        "levels": [{"marker": "x"}, {"marker": "y"}, {"marker": "z"}]}},
+        "content": [{"type": "list", "style": "Ticks", "items": ["a"]}]}"#;
+    let file = hieratic::render(json.as_bytes(), &Options::default()).unwrap();
+    let bullets = r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:numPicBullet w:numPicBulletId="4"><w:pict><v:shape id="s" style="width:11.5pt;height:10pt" o:bullet="t" onmouseover="x"><v:imagedata r:id="rId7" o:title="C:\Users\somebody\tick"/></v:shape></w:pict></w:numPicBullet><w:numPicBullet w:numPicBulletId="5"><w:drawing><wp:inline><wp:extent cx="127000" cy="127000"/><a:graphic><a:graphicData uri="p"><pic:pic><pic:blipFill><a:blip r:embed="rId8"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:numPicBullet><w:numPicBullet w:numPicBulletId="6"><w:pict><v:shape><v:imagedata r:id="rId9"/></v:shape></w:pict></w:numPicBullet><w:abstractNum "#;
+    let file = common::in_part(&file, "word/numbering.xml", |t| {
+        let mut t = t.replacen("><w:abstractNum ", &format!(" {bullets}"), 1);
+        for (sign, id) in [("x", 4), ("y", 5), ("z", 6)] {
+            let level = format!(r#"<w:lvlText w:val="{sign}"/>"#);
+            t = t.replace(
+                &level,
+                &format!(r#"{level}<w:lvlPicBulletId w:val="{id}"/>"#),
+            );
+        }
+        t
+    });
+    let mut zip = hieratic::zip::ZipWriter::new();
+    for e in hieratic::zip::read(&file, hieratic::zip::ZipLimits::default()).unwrap() {
+        let data = if e.name == "[Content_Types].xml" {
+            let text = String::from_utf8(e.data).unwrap();
+            text.replacen(
+                "<Default ",
+                r#"<Default Extension="png" ContentType="image/png"/><Default "#,
+                1,
+            )
+            .into_bytes()
+        } else {
+            e.data
+        };
+        zip.add(&e.name, &data).unwrap();
+    }
+    let image = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+    zip.add(
+        "word/_rels/numbering.xml.rels",
+        format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId7" Type="{image}" Target="media/tick.png"/><Relationship Id="rId8" Type="{image}" Target="media/tick.png"/><Relationship Id="rId9" Type="{image}" Target="https://example.org/spy.png" TargetMode="External"/></Relationships>"#
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let png = include_bytes!("../../../examples/assets/logo.png");
+    zip.add("word/media/tick.png", png).unwrap();
+    zip.finish().unwrap()
+}
+
+#[test]
+fn bullets_drawn_from_pictures_come_along() {
+    let mut files = Files::new();
+    files.insert("t.docx", with_picture_bullets());
+    let options = Options {
+        files,
+        ..Options::default()
+    };
+    let json = r#"{"hieratic": 1, "template": "t.docx", "content": [{"type": "list", "style": "Ticks",
+        "items": ["one", ["two", {"type": "list", "items": ["three"]}]]}]}"#;
+    let bytes = hieratic::render(json.as_bytes(), &options).unwrap_or_else(|e| panic!("{e}"));
+    let p = Package::open(&bytes);
+    p.assert_sound();
+    let numbering = p.xml("word/numbering.xml");
+    let bullets = numbering.descendants("w:numPicBullet");
+    assert_eq!(bullets.len(), 2);
+    let styles: Vec<&str> = bullets
+        .iter()
+        .map(|b| b.descendants("v:shape")[0].attr("style").unwrap())
+        .collect();
+    assert_eq!(
+        styles,
+        ["width:11.5pt;height:10pt", "width:10pt;height:10pt"]
+    );
+    // The first two levels have them; the third falls back to its sign, for
+    // its picture would be loaded from the web.
+    let used: std::collections::BTreeSet<&str> = numbering
+        .descendants("w:lvlPicBulletId")
+        .iter()
+        .map(|e| e.attr("w:val").unwrap())
+        .collect();
+    assert_eq!(used.into_iter().collect::<Vec<_>>(), ["4", "5"]);
+    // Nothing else of the template stands in them, and the picture is there
+    // once.
+    for (name, data) in &p.parts {
+        let text = String::from_utf8_lossy(data);
+        for word in ["somebody", "onmouseover", "example.org"] {
+            assert!(!text.contains(word), "{word} in {name}");
+        }
+    }
+    let media = p.parts.keys().filter(|n| n.starts_with("word/media/"));
+    assert_eq!(media.count(), 1);
+}

@@ -285,7 +285,7 @@ fn svg_length(s: &str) -> Option<f64> {
 }
 
 /// The namespace of SVG.
-const SVG_NS: &str = "http://www.w3.org/2000/svg";
+pub(crate) const SVG_NS: &str = "http://www.w3.org/2000/svg";
 /// The namespace of links between elements.
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 
@@ -371,7 +371,7 @@ const NOTE_NAMESPACES: &[&str] = &[
 /// The most namespaces an SVG declares.
 const MAX_SVG_NAMESPACES: usize = 64;
 
-fn is_note_namespace(uri: &str) -> bool {
+pub(crate) fn is_note_namespace(uri: &str) -> bool {
     NOTE_NAMESPACES
         .iter()
         .any(|n| uri == *n || (n.ends_with('/') && uri.starts_with(n)))

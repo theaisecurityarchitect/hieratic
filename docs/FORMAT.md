@@ -492,9 +492,13 @@ name. A picture used many times is stored once.
 What a camera or a program noted in a PNG, JPEG or GIF — the place and the
 time, the camera, names and words, small copies of the picture — is left out
 of the document; which way up a photo is stays, and the picture itself is not
-touched. A BMP has no such notes. An SVG goes in as it is, with whatever its
-`metadata` says, and so do the pictures of a template or of a file that is
-changed.
+touched. A BMP has no such notes. An SVG loses its comments, `metadata`,
+`title` and `desc`, the `data-` and `aria-` attributes (unless its style sheet
+asks for attributes), what drawing programs add for themselves, and the notes
+of the bitmaps inside it. The names of its parts (`id`, `class`) and its style
+sheets stay, because the drawing can hang on them. The pictures of a template
+are treated the same way; EMF and WMF stay as they are. So do the pictures
+that a file holds already when it is changed.
 
 As an entry of the content a picture is a block of its own. Inside the text
 of a paragraph it stands in the line like a letter.
@@ -1435,15 +1439,15 @@ library. The document is written into it:
   the template also stands in the place of the footer that `page.numbering`
   would write by itself.
 - **Lists.** The list definitions of the template stay, so that its styles
-  can use them; the lists of the document are added behind them. Its list
+  can use them, also those whose bullets are pictures (up to 50 such
+  pictures); the lists of the document are added behind them. Its list
   styles can be used by their names: `{"type": "enum", "style": "Clauses",
   "items": […]}`.
 - **Settings.** Only what says how text is set: tab stops, hyphenation,
   the compatibility mode, the language of the theme fonts, decimal sign.
 
 What stays behind: the text of the template, its macros, comments, document
-properties, protection, bullets drawn from
-pictures, and everything else that is not named above.
+properties, protection, and everything else that is not named above.
 
 With a template the looks are the template's. `theme`, text and paragraph
 properties at the document (all but `lang`), and `styles` that would change

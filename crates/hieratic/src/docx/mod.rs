@@ -306,6 +306,14 @@ pub fn write(
             &mut template_media,
         ))
     });
+    let numbering_rels = template.filter(|t| !t.numbering_links.is_empty()).map(|t| {
+        Rels::of_template(body::template_links(
+            &t.numbering_links,
+            &t.media,
+            "media/",
+            &mut template_media,
+        ))
+    });
     // The works, where Word looks for them.
     let sources = doc
         .derived
@@ -558,6 +566,9 @@ pub fn write(
                 .write(template.and_then(|t| t.numbering.as_ref()), &doc.theme)
                 .as_bytes(),
         )?;
+        if let Some(rels) = &numbering_rels {
+            zip.add("word/_rels/numbering.xml.rels", rels.write().as_bytes())?;
+        }
     }
     for extra in &body.extras {
         zip.add(&extra.name, extra.xml.as_bytes())?;

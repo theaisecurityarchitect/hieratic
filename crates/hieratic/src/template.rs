@@ -198,6 +198,7 @@ const STYLE_PARTS: &[&str] = &[
     "isLgl",
     "suff",
     "lvlText",
+    "lvlPicBulletId",
     "legacy",
     "lvlJc",
     "abstractNumId",
@@ -511,6 +512,8 @@ pub struct Template {
     pub default_kinds: BTreeSet<String>,
     /// The numbering definitions.
     pub numbering: Option<Element>,
+    /// The pictures that stand as bullets in it.
+    pub numbering_links: Vec<Link>,
     /// The list styles by the name Word shows.
     pub lists: BTreeMap<String, ListStyle>,
     /// The highest number of an abstract definition and of a list.
@@ -590,6 +593,57 @@ fn stored_fonts(
         }
     }
     Ok(out)
+}
+
+/// The most bullets drawn from pictures.
+const MAX_PICTURE_BULLETS: usize = 50;
+
+/// The languages a bullet drawn from a picture is written in.
+const BULLET_PREFIXES: &[(&str, &str)] = &[
+    (
+        "r",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    ),
+    ("v", "urn:schemas-microsoft-com:vml"),
+    ("o", "urn:schemas-microsoft-com:office:office"),
+];
+
+fn element(name: &str, attrs: &[(&str, &str)], children: Vec<Element>) -> Element {
+    Element {
+        name: name.to_owned(),
+        attrs: attrs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+        children: children.into_iter().map(Node::Element).collect(),
+    }
+}
+
+/// The size of a bullet drawn from a picture, in points. Word fits it to the
+/// text all the same.
+fn bullet_size(bullet: &Element) -> (f64, f64) {
+    let shape = bullet.descendants("v:shape");
+    let style = shape.first().and_then(|s| s.attr("style")).unwrap_or("");
+    let side = |name: &str| {
+        style
+            .split(';')
+            .filter_map(|p| p.split_once(':'))
+            .find(|(k, _)| k.trim() == name)
+            .and_then(|(_, v)| v.trim().strip_suffix("pt")?.trim().parse::<f64>().ok())
+    };
+    let extent = bullet.descendants("wp:extent");
+    let drawn = |name: &str| {
+        let side = extent.first()?.attr(name)?.parse::<f64>().ok()?;
+        Some(side / 12700.0)
+    };
+    let fit = |v: Option<f64>| {
+        let v = v.filter(|v| v.is_finite()).unwrap_or(9.0);
+        (v.clamp(1.0, 72.0) * 100.0).round() / 100.0
+    };
+    (
+        fit(side("width").or_else(|| drawn("cx"))),
+        fit(side("height").or_else(|| drawn("cy"))),
+    )
 }
 
 /// The definition behind a list style: the one its list leads to, or the one
@@ -2281,9 +2335,32 @@ impl Template {
             && let Some(mut numbering) = parse(&name)?
         {
             expect_root(&numbering, "w:numbering", "the lists")?;
-            // Bullets drawn from pictures need parts of their own; the
-            // bullet falls back to its sign.
+            // Bullets drawn from pictures are written anew: the file says
+            // with them much that is not needed. One that cannot be taken
+            // falls back to its sign, and in a file that is changed they are
+            // there already.
+            let bullets = if margins {
+                out.picture_bullets(&files, &name, &numbering, &mut seen)?
+            } else {
+                Vec::new()
+            };
             keep_looks(&mut numbering);
+            each_mut(&mut numbering, &mut |e| {
+                e.children.retain(|n| {
+                    !matches!(n, Node::Element(c) if c.name == "w:lvlPicBulletId"
+                        && !c.attr("w:val").is_some_and(|v| bullets.iter().any(|b| b.0 == v.trim())))
+                });
+            });
+            if !bullets.is_empty() {
+                for (prefix, uri) in BULLET_PREFIXES {
+                    let key = format!("xmlns:{prefix}");
+                    if numbering.attr(&key).is_none() {
+                        numbering.attrs.push((key, (*uri).to_owned()));
+                    }
+                }
+                let bullets = bullets.into_iter().map(|(_, e)| Node::Element(e));
+                numbering.children.splice(0..0, bullets);
+            }
             rename_styles(&mut numbering, &renames);
             let top = |element: &str, key: &str| {
                 numbering
@@ -2528,6 +2605,106 @@ impl Template {
             .position(|m| m.header == header && m.pages == pages)
     }
 
+    /// The pictures a file has as bullets: the number of each, and the element
+    /// that brings it into the lists.
+    fn picture_bullets(
+        &mut self,
+        files: &BTreeMap<String, Vec<u8>>,
+        part: &str,
+        numbering: &Element,
+        seen: &mut BTreeMap<String, usize>,
+    ) -> Result<Vec<(String, Element)>, String> {
+        let mut out: Vec<(String, Element)> = Vec::new();
+        let rels = rels_of(files, part)?;
+        let all = numbering
+            .elements()
+            .filter(|e| e.name == "w:numPicBullet")
+            .take(MAX_PICTURE_BULLETS);
+        for bullet in all {
+            let number = bullet
+                .attr("w:numPicBulletId")
+                .and_then(|n| n.trim().parse::<u16>().ok());
+            let Some(number) = number.map(|n| n.to_string()) else {
+                continue;
+            };
+            if out.iter().any(|(n, _)| *n == number) {
+                continue;
+            }
+            let old = bullet.descendants("v:imagedata");
+            let new = bullet.descendants("a:blip");
+            let id = old
+                .iter()
+                .find_map(|e| e.attr("r:id"))
+                .or_else(|| new.iter().find_map(|e| e.attr("r:embed")));
+            let name = id
+                .and_then(|id| rels.iter().find(|r| r.id == id))
+                .filter(|r| !r.external && r.kind.ends_with(REL_IMAGE))
+                .and_then(|r| resolve(part, &r.target))
+                .filter(|name| files.contains_key(name));
+            let Some(name) = name else { continue };
+            let Ok(index) = self.medium(files, &name, seen) else {
+                continue;
+            };
+            let (width, height) = bullet_size(bullet);
+            let link = format!("rId{}", self.numbering_links.len() + 1);
+            let image = element("v:imagedata", &[("r:id", &link), ("o:title", "")], vec![]);
+            let shape = element(
+                "v:shape",
+                &[
+                    (
+                        "id",
+                        &format!("_x0000_i{}", 1025 + self.numbering_links.len()),
+                    ),
+                    ("style", &format!("width:{width}pt;height:{height}pt")),
+                    ("o:bullet", "t"),
+                ],
+                vec![image],
+            );
+            let picture = element("w:pict", &[], vec![shape]);
+            out.push((
+                number.clone(),
+                element(
+                    "w:numPicBullet",
+                    &[("w:numPicBulletId", &number)],
+                    vec![picture],
+                ),
+            ));
+            self.numbering_links.push(Link {
+                id: link,
+                kind: REL_IMAGE.to_owned(),
+                target: Target::Media(index),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Takes over a picture, once: its place among those that were.
+    fn medium(
+        &mut self,
+        files: &BTreeMap<String, Vec<u8>>,
+        name: &str,
+        seen: &mut BTreeMap<String, usize>,
+    ) -> Result<usize, String> {
+        if let Some(index) = seen.get(name) {
+            return Ok(*index);
+        }
+        let data = files.get(name).ok_or("it is missing")?;
+        let (extension, content_type) = media_kind(data)?;
+        if self.media.len() >= MAX_TEMPLATE_MEDIA {
+            return Err(format!(
+                "it is one of more than {MAX_TEMPLATE_MEDIA} pictures"
+            ));
+        }
+        self.media.push(Media {
+            extension,
+            content_type,
+            data: crate::notes::without_notes(data)
+                .map_or_else(|| data.as_slice().into(), Into::into),
+        });
+        seen.insert(name.to_owned(), self.media.len() - 1);
+        Ok(self.media.len() - 1)
+    }
+
     /// Takes over the relationships of a part: pictures inside the file
     /// and web addresses. Anything else is refused.
     fn links(
@@ -2568,26 +2745,9 @@ impl Template {
                 let name = resolve(part, &rel.target)
                     .filter(|name| files.contains_key(name))
                     .ok_or_else(|| format!("a picture of {what} of the template is missing"))?;
-                let index = match seen.get(&name) {
-                    Some(index) => *index,
-                    None => {
-                        let data = &files[&name];
-                        let (extension, content_type) = media_kind(data)
-                            .map_err(|e| format!("a picture of {what} of the template: {e}"))?;
-                        if self.media.len() >= MAX_TEMPLATE_MEDIA {
-                            return Err(format!(
-                                "the template has more than {MAX_TEMPLATE_MEDIA} pictures in its headers and footers"
-                            ));
-                        }
-                        self.media.push(Media {
-                            extension,
-                            content_type,
-                            data: data.as_slice().into(),
-                        });
-                        seen.insert(name, self.media.len() - 1);
-                        self.media.len() - 1
-                    }
-                };
+                let index = self
+                    .medium(files, &name, seen)
+                    .map_err(|e| format!("a picture of {what} of the template: {e}"))?;
                 Target::Media(index)
             } else if rel.external {
                 return Err(format!(
