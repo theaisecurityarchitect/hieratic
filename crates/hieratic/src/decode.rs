@@ -75,6 +75,8 @@ pub struct Cx {
     pub in_shape: bool,
     /// Whether new content for an existing file is being read.
     pub in_change: bool,
+    /// Whether that content goes into a header or a footer.
+    pub in_margin: bool,
     /// How many groups of drawings are open.
     pub in_group: usize,
     /// Where each section stands in the content: its index, or `None` if
@@ -178,6 +180,7 @@ impl Cx {
             in_cell: false,
             in_shape: false,
             in_change: false,
+            in_margin: false,
             in_group: 0,
             section_places: Vec::new(),
             style_names: BTreeMap::new(),

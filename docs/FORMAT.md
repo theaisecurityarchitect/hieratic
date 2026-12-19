@@ -1607,18 +1607,25 @@ exchanged at up to 200 000 places.
 
 `hieratic inspect offer.docx` (in the library: `inspect`) prints what a file
 holds, as JSON: its paragraphs and tables with their numbers and the start
-of their text, the rows of its tables, its bookmarks, its content controls
-with their kind and choices, its tracked changes with their authors, and its
-placeholders. A program reads this
-before it writes its changes.
+of their text, the rows of its tables, its headers and footers with the pages
+they stand on and what they hold, its bookmarks, its content controls and old
+form fields with their kind and choices, its tracked changes with their
+authors, and its placeholders. A program reads this before it writes its
+changes.
 
 **Numbers** of blocks, tables and rows count from 1 in the file as it was
 handed over. They keep their meaning while the changes are made: taking out
 block 3 does not make block 4 the third, and what is added has no number. A
 block is a paragraph or a table of the text itself; the paragraphs inside a
-table, a header, a footer or a note have no number. A place that the
-placeholders leave out or repeat cannot be named by its number: let the data
+table or a note have no number. A place that the placeholders leave out or repeat cannot be named by its number: let the data
 fill such a part.
+
+**Headers and footers** are named with `in`, as `inspect` calls them:
+`{"in": "header 2", "block": 1, "text": "…"}`. Their blocks and tables are
+numbered on their own, each part from 1, and every change that names a block, a
+table or `after` can be made there. `"header"` without a number will do where
+the file has only one. A header that several sections show changes on the pages
+of all of them.
 
 **A new text** takes the look of what it replaces: the paragraph keeps its
 style, and the text the format of the first text that stood there. A line
@@ -1636,6 +1643,7 @@ what is in the way. Use `replace` to exchange only the words.
 | `control`, `text` | Puts the text into every content control that has this tag, or, if none has, this title. A control with a list of choices takes one of them, named by what is shown or by what is stored; a list that also takes other text takes any. If it held several paragraphs, one is left, which looks like the first. The words that ask for input go, and the text looks as text put in by a reader. |
 | `control`, `checked` | Ticks a checkbox, or takes the tick away. |
 | `table`, `row`, `cells` | Gives the cells of the row new texts, in their order; `null` leaves a cell as it is, and cells behind the last text are left alone. Cells that are joined count as one. |
+| `table`, `row`, `cell`, `text` | The same for one cell, named by its number. With `content` it takes [new content](#new-content). |
 | `table`, `row`, `remove` | Takes the row out. A table keeps at least one row; cells that were joined with a cell of the row downwards stay joined, and keep its text. |
 | `table`, `add`, `after_row` | New rows, each a list of texts. They go behind row `after_row`, at the start with 0, and at the end without it, and look like the row they follow; behind a heading row, like the row below it. Rows added behind the same row stand in the order of the changes. Where cells are joined downwards over the place, they are joined over the new row too, and its text for them is `null`. |
 | `block`, `text` | Gives a paragraph a new text. A table is changed through its rows. |
@@ -1650,6 +1658,12 @@ footers and the notes. A content control that is locked against changes is
 not changed. A date control takes the text as it is given;
 `{{ date | date:long }}` in the change writes a date as the reader expects.
 
+The form fields that Word had before content controls are filled in with
+`control` too, by their name (the bookmark name in their options): a text, a
+choice of a list, or the tick of a checkbox. A content control with the same tag
+or title goes first. A field that is not open for filling in is left alone, and
+so is one that takes fewer characters than the text has: both are errors.
+
 Some controls show a value that the file stores apart from its text: the
 title on a cover page, or data that came with a form. Word puts the stored
 value into them whenever it opens the file. So whatever changes the text of
@@ -1661,8 +1675,7 @@ goes on without the stored value, and keeps its text.
 
 Not yet: other pictures in place of those of the file; changing the numbers
 or the text of charts (a placeholder in a chart or a diagram is an error,
-since it would stay visible); changing headers
-and footers by number; the old form fields of Word.
+since it would stay visible).
 
 ### New content
 
@@ -1699,9 +1712,13 @@ chapter number in front, are left to Word altogether.
 | `block` | In place of this paragraph or table. |
 | `bookmark` | In place of the paragraphs the bookmark is around, which must hold nothing else. The bookmark stays, around what is new, so that the place can be filled again. |
 | `control` | Into a rich text content control around paragraphs, in place of what stands there. |
+| `table`, `row`, `cell` | Into this cell, in place of what stands there. Plain paragraphs take the style of the one that stood in the cell. Where cells are joined downwards, it is the first of them that holds the content. |
 
-The place lies in the text of the document itself, not in a table, a header or
-a note. A content control around it that is locked, or that shows a value stored
+With `in`, the place is in that header or footer. A bookmark or a content control
+is found wherever it stands: in the text, in a cell, in a header or a footer, but
+not in a text box or a note. Widths in `fr` and percent are those of the cell or
+the header then. Word takes no notes, comments and numbered captions in headers and
+footers. A content control around it that is locked, or that shows a value stored
 elsewhere, is not written into; behind its last paragraph, or that of a control
 that holds no more than a text, a date or a choice, the content goes behind the
 control. Nothing goes into a table of contents or another field either: Word

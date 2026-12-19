@@ -12,9 +12,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use crate::edit::{Trouble, empty, new_text, shorten, text_of};
-use crate::places::{
-    BLOCK, GONE, ROW, Story, TABLE, cut, el_mut, gone, is_mark, story_kind, wrapper,
-};
+use crate::places::{BLOCK, GONE, ROW, Story, TABLE, cut, el_mut, gone, is_mark, wrapper};
 use crate::track::{self, Mark, signature};
 use crate::xml::{Element, Node};
 
@@ -481,6 +479,7 @@ impl<'a> Pen<'a> {
             .zip(new[head..].iter().rev())
             .take_while(|(a, b)| a == b)
             .count();
+        let (head, tail) = around_fields(old, &new, head, tail);
         let end = new.split_off(new.len() - tail);
         let middle = new.split_off(head);
         let mut was = tokens(&old[head..old.len() - tail])?;
@@ -902,6 +901,64 @@ fn in_front(list: &[Node], name: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// The first and the last node of each field that begins and ends in a
+/// line, without those inside of others.
+fn fields(nodes: &[Node]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut open = Vec::new();
+    for (i, e) in nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| Some((i, el(n)?)))
+    {
+        if e.name != "w:r" {
+            continue;
+        }
+        for mark in e.elements().filter(|c| c.name == "w:fldChar") {
+            match mark.attr("w:fldCharType") {
+                Some("begin") => open.push(i),
+                Some("end") => {
+                    if let Some(start) = open.pop() {
+                        while out.last().is_some_and(|(s, _)| *s >= start) {
+                            out.pop();
+                        }
+                        out.push((start, i));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Makes what is the same at both ends of two lines end beside fields and
+/// not inside of one: a field is changed as a whole.
+fn around_fields(old: &[Node], new: &[Node], head: usize, tail: usize) -> (usize, usize) {
+    let (mut head, mut tail) = (head, tail);
+    let lines = [(old.len(), fields(old)), (new.len(), fields(new))];
+    loop {
+        let before = (head, tail);
+        for (len, fields) in &lines {
+            // The field that goes over the place, if there is one.
+            let over = |at: usize| {
+                let next = fields.partition_point(|(start, _)| *start < at);
+                let last = next.checked_sub(1).and_then(|i| fields.get(i));
+                last.filter(|(_, end)| *end >= at).copied()
+            };
+            if let Some((start, _)) = over(head) {
+                head = start;
+            }
+            if let Some((_, end)) = over(len - tail) {
+                tail = len - end - 1;
+            }
+        }
+        if (head, tail) == before {
+            return before;
+        }
+    }
 }
 
 /// Takes a line apart into words and what stands between them.
@@ -1490,11 +1547,15 @@ fn undelete(e: &mut Element) {
 }
 
 /// Accepts or rejects tracked changes of the file.
-pub(crate) fn settle(stories: &mut [Story], how: &Settle) -> Result<(), Trouble> {
+pub(crate) fn settle(
+    stories: &mut [Story],
+    how: &Settle,
+    part: Option<usize>,
+) -> Result<(), Trouble> {
     let mut found = 0;
     for (i, story) in stories.iter_mut().enumerate() {
-        if how.block.is_some() && i > 0 {
-            break;
+        if part.is_some_and(|part| part != i) {
+            continue;
         }
         let mut settler = Settler {
             accept: how.accept,
@@ -1657,19 +1718,14 @@ fn change_kind(name: &str) -> Option<&'static str> {
 /// The tracked changes of a file, block by block: who did what.
 pub(crate) fn describe(stories: &[Story], most: usize) -> (Vec<Value>, usize) {
     struct Found<'s> {
-        place: &'static str,
+        place: &'s str,
         block: Option<usize>,
         kind: &'static str,
         author: &'s str,
         date: &'s str,
         text: String,
     }
-    fn walk<'s>(
-        e: &'s Element,
-        place: &'static str,
-        block: Option<usize>,
-        out: &mut Vec<Found<'s>>,
-    ) {
+    fn walk<'s>(e: &'s Element, place: &'s str, block: Option<usize>, out: &mut Vec<Found<'s>>) {
         for child in e.elements() {
             if let Some(kind) = change_kind(&child.name) {
                 let author = child.attr("w:author").unwrap_or_default();
@@ -1714,23 +1770,24 @@ pub(crate) fn describe(stories: &[Story], most: usize) -> (Vec<Value>, usize) {
             }
         }
     }
-    fn blocks<'s>(e: &'s Element, number: &mut usize, out: &mut Vec<Found<'s>>) {
+    fn blocks<'s>(e: &'s Element, place: &'s str, number: &mut usize, out: &mut Vec<Found<'s>>) {
         for child in e.elements() {
             match child.name.as_str() {
                 "w:p" | "w:tbl" => {
                     *number += 1;
-                    walk(child, "document", Some(*number), out);
+                    walk(child, place, Some(*number), out);
                 }
-                name if wrapper(name) => blocks(child, number, out),
+                name if wrapper(name) => blocks(child, place, number, out),
                 _ => {}
             }
         }
     }
     let mut found = Vec::new();
-    for story in stories {
-        match story.root.child("w:body") {
-            Some(body) => blocks(body, &mut 0, &mut found),
-            None => walk(&story.root, story_kind(&story.root), None, &mut found),
+    let names = crate::places::story_names(stories);
+    for (story, name) in stories.iter().zip(&names) {
+        match crate::places::blocks_of(&story.root) {
+            Some(list) => blocks(list, name, &mut 0, &mut found),
+            None => walk(&story.root, name, None, &mut found),
         }
     }
     let all = found.len();

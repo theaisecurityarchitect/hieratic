@@ -13,7 +13,7 @@ use crate::docx::{NAMESPACES, rel};
 use crate::edit::{Trouble, limits, set_text, text_of};
 use crate::numbering::Counter;
 use crate::places::Story;
-use crate::template::{each_mut, rels_of, rename_styles, resolve};
+use crate::template::{Rel, each_mut, rels_of, rename_styles, resolve};
 use crate::xml::{self, Element, Node};
 use crate::zip::{self, ZipLimits};
 
@@ -359,8 +359,71 @@ impl Graft<'_> {
         Ok(name)
     }
 
-    /// Takes the content over.
-    pub fn take(&mut self, package: &[u8]) -> Result<Taken, Trouble> {
+    /// Takes the content over. `targets` says for each piece which of the
+    /// parts with text it goes into; a piece that cannot stand there is
+    /// told by its number.
+    pub fn take(
+        &mut self,
+        package: &[u8],
+        targets: &[usize],
+    ) -> Result<Taken, (Option<usize>, Trouble)> {
+        let (source, document, mut carried) = self.taken(package).map_err(|t| (None, t))?;
+        let mut pieces: Vec<Element> = document
+            .children
+            .into_iter()
+            .filter_map(|n| match n {
+                Node::Element(body) if body.name == "w:body" => Some(body.children),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|n| match n {
+                Node::Element(piece) if piece.name == PIECE => Some(piece),
+                _ => None,
+            })
+            .collect();
+        let found = rels_of(&source.files, DOCUMENT).map_err(|e| (None, Trouble::new(e)))?;
+        let mut captions = BTreeSet::new();
+        for (i, piece) in pieces.iter_mut().enumerate() {
+            self.in_time().map_err(|t| (None, t))?;
+            let at = targets.get(i).copied().unwrap_or(0);
+            let names = sequences_of(piece);
+            if at == 0 {
+                captions.extend(names);
+            } else if let Some(what) = not_in_a_margin(piece, !names.is_empty()) {
+                return Err((
+                    Some(i),
+                    Trouble::hint(
+                        format!(
+                            "the content goes into a header or a footer, which cannot hold {what}"
+                        ),
+                        "put it into the text of the document",
+                    ),
+                ));
+            }
+            let Some(to) = self.stories.get(at).map(|s| s.name.clone()) else {
+                continue;
+            };
+            self.relations(&source, (DOCUMENT, &found), &to, piece, &mut carried)
+                .map_err(|t| (Some(i), t))?;
+            if let Some(story) = self.stories.get_mut(at) {
+                declare_names(&mut story.root);
+                story.touched = true;
+            }
+        }
+        for (name, open) in std::mem::take(&mut self.work.open) {
+            self.store(&name, written(&open.root));
+        }
+        Ok(Taken {
+            pieces: pieces.into_iter().map(|p| p.children).collect(),
+            captions,
+        })
+    }
+
+    /// Fits the content into the file, but for what it refers to.
+    fn taken(
+        &mut self,
+        package: &[u8],
+    ) -> Result<(Source, Element, BTreeMap<String, String>), Trouble> {
         let entries = zip::read(
             package,
             ZipLimits {
@@ -415,36 +478,7 @@ impl Graft<'_> {
                 }
             });
         }
-        let main = self.main();
-        self.relations(&source, DOCUMENT, &main, &mut document, &mut carried)?;
-
-        let mut captions = BTreeSet::new();
-        for code in document.descendants("w:instrText") {
-            if let Some(name) = sequence(&text_of(code)) {
-                captions.insert(name.name);
-            }
-        }
-        if let Some(story) = self.stories.first_mut() {
-            declare_names(&mut story.root);
-            story.touched = true;
-        }
-        for (name, open) in std::mem::take(&mut self.work.open) {
-            self.store(&name, written(&open.root));
-        }
-        let pieces = document
-            .children
-            .into_iter()
-            .filter_map(|n| match n {
-                Node::Element(body) if body.name == "w:body" => Some(body.children),
-                _ => None,
-            })
-            .flatten()
-            .filter_map(|n| match n {
-                Node::Element(piece) if piece.name == PIECE => Some(piece.children),
-                _ => None,
-            })
-            .collect();
-        Ok(Taken { pieces, captions })
+        Ok((source, document, carried))
     }
 
     /// Moves the numbers of the new content to where the file has none.
@@ -905,7 +939,7 @@ impl Graft<'_> {
                 rel::ENDNOTES
             };
             self.relate(&main, way, &target(&main, &name), false)?;
-            self.relations(source, &from, &name, &mut notes, carried)?;
+            self.all_relations(source, &from, &name, &mut notes, carried)?;
             self.stories.insert(
                 *self.live,
                 Story {
@@ -919,7 +953,7 @@ impl Graft<'_> {
             return Ok(BTreeMap::new());
         };
         let name = self.stories[i].name.clone();
-        self.relations(source, &from, &name, &mut notes, carried)?;
+        self.all_relations(source, &from, &name, &mut notes, carried)?;
         let story = &mut self.stories[i];
         let mut free = Free::of(&story.root, 0);
         let mut numbers = BTreeMap::new();
@@ -990,7 +1024,7 @@ impl Graft<'_> {
         let mut numbers = BTreeMap::new();
         match self.related(rel::COMMENTS)? {
             Some(name) => {
-                self.relations(source, FROM, &name, &mut comments, carried)?;
+                self.all_relations(source, FROM, &name, &mut comments, carried)?;
                 let mut root = read(self.bytes(&name).unwrap_or_default())?;
                 let mut free = Free::of(&root, -1);
                 for node in comments.children {
@@ -1015,7 +1049,7 @@ impl Graft<'_> {
                     Vec::new(),
                 )?;
                 self.relate(&main, rel::COMMENTS, &target(&main, &name), false)?;
-                self.relations(source, FROM, &name, &mut comments, carried)?;
+                self.all_relations(source, FROM, &name, &mut comments, carried)?;
                 self.store(&name, written(&comments));
             }
         }
@@ -1041,12 +1075,25 @@ impl Graft<'_> {
         Ok(numbers)
     }
 
+    /// The same for a part of which all is taken.
+    fn all_relations(
+        &mut self,
+        source: &Source,
+        from: &str,
+        to: &str,
+        root: &mut Element,
+        carried: &mut BTreeMap<String, String>,
+    ) -> Result<(), Trouble> {
+        let all = rels_of(&source.files, from).map_err(Trouble::new)?;
+        self.relations(source, (from, &all), to, root, carried)
+    }
+
     /// Brings along what a part of the new content points at, and gives
     /// it the identifiers of the part `to` of the file.
     fn relations(
         &mut self,
         source: &Source,
-        from: &str,
+        (from, all): (&str, &[Rel]),
         to: &str,
         root: &mut Element,
         carried: &mut BTreeMap<String, String>,
@@ -1060,7 +1107,7 @@ impl Graft<'_> {
             }
         });
         let mut ids: BTreeMap<String, String> = BTreeMap::new();
-        for found in rels_of(&source.files, from).map_err(Trouble::new)? {
+        for found in all {
             if !used.contains(&found.id) {
                 continue;
             }
@@ -1078,7 +1125,7 @@ impl Graft<'_> {
                 target(to, &name)
             };
             let id = self.relate(to, &found.kind, &target, found.external)?;
-            ids.insert(found.id, id);
+            ids.insert(found.id.clone(), id);
         }
         each_mut(root, &mut |e| {
             for (_, v) in e.attrs.iter_mut().filter(|(k, _)| k.starts_with("r:")) {
@@ -1394,6 +1441,28 @@ impl Count<'_> {
             }
         }
     }
+}
+
+/// The sequences the captions in new content are counted in.
+fn sequences_of(piece: &Element) -> BTreeSet<String> {
+    piece
+        .descendants("w:instrText")
+        .into_iter()
+        .filter_map(|code| Some(sequence(&text_of(code))?.name))
+        .collect()
+}
+
+/// What Word takes in the text of a document only, if a piece holds it.
+fn not_in_a_margin(piece: &Element, captions: bool) -> Option<&'static str> {
+    let mut stack = vec![piece];
+    while let Some(e) = stack.pop() {
+        match e.name.as_str() {
+            "w:footnoteReference" | "w:endnoteReference" => return Some("a note"),
+            "w:commentReference" => return Some("a comment"),
+            _ => stack.extend(e.elements()),
+        }
+    }
+    captions.then_some("a numbered caption")
 }
 
 /// The sequences whose captions all show the number they stand at, so that

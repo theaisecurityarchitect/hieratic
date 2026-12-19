@@ -442,7 +442,7 @@ fn accepting_and_rejecting_lead_to_the_two_texts() {
           {"type": "list", "items": ["one", "two", ["three", {"type": "list", "items": ["inner"]}]]},
           {"type": "paragraph", "label": "bm", "text": "MARKED"}, {"type": "control", "tag": "area", "content": ["in area", "second in area"]},
           ["tab", {"type": "tab"}, "and a ", {"type": "field", "name": "title"}, " field"], {"type": "table", "rows": [["x"], ["y"], ["z"]]}, "one two"]}"#,
-        r#"{"hieratic": 1, "content": ["P one", {"type": "table", "rows": [["t1"]]}, "keeps apart", {"type": "table", "rows": [["t2", ["x", "y"]]]},
+        r#"{"hieratic": 1, "page": {"header": ["Top", {"type": "table", "rows": [["ha", "hb"], ["hc", "hd"]]}, "Under"]}, "content": ["P one", {"type": "table", "rows": [["t1"]]}, "keeps apart", {"type": "table", "rows": [["t2", ["x", "y"]]]},
           {"type": "figure", "kind": "table", "label": "f", "caption": "Cap", "content": {"type": "table", "rows": [["v"]]}}, ["See ", {"type": "ref", "to": "f"}, "."],
           {"type": "shape", "shape": "rect", "width": "60mm", "height": "20mm", "content": ["Box one text", "two"]}]}"#,
     ];
@@ -463,7 +463,7 @@ fn accepting_and_rejecting_lead_to_the_two_texts() {
                 "[]",
                 r#"[{"type": "enum", "items": ["i", "j"]}, {"type": "table", "rows": [["n"]]}]"#,
             ][r.below(5)];
-            steps.push(match r.below(12) {
+            steps.push(match r.below(14) {
                 0 => format!(r#"{{"replace": {{"{word}": "other {word} one"}}}}"#),
                 1 => format!(r#"{{"replace": {{"{word}": ""}}}}"#),
                 2 => format!(r#"{{"block": {block}, "remove": true}}"#),
@@ -483,6 +483,18 @@ fn accepting_and_rejecting_lead_to_the_two_texts() {
                     r#"{{"table": {table}, "row": {}, "cells": ["cell {word}"]}}"#,
                     row + 1
                 ),
+                11 => format!(
+                    r#"{{"table": {table}, "row": {}, "cell": {}, "content": {content}}}"#,
+                    row + 1,
+                    r.below(2) + 1
+                ),
+                12 => [
+                    r#"{"in": "header 1", "block": 1, "text": "head"}"#,
+                    r#"{"in": "header 1", "after": 1, "content": ["head", {"type": "table", "rows": [["h"]]}]}"#,
+                    r#"{"in": "header 1", "block": 2, "remove": true}"#,
+                    r#"{"in": "header 1", "table": 1, "row": 1, "cell": 1, "content": ["a", "b"]}"#,
+                ][r.below(4)]
+                .to_owned(),
                 _ => [
                     r#"{"bookmark": "bm", "text": "in the mark"}"#,
                     r#"{"bookmark": "bm", "content": ["a", "b"]}"#,

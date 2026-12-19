@@ -131,7 +131,12 @@ fn inspect_says_what_a_file_holds() {
         found["bookmarks"],
         serde_json::json!([{"bookmark": "customer", "in": "document", "text": "NAME"}])
     );
-    assert_eq!(found["headers"], 1);
+    assert_eq!(found["headers"].as_array().unwrap().len(), 1);
+    assert_eq!(found["headers"][0]["in"], "header 1");
+    assert_eq!(
+        found["headers"][0]["pages"],
+        serde_json::json!(["section 1"])
+    );
     assert_eq!(found["tracked_changes"], serde_json::json!([]));
     assert_eq!(found["placeholders"], serde_json::json!([]));
 

@@ -384,7 +384,7 @@ fn mistakes_are_told() {
             r#"{"control": "gone", "content": "x"}"#,
             "no content control",
         ),
-        (r#"{"table": 1, "content": "x"}"#, "does not go with"),
+        (r#"{"table": 1, "content": "x"}"#, "goes into one cell"),
     ] {
         one_problem(base(), change, piece);
     }

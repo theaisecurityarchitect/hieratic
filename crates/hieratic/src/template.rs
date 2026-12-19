@@ -1394,81 +1394,359 @@ fn info_of(files: &BTreeMap<String, Vec<u8>>) -> crate::model::Info {
     info
 }
 
-/// Where in a file new content can stand: the page around each place.
+/// Where in a file new content can stand: the page around each place, and
+/// the room in the cells of its tables.
 pub(crate) struct Ground {
     /// The number of the last block of each section, and its page.
     sections: Vec<(usize, PageSetup)>,
-    /// The block each bookmark and each content control stands in, by
-    /// name, tag or title.
-    bookmarks: BTreeMap<String, usize>,
-    controls: BTreeMap<String, usize>,
+    /// The headers and the footers, with a page that shows each.
+    headers: Vec<PageSetup>,
+    footers: Vec<PageSetup>,
+    /// Where each bookmark and each content control stands, by name, tag
+    /// or title.
+    bookmarks: BTreeMap<String, Spot>,
+    controls: BTreeMap<String, Spot>,
+    /// The room in the cells of each row: by part, table and row.
+    cells: BTreeMap<(Area, usize, usize), Vec<i32>>,
+    /// The block each table is, by part and number.
+    tables: BTreeMap<(Area, usize), usize>,
     /// What the file says about itself.
     pub info: crate::model::Info,
 }
 
+/// A part with blocks: the document, or one of the headers or footers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Area {
+    Document,
+    Header(usize),
+    Footer(usize),
+}
+
+/// Where a bookmark or a content control stands.
+#[derive(Debug, Clone, Copy)]
+struct Spot {
+    area: Area,
+    /// The block it stands in.
+    block: usize,
+    /// The room in the cell it stands in, if it stands in one.
+    width: Option<i32>,
+}
+
+/// What the writer has to know about the place of a piece of new content.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Room {
+    /// The page around it.
+    pub page: PageSetup,
+    /// The width of the cell it stands in, in twips.
+    pub cell: Option<i32>,
+    /// Whether it stands in a header (true) or a footer.
+    pub margin: Option<bool>,
+}
+
+/// What a file holds besides its text that is needed to add to it.
+#[derive(Default)]
+struct Around {
+    info: crate::model::Info,
+    /// The headers and footers, in the order the file names them, with the
+    /// number of the first section that shows each.
+    margins: Vec<(Element, Option<usize>)>,
+}
+
+impl Around {
+    /// `rels` are the relationships of the main part.
+    fn of(
+        files: &BTreeMap<String, Vec<u8>>,
+        main: &str,
+        rels: &[Rel],
+        document: &Element,
+        info: crate::model::Info,
+    ) -> Self {
+        let sections = crate::places::sections(document);
+        let part = |id: &str| {
+            let rel = rels.iter().find(|r| r.id == id && !r.external)?;
+            resolve(main, &rel.target)
+        };
+        let mut shown: BTreeMap<String, usize> = BTreeMap::new();
+        for (i, section) in sections.iter().enumerate() {
+            for id in section.margins.values() {
+                if let Some(name) = part(id) {
+                    shown.entry(name).or_insert(i);
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        let margins = rels
+            .iter()
+            .filter(|r| !r.external && (r.kind.ends_with("/header") || r.kind.ends_with("/footer")))
+            .filter_map(|r| resolve(main, &r.target))
+            .filter(|name| seen.insert(name.clone()))
+            // What cannot be read is told when the file is changed.
+            .filter_map(|name| {
+                let root = xml::parse_bytes(files.get(&name)?, limits()).ok()?;
+                Some((root, shown.get(&name).copied()))
+            })
+            .collect();
+        Self { info, margins }
+    }
+}
+
+/// The room in the cells of a row, in twips.
+fn cell_rooms(table: &TableRoom, row: &Element, cells: &[&Element]) -> Vec<i32> {
+    let mut column: usize = row
+        .child("w:trPr")
+        .and_then(|p| p.child("w:gridBefore"))
+        .and_then(|g| g.attr("w:val")?.parse().ok())
+        .unwrap_or(0);
+    cells
+        .iter()
+        .map(|cell| {
+            let pr = cell.child("w:tcPr");
+            let wide: usize = pr
+                .and_then(|p| p.child("w:gridSpan"))
+                .and_then(|g| g.attr("w:val")?.parse().ok())
+                .unwrap_or(1)
+                .max(1);
+            let end = column.saturating_add(wide);
+            let columns = table
+                .columns
+                .get(column.min(table.columns.len())..end.min(table.columns.len()))
+                .unwrap_or_default();
+            let grid: i32 = columns.iter().sum();
+            column = end;
+            let own = pr
+                .and_then(|p| p.child("w:tcW"))
+                .filter(|w| !matches!(w.attr("w:type"), Some("auto" | "nil" | "pct")))
+                .and_then(|w| twips(w, "w:w"))
+                .filter(|w| *w > 0);
+            let width = own.unwrap_or(if grid > 0 { grid } else { table.avail });
+            let sides = pr.and_then(|p| p.child("w:tcMar"));
+            let (left, right) = cell_sides(sides, table.sides);
+            (width.min(31_680) - left - right).max(0)
+        })
+        .collect()
+}
+
+/// The space at the left and the right of the text in a cell.
+fn cell_sides(sides: Option<&Element>, usual: (i32, i32)) -> (i32, i32) {
+    let side = |names: [&str; 2], usual: i32| {
+        sides
+            .and_then(|s| names.iter().find_map(|n| s.child(n)))
+            .and_then(|m| twips(m, "w:w"))
+            .filter(|w| *w >= 0)
+            .unwrap_or(usual)
+    };
+    (
+        side(["w:left", "w:start"], usual.0),
+        side(["w:right", "w:end"], usual.1),
+    )
+}
+
+/// What is known of a table when its rows are looked at.
+struct TableRoom {
+    /// Its number, if its rows can be named.
+    number: Option<usize>,
+    /// The widths of the columns of its grid.
+    columns: Vec<i32>,
+    /// The room around it.
+    avail: i32,
+    sides: (i32, i32),
+}
+
 impl Ground {
-    fn of(mut document: Element, info: crate::model::Info) -> Self {
+    fn of(mut document: Element, around: Around) -> Self {
         let mut out = Self {
             sections: Vec::new(),
+            headers: Vec::new(),
+            footers: Vec::new(),
             bookmarks: BTreeMap::new(),
             controls: BTreeMap::new(),
-            info,
+            cells: BTreeMap::new(),
+            tables: BTreeMap::new(),
+            info: around.info,
         };
         crate::places::mark(&mut document);
+        out.walk(&document, Area::Document);
+        let pages: Vec<PageSetup> = out.sections.iter().map(|(_, page)| page.clone()).collect();
+        // The last section holds everything behind the others.
+        if let Some(last) = out.sections.last_mut() {
+            last.0 = usize::MAX;
+        }
+        for (mut root, section) in around.margins {
+            crate::places::mark(&mut root);
+            let page = section.and_then(|i| pages.get(i)).or(pages.last());
+            let page = page.cloned().unwrap_or_default();
+            let area = if root.name == "w:ftr" {
+                out.footers.push(page);
+                Area::Footer(out.footers.len() - 1)
+            } else {
+                out.headers.push(page);
+                Area::Header(out.headers.len() - 1)
+            };
+            out.walk(&root, area);
+        }
+        out
+    }
+
+    /// Looks for the places in a part whose blocks are numbered.
+    fn walk(&mut self, root: &Element, area: Area) {
+        use std::rc::Rc;
+        /// An element with the room and the table it stands in.
+        type Open<'e> = (&'e Element, Option<i32>, Option<Rc<TableRoom>>);
         let mut block = 0usize;
+        // The room of cells that are still to come, by where they are.
+        let mut rooms: BTreeMap<*const Element, i32> = BTreeMap::new();
         // A content control around blocks starts before the first of them.
-        let mut stack: Vec<&Element> = vec![&document];
-        while let Some(e) = stack.pop() {
+        let mut stack: Vec<Open> = vec![(root, None, None)];
+        while let Some((e, mut width, mut table)) = stack.pop() {
             if let Some(n) = crate::places::number_of(e) {
                 block = n;
             }
             match e.name.as_str() {
                 "w:sectPr" => {
-                    let page = page_setup(e);
-                    out.sections.push((block, page));
+                    self.sections.push((block, page_setup(e)));
                     continue;
+                }
+                "w:tbl" => {
+                    let columns = e.child("w:tblGrid").map(|g| {
+                        g.elements()
+                            .filter(|c| c.name == "w:gridCol")
+                            .map(|c| twips(c, "w:w").unwrap_or(0).max(0))
+                            .collect()
+                    });
+                    let sides = e.child("w:tblPr").and_then(|p| p.child("w:tblCellMar"));
+                    let number = e.attr(crate::places::TABLE).and_then(|n| n.parse().ok());
+                    if let Some(number) = number {
+                        self.tables.insert((area, number), block);
+                    }
+                    table = Some(Rc::new(TableRoom {
+                        number,
+                        columns: columns.unwrap_or_default(),
+                        avail: width.unwrap_or(9000),
+                        // What Word gives cells that say nothing.
+                        sides: cell_sides(sides, (108, 108)),
+                    }));
+                }
+                "w:tr" => {
+                    if let Some(table) = &table {
+                        let mut cells = Vec::new();
+                        crate::places::cells(e, &mut cells);
+                        let all = cell_rooms(table, e, &cells);
+                        for (cell, room) in cells.iter().zip(&all) {
+                            rooms.insert(std::ptr::from_ref(*cell), *room);
+                        }
+                        let row = e.attr(crate::places::ROW).and_then(|n| n.parse().ok());
+                        if let (Some(number), Some(row)) = (table.number, row) {
+                            self.cells.insert((area, number, row), all);
+                        }
+                    }
+                }
+                "w:tc" => {
+                    if let Some(room) = rooms.remove(&std::ptr::from_ref(e)) {
+                        width = Some(room);
+                    }
                 }
                 "w:bookmarkStart" => {
                     if let Some(name) = e.attr("w:name") {
-                        out.bookmarks.entry(name.to_owned()).or_insert(block);
+                        self.bookmarks.entry(name.to_owned()).or_insert(Spot {
+                            area,
+                            block,
+                            width,
+                        });
                     }
                 }
                 "w:sdtPr" => {
+                    // In a table the number is that of the table.
+                    let block = if width.is_some() { block } else { block + 1 };
                     for key in ["w:tag", "w:alias"] {
                         if let Some(name) = e.child(key).and_then(|c| c.attr("w:val")) {
-                            out.controls.entry(name.to_owned()).or_insert(block + 1);
+                            self.controls.entry(name.to_owned()).or_insert(Spot {
+                                area,
+                                block,
+                                width,
+                            });
                         }
                     }
                 }
                 _ => {}
             }
             let kids: Vec<&Element> = e.elements().collect();
-            stack.extend(kids.into_iter().rev());
+            stack.extend(kids.into_iter().rev().map(|k| (k, width, table.clone())));
         }
-        // The last section holds everything behind the others.
-        if let Some(last) = out.sections.last_mut() {
-            last.0 = usize::MAX;
-        }
-        out
     }
 
-    /// The page at a place.
-    pub fn page(&self, anchor: &crate::places::Anchor) -> PageSetup {
-        use crate::places::Anchor as A;
-        let block = match anchor {
-            A::After(None) => usize::MAX,
-            // Behind the last block of a section the next one begins.
-            A::After(Some(n)) => n.saturating_add(1),
-            A::Block(n) => *n,
-            A::Bookmark(name) => self.bookmarks.get(name).copied().unwrap_or(usize::MAX),
-            A::Control(name) => self.controls.get(name).copied().unwrap_or(usize::MAX),
+    /// The room for what a step puts into the file.
+    pub fn room(&self, step: &crate::places::Step) -> Room {
+        use crate::places::{Anchor as A, Step};
+        let (area, step) = match step {
+            Step::In(part, step) => {
+                let at = part.number.unwrap_or(1).saturating_sub(1);
+                let area = if part.footer {
+                    Area::Footer(at)
+                } else {
+                    Area::Header(at)
+                };
+                (area, &**step)
+            }
+            _ => (Area::Document, step),
         };
-        self.sections
-            .iter()
-            .find(|(last, _)| block <= *last)
-            .map(|(_, page)| page.clone())
+        let end = Spot {
+            area,
+            block: usize::MAX,
+            width: None,
+        };
+        let spot = match step {
+            Step::Insert { anchor, .. } => match anchor {
+                A::After(None) => end,
+                // Behind the last block of a section the next one begins.
+                A::After(Some(n)) => Spot {
+                    block: n.saturating_add(1),
+                    ..end
+                },
+                A::Block(n) => Spot { block: *n, ..end },
+                A::Cell(table, row, cell) => Spot {
+                    block: self
+                        .tables
+                        .get(&(area, *table))
+                        .copied()
+                        .unwrap_or(usize::MAX),
+                    width: self
+                        .cells
+                        .get(&(area, *table, *row))
+                        .and_then(|all| all.get(cell.saturating_sub(1)).copied()),
+                    ..end
+                },
+                A::Bookmark(name) => self.bookmarks.get(name).copied().unwrap_or(end),
+                A::Control(name) => self.controls.get(name).copied().unwrap_or(end),
+            },
+            _ => end,
+        };
+        let page = match spot.area {
+            Area::Document => self
+                .sections
+                .iter()
+                .find(|(last, _)| spot.block <= *last)
+                .map(|(_, page)| page),
+            Area::Header(i) => self.headers.get(i),
+            Area::Footer(i) => self.footers.get(i),
+        };
+        let mut page = page
+            .cloned()
             .filter(PageSetup::has_room)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let margin = match spot.area {
+            Area::Document => None,
+            Area::Header(_) => Some(true),
+            Area::Footer(_) => Some(false),
+        };
+        if margin.is_some() {
+            page.columns = None;
+        }
+        Room {
+            page,
+            // Word makes a cell wider for what does not fit.
+            cell: spot.width.map(|w| w.max(720)),
+            margin,
+        }
     }
 }
 
@@ -1536,13 +1814,13 @@ impl Template {
     /// Reads a file that new content is to be written into: what the
     /// content can name, and where in the file it will stand.
     pub(crate) fn of_file(data: &[u8]) -> Result<(Self, Ground), String> {
-        let (template, document, info) = Self::read(data, false)?;
-        Ok((template, Ground::of(document, info)))
+        let (template, document, around) = Self::read(data, false)?;
+        Ok((template, Ground::of(document, around)))
     }
 
     /// Reads a template. Without `margins` its headers, footers and the
     /// pictures of its theme are left out, and its settings.
-    fn read(data: &[u8], margins: bool) -> Result<(Self, Element, crate::model::Info), String> {
+    fn read(data: &[u8], margins: bool) -> Result<(Self, Element, Around), String> {
         if margins && data.len() > MAX_TEMPLATE_BYTES {
             return Err(format!(
                 "the template has {} bytes; the limit is {MAX_TEMPLATE_BYTES}",
@@ -1850,7 +2128,8 @@ impl Template {
             expect_root(&theme, "a:theme", "the colours and fonts")?;
             out.theme_model = theme_model(&theme);
             if !margins {
-                return Ok((out, document, info_of(&files)));
+                let around = Around::of(&files, &main, &main_rels, &document, info_of(&files));
+                return Ok((out, document, around));
             }
             let links = out.links(&files, &name, "the theme", false, &mut seen)?;
             check_uses(&theme, &links, "the theme")?;
@@ -1860,7 +2139,8 @@ impl Template {
         }
 
         if !margins {
-            return Ok((out, document, info_of(&files)));
+            let around = Around::of(&files, &main, &main_rels, &document, info_of(&files));
+            return Ok((out, document, around));
         }
 
         // The page: that of the last section, which is the one new text
@@ -1959,7 +2239,7 @@ impl Template {
                 });
             }
         }
-        Ok((out, document, crate::model::Info::default()))
+        Ok((out, document, Around::default()))
     }
 
     /// One of the settings that are taken over, as XML, if the template

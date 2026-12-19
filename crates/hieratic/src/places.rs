@@ -105,6 +105,9 @@ pub enum Step {
     },
     /// Accepts or rejects tracked changes.
     Settle(crate::revision::Settle),
+    /// A step in a header or a footer, whose blocks are counted on their
+    /// own.
+    In(Part, Box<Self>),
     /// New paragraphs.
     AddBlocks {
         /// The block they go behind; 0 for the start, `None` for the end.
@@ -114,9 +117,75 @@ pub enum Step {
     },
 }
 
+/// A header or a footer of the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    /// Whether it is a footer.
+    pub footer: bool,
+    /// Which of them, from 1; `None` for the only one.
+    pub number: Option<usize>,
+}
+
+impl Part {
+    /// Reads "header 2" or "footer".
+    pub fn parse(text: &str) -> Option<Self> {
+        let (word, number) = match text.split_once(' ') {
+            Some((word, number)) => {
+                let digits = number.bytes().all(|b| b.is_ascii_digit());
+                let number: usize = number.parse().ok().filter(|n| *n > 0 && digits)?;
+                (word, Some(number))
+            }
+            None => (text, None),
+        };
+        let footer = match word {
+            "header" => false,
+            "footer" => true,
+            _ => return None,
+        };
+        Some(Self { footer, number })
+    }
+
+    fn word(self) -> &'static str {
+        if self.footer { "footer" } else { "header" }
+    }
+
+    /// Which of the parts with text it is.
+    pub(crate) fn find(self, stories: &[Story]) -> Result<usize, Trouble> {
+        let word = self.word();
+        let all: Vec<usize> = stories
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| story_kind(&s.root) == word)
+            .map(|(i, _)| i)
+            .collect();
+        match (self.number, all.as_slice()) {
+            (_, []) => Err(Trouble::hint(
+                format!("the file has no {word}"),
+                format!("make one in Word (Insert, {word}); it can be empty"),
+            )),
+            (None, [one]) => Ok(*one),
+            (None, all) => Err(Trouble::hint(
+                format!("the file has {} {word}s", all.len()),
+                format!(
+                    "say which: \"in\": \"{word} 1\"; \"hieratic inspect\" lists them with the pages they stand on"
+                ),
+            )),
+            (Some(n), all) => all.get(n - 1).copied().ok_or_else(|| {
+                Trouble::hint(
+                    format!("there is no {word} {n}: the file has {}", all.len()),
+                    "\"hieratic inspect\" lists them with the pages they stand on",
+                )
+            }),
+        }
+    }
+}
+
 /// Where new content goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Anchor {
+    /// Into a cell of a table, in place of what stands there: the table,
+    /// the row and the cell, from 1.
+    Cell(usize, usize, usize),
     /// Behind a block; 0 for the start, `None` for the end.
     After(Option<usize>),
     /// In place of a block.
@@ -130,6 +199,9 @@ pub enum Anchor {
 impl Step {
     /// Whether the step names a block, a table or a row by its number.
     pub fn counts(&self) -> bool {
+        if let Self::In(_, step) = self {
+            return step.counts();
+        }
         !matches!(
             self,
             Self::Replace(_)
@@ -146,6 +218,9 @@ impl Step {
     /// Whether the step brings or takes whole paragraphs, tables or rows,
     /// so that what comes behind gets other numbers and pages.
     pub fn moves(&self) -> bool {
+        if let Self::In(_, step) = self {
+            return step.moves();
+        }
         !matches!(
             self,
             Self::Replace(_)
@@ -154,6 +229,24 @@ impl Step {
                 | Self::Cells { .. }
                 | Self::BlockText { .. }
         )
+    }
+
+    /// Whether the step puts new content into the file.
+    pub fn inserts(&self) -> bool {
+        match self {
+            Self::In(_, step) => step.inserts(),
+            Self::Insert { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Whether the step accepts or rejects tracked changes.
+    pub fn settles(&self) -> bool {
+        match self {
+            Self::In(_, step) => step.settles(),
+            Self::Settle(_) => true,
+            _ => false,
+        }
     }
 }
 
@@ -169,7 +262,7 @@ pub(crate) struct Story {
     pub braces: bool,
 }
 
-fn el(node: &Node) -> Option<&Element> {
+pub(crate) fn el(node: &Node) -> Option<&Element> {
     match node {
         Node::Element(e) => Some(e),
         Node::Text(_) => None,
@@ -191,7 +284,7 @@ pub(crate) fn child_mut<'a>(e: &'a mut Element, name: &str) -> Option<&'a mut El
 }
 
 /// The `w:val` of a child.
-fn val<'a>(e: &'a Element, child: &str) -> Option<&'a str> {
+pub(crate) fn val<'a>(e: &'a Element, child: &str) -> Option<&'a str> {
     e.child(child)?.attr("w:val")
 }
 
@@ -267,9 +360,27 @@ fn mark_rows(e: &mut Element, row: &mut usize) {
 }
 
 /// Numbers the blocks of a document.
-pub(crate) fn mark(document: &mut Element) {
-    if let Some(body) = child_mut(document, "w:body") {
-        mark_blocks(body, &mut 0, &mut 0, &mut 0);
+pub(crate) fn mark(root: &mut Element) {
+    if let Some(list) = blocks_mut(root) {
+        mark_blocks(list, &mut 0, &mut 0, &mut 0);
+    }
+}
+
+/// What holds the blocks of a part that are numbered: the body of the
+/// document, or a header or a footer itself.
+fn blocks_mut(root: &mut Element) -> Option<&mut Element> {
+    match root.name.as_str() {
+        "w:document" => child_mut(root, "w:body"),
+        "w:hdr" | "w:ftr" => Some(root),
+        _ => None,
+    }
+}
+
+pub(crate) fn blocks_of(root: &Element) -> Option<&Element> {
+    match root.name.as_str() {
+        "w:document" => root.child("w:body"),
+        "w:hdr" | "w:ftr" => Some(root),
+        _ => None,
     }
 }
 
@@ -344,7 +455,7 @@ fn slot<'a>(root: &'a mut Element, path: &[usize]) -> Option<(&'a mut Vec<Node>,
 }
 
 /// What a new text would wipe out, if anything.
-fn more_than_text(e: &Element) -> Option<&'static str> {
+pub(crate) fn more_than_text(e: &Element) -> Option<&'static str> {
     let mut stack: Vec<&Element> = e.elements().collect();
     while let Some(e) = stack.pop() {
         let what = match e.name.as_str() {
@@ -419,7 +530,7 @@ pub(crate) fn is_mark(name: &str) -> bool {
 /// before it and ends behind it. Only what starts in the middle and ends
 /// elsewhere, or ends in the middle and started elsewhere, would grow by
 /// that, and stays on its own side.
-fn in_place_of(old: &[&Element], new: Option<Node>) -> Vec<Node> {
+pub(crate) fn in_place_of(old: &[&Element], new: Option<Node>) -> Vec<Node> {
     /// A mark and whether there is text before it.
     fn marks<'a>(e: &'a Element, seen: &mut usize, out: &mut Vec<(&'a Element, usize)>) {
         match e.name.as_str() {
@@ -552,7 +663,7 @@ fn look(props: &Element) -> Element {
 
 /// How the text of a paragraph looks: as its first run with text, else
 /// as its first run, else as its paragraph mark.
-fn run_look(p: &Element) -> Option<Element> {
+pub(crate) fn run_look(p: &Element) -> Option<Element> {
     let mut found = Vec::new();
     runs(p, &mut found);
     let run = found
@@ -567,7 +678,7 @@ fn run_look(p: &Element) -> Option<Element> {
 
 /// A run with a text. A line end in the text is a line break, a tab a
 /// tab. An empty text needs no run.
-fn new_run(props: Option<&Element>, text: &str) -> Option<Node> {
+pub(crate) fn new_run(props: Option<&Element>, text: &str) -> Option<Node> {
     if text.is_empty() {
         return None;
     }
@@ -653,7 +764,7 @@ fn cells_mut<'a>(e: &'a mut Element, out: &mut Vec<&'a mut Element>) {
     }
 }
 
-fn cells<'a>(e: &'a Element, out: &mut Vec<&'a Element>) {
+pub(crate) fn cells<'a>(e: &'a Element, out: &mut Vec<&'a Element>) {
     for child in e.elements() {
         if child.name == "w:tc" {
             out.push(child);
@@ -683,6 +794,20 @@ fn row_ways(e: &Element, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
             out.push(path.clone());
         } else if wrapper(&child.name) {
             row_ways(child, path, out);
+        }
+        path.pop();
+    }
+}
+
+/// The ways to the cells of a row, in the order of [`cells`].
+fn cell_ways(e: &Element, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+    for (i, child) in e.children.iter().enumerate() {
+        let Some(child) = el(child) else { continue };
+        path.push(i);
+        if child.name == "w:tc" {
+            out.push(path.clone());
+        } else if wrapper(&child.name) {
+            cell_ways(child, path, out);
         }
         path.pop();
     }
@@ -909,7 +1034,10 @@ fn behind(list: &[Node], at: usize, number: usize) -> usize {
 
 /// Makes the changes that name a place.
 pub(crate) struct Places {
-    /// How many blocks and tables the text had.
+    /// How many blocks and tables each part had that was numbered, by its
+    /// place among the parts.
+    counts: std::collections::BTreeMap<usize, (usize, usize)>,
+    /// Those of the part that is being changed.
     blocks: usize,
     tables: usize,
     /// How many elements may still be added.
@@ -922,11 +1050,15 @@ pub(crate) struct Places {
     deadline: Option<std::time::Instant>,
     /// The new content, piece by piece; each is put in once.
     pub pieces: Vec<Vec<Node>>,
+    /// The part each piece was made for: its pictures and links belong to
+    /// that part.
+    pub targets: Vec<usize>,
 }
 
 impl Places {
     pub fn new(nodes: usize, bytes: usize, deadline: Option<std::time::Instant>) -> Self {
         Self {
+            counts: std::collections::BTreeMap::new(),
             blocks: 0,
             tables: 0,
             nodes,
@@ -934,23 +1066,90 @@ impl Places {
             removed: false,
             deadline,
             pieces: Vec::new(),
+            targets: Vec::new(),
         }
     }
 
-    /// Numbers the blocks and rows of the text.
-    pub fn mark(&mut self, document: &mut Element) {
-        if let Some(body) = child_mut(document, "w:body") {
-            mark_blocks(body, &mut self.blocks, &mut self.tables, &mut 0);
+    /// Numbers the blocks and rows of the parts whose blocks a step names.
+    pub fn mark(&mut self, stories: &mut [Story], steps: &[(Step, String)]) {
+        for (step, _) in steps {
+            if !step.counts() {
+                continue;
+            }
+            let at = match step {
+                // What is wrong is told when the step is made.
+                Step::In(part, _) => part.find(stories).ok(),
+                _ => Some(0),
+            };
+            let Some(at) = at.filter(|at| !self.counts.contains_key(at)) else {
+                continue;
+            };
+            if let Some(story) = stories.get_mut(at)
+                && let Some(list) = blocks_mut(&mut story.root)
+            {
+                let (mut blocks, mut tables) = (0, 0);
+                mark_blocks(list, &mut blocks, &mut tables, &mut 0);
+                self.counts.insert(at, (blocks, tables));
+                story.touched = true;
+            }
         }
+    }
+
+    /// The part a step puts new content into.
+    pub fn target(step: &Step, stories: &[Story]) -> Option<(usize, usize)> {
+        match step {
+            Step::In(part, step) => {
+                let (piece, _) = Self::target(step, stories)?;
+                Some((piece, part.find(stories).unwrap_or(0)))
+            }
+            Step::Insert { anchor, piece } => {
+                let at = match anchor {
+                    Anchor::Bookmark(name) => stories
+                        .iter()
+                        .position(|s| bookmark_path(&s.root, name, &mut Vec::new())),
+                    Anchor::Control(name) => ["w:tag", "w:alias"].iter().find_map(|key| {
+                        stories.iter().position(|s| {
+                            s.root
+                                .descendants("w:sdtPr")
+                                .into_iter()
+                                .any(|pr| val(pr, key) == Some(name.as_str()))
+                        })
+                    }),
+                    _ => Some(0),
+                };
+                Some((*piece, at.unwrap_or(0)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Refuses a place that only an earlier change brought into another
+    /// part than the one the content was made for.
+    fn meant_for(&self, piece: usize, at: usize, what: &str) -> Result<(), Trouble> {
+        if self.targets.get(piece).is_none_or(|t| *t == at) {
+            return Ok(());
+        }
+        Err(Trouble::hint(
+            format!("{what} was brought by an earlier change of this request"),
+            "write all of the content there in one change",
+        ))
     }
 
     /// Takes the marks out and leaves a text Word can open.
-    pub fn tidy(&self, document: &mut Element) {
-        unmark(document);
+    pub fn tidy(&self, stories: &mut [Story]) {
+        for at in self.counts.keys() {
+            if let Some(story) = stories.get_mut(*at) {
+                self.tidy_part(&mut story.root);
+            }
+        }
+    }
+
+    fn tidy_part(&self, root: &mut Element) {
+        unmark(root);
         if !self.removed {
             return;
         }
-        let Some(body) = child_mut(document, "w:body") else {
+        let Some(body) = blocks_mut(root) else {
             return;
         };
         // The text ends with a paragraph, also if its last one went.
@@ -1066,20 +1265,41 @@ impl Places {
     /// document itself.
     pub fn apply(&mut self, step: &Step, stories: &mut [Story]) -> Result<(), Trouble> {
         match step {
-            Step::Replace(_) => Ok(()),
+            Step::In(part, step) => {
+                let at = part.find(stories)?;
+                self.apply_in(step, stories, Some(at))
+            }
+            _ => self.apply_in(step, stories, None),
+        }
+    }
+
+    /// Makes a change in a part; `None` for the document, or for all parts
+    /// where the change names no block.
+    fn apply_in(
+        &mut self,
+        step: &Step,
+        stories: &mut [Story],
+        part: Option<usize>,
+    ) -> Result<(), Trouble> {
+        let at_story = part.unwrap_or(0);
+        (self.blocks, self.tables) = self.counts.get(&at_story).copied().unwrap_or_default();
+        match step {
+            Step::Replace(_) | Step::In(..) => Ok(()),
             Step::Settle(how) => {
                 self.removed = true;
+                let mut part = part;
                 if let Some(block) = how.block {
+                    part = Some(at_story);
                     let body = stories
-                        .first()
-                        .and_then(|s| s.root.child("w:body"))
+                        .get(at_story)
+                        .and_then(|s| blocks_of(&s.root))
                         .ok_or_else(lost)?;
                     let path = self.marked(body, BLOCK, block, "block", self.blocks)?;
                     if at(body, &path).is_some_and(|e| e.name == GONE) {
                         return Err(was_removed(&format!("block {block}")));
                     }
                 }
-                crate::revision::settle(stories, how)
+                crate::revision::settle(stories, how, part)
             }
             Step::Bookmark { name, text } => {
                 self.charge(8, text.len())?;
@@ -1114,6 +1334,8 @@ impl Places {
                 piece,
             } => {
                 let new = self.piece(*piece)?;
+                let at = Self::target(step, stories).map_or(0, |(_, at)| at);
+                self.meant_for(*piece, at, &format!("the bookmark \"{}\"", shorten(name)))?;
                 at_bookmark(stories, name, new)
             }
             Step::Insert {
@@ -1121,14 +1343,17 @@ impl Places {
                 piece,
             } => {
                 let new = self.piece(*piece)?;
+                let at = Self::target(step, stories).map_or(0, |(_, at)| at);
+                let what = format!("the content control \"{}\"", shorten(name));
+                self.meant_for(*piece, at, &what)?;
                 into_control(stories, name, new)
             }
             _ => {
-                let Some(story) = stories.first_mut() else {
+                let Some(story) = stories.get_mut(at_story) else {
                     return Err(Trouble::new("the file has no text"));
                 };
                 story.touched = true;
-                let Some(body) = child_mut(&mut story.root, "w:body") else {
+                let Some(body) = blocks_mut(&mut story.root) else {
                     return Err(Trouble::new("the file has no text"));
                 };
                 self.counted(step, body)
@@ -1184,6 +1409,9 @@ impl Places {
                         beside_fields(body, path.as_deref(), "e")?;
                         let (list, to) = behind_anchor(body, path.as_deref(), *after)?;
                         insert(list, to, new, after.unwrap_or(usize::MAX));
+                    }
+                    Anchor::Cell(table, row, cell) => {
+                        self.fill_cell(body, (*table, *row, *cell), new)?;
                     }
                     Anchor::Bookmark(_) | Anchor::Control(_) => {}
                 }
@@ -1507,10 +1735,88 @@ impl Places {
                 list.splice(to..to, new);
                 Ok(())
             }
-            Step::Replace(_) | Step::Bookmark { .. } | Step::Control { .. } | Step::Settle(_) => {
-                Ok(())
+            Step::Replace(_)
+            | Step::Bookmark { .. }
+            | Step::Control { .. }
+            | Step::Settle(_)
+            | Step::In(..) => Ok(()),
+        }
+    }
+
+    /// Puts new content into a cell, in place of what stands there.
+    fn fill_cell(
+        &mut self,
+        body: &mut Element,
+        (table, row, cell): (usize, usize, usize),
+        mut new: Vec<Node>,
+    ) -> Result<(), Trouble> {
+        let (table_path, ()) = self.table_of(body, table)?;
+        beside_fields(body, Some(&table_path), "s")?;
+        let mut path = self.row(body, table, row)?;
+        let tr = at(body, &path).ok_or_else(lost)?;
+        if tr.name == GONE {
+            return Err(was_removed(&format!("row {row} of table {table}")));
+        }
+        let mut ways = Vec::new();
+        cell_ways(tr, &mut Vec::new(), &mut ways);
+        let Some(way) = cell.checked_sub(1).and_then(|i| ways.get(i)) else {
+            return Err(Trouble::hint(
+                format!(
+                    "there is no cell {cell} in row {row} of table {table}: the row has {}",
+                    ways.len()
+                ),
+                "cells count from 1; those that are joined count as one",
+            ));
+        };
+        path.extend(way);
+        let what = format!("cell {cell} in row {row} of table {table}");
+        free(body, &path, Change::Blocks, &what)?;
+        let tc = at(body, &path).ok_or_else(lost)?;
+        if tc
+            .child("w:tcPr")
+            .and_then(|p| p.child("w:vMerge"))
+            .is_some_and(|m| m.attr("w:val") != Some("restart"))
+        {
+            return Err(Trouble::hint(
+                format!("{what} is joined with the cell above it, which holds the text of both"),
+                "name the first row of the joined cells",
+            ));
+        }
+        holds_no_locked(tc, &what)?;
+        if let Some(held) = held_by_others(tc) {
+            return Err(Trouble::hint(
+                format!("{what} holds {held} that goes on outside it"),
+                "take it out in Word first",
+            ));
+        }
+        // Plain paragraphs look like those that stood there.
+        if let Some(style) = tc
+            .elements()
+            .find(|e| e.name == "w:p")
+            .and_then(|p| p.child("w:pPr"))
+            .and_then(|p| p.child("w:pStyle"))
+        {
+            for p in new.iter_mut().filter_map(el_mut) {
+                if p.name != "w:p" {
+                    continue;
+                }
+                if p.child("w:pPr").is_none() {
+                    p.children.insert(0, empty("w:pPr"));
+                }
+                if let Some(ppr) = child_mut(p, "w:pPr")
+                    && ppr.child("w:pStyle").is_none()
+                {
+                    ppr.children.insert(0, Node::Element(style.clone()));
+                }
             }
         }
+        no_prompt(body, &path);
+        let tc = at_mut(body, &path).ok_or_else(lost)?;
+        tc.children
+            .retain(|n| el(n).is_some_and(|e| e.name == "w:tcPr"));
+        let to = tc.children.len();
+        insert(&mut tc.children, to, new, usize::MAX - 1);
+        Ok(())
     }
 
     /// Takes a block out and leaves a mark where it stood. `replaced` says
@@ -1632,6 +1938,9 @@ impl Places {
             }
         }
         if !by_tag && !by_title {
+            if stories.iter().any(|s| crate::formfield::has(&s.root, name)) {
+                return self.form_fields(stories, name, text, checked);
+            }
             let mut names = Vec::new();
             for story in stories.iter() {
                 for sdt in story.root.descendants("w:sdt") {
@@ -1642,6 +1951,7 @@ impl Places {
                         names.push(name.to_owned());
                     }
                 }
+                crate::formfield::names(&story.root, &mut names);
             }
             return Err(Trouble::hint(
                 format!("the file has no content control \"{}\"", shorten(name)),
@@ -1678,6 +1988,38 @@ impl Places {
                     self.bytes -= text.len();
                 }
                 set_control(sdt, name, text, checked)?;
+                story.touched = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Fills in the old form fields with a name.
+    fn form_fields(
+        &mut self,
+        stories: &mut [Story],
+        name: &str,
+        text: Option<&str>,
+        checked: Option<bool>,
+    ) -> Result<(), Trouble> {
+        let what = format!("the form field \"{}\"", shorten(name));
+        for story in stories.iter_mut() {
+            for path in crate::formfield::ways(&story.root, name) {
+                let here = at(&story.root, &path).ok_or_else(lost)?;
+                let around = not_for_text(&story.root, &path).or_else(|| {
+                    matches!(here.name.as_str(), "w:del" | "w:moveFrom")
+                        .then_some("text that was deleted or moved away")
+                });
+                if let Some(around) = around {
+                    return Err(Trouble::hint(
+                        format!("{what} stands in {around}"),
+                        "accept or refuse the tracked change first",
+                    ));
+                }
+                free(&story.root, &path, Change::Inside, &what)?;
+                let there = at_mut(&mut story.root, &path).ok_or_else(lost)?;
+                self.charge(8, text.map_or(0, str::len))?;
+                crate::formfield::set(there, name, text, checked)?;
                 story.touched = true;
             }
         }
@@ -2029,17 +2371,24 @@ fn insert(list: &mut Vec<Node>, to: usize, mut new: Vec<Node>, number: usize) {
     list.splice(to..to, new);
 }
 
-/// Whether a list of blocks is the text of the document itself, or that
-/// of a content control in it: the way to it leads through nothing else.
+/// Whether what a way leads to holds blocks to which others can be added:
+/// the text of the document, a header, a footer, the cell of a table in
+/// them, or a content control around blocks there.
 fn in_the_text(root: &Element, path: &[usize]) -> bool {
+    let takes = |name: &str| matches!(name, "w:body" | "w:tc" | "w:hdr" | "w:ftr");
     let mut e = root;
+    let mut blocks = takes(&root.name);
     for &i in path {
         match e.children.get(i).and_then(el) {
-            Some(next) if next.name == "w:body" || wrapper(&next.name) => e = next,
+            Some(next) if matches!(next.name.as_str(), "w:body" | "w:tbl" | "w:tr" | "w:tc") => {
+                blocks = takes(&next.name);
+                e = next;
+            }
+            Some(next) if wrapper(&next.name) => e = next,
             _ => return false,
         }
     }
-    e.name != "w:document"
+    blocks
 }
 
 /// Puts new content in place of the paragraphs a bookmark is around. The
@@ -2074,19 +2423,19 @@ fn at_bookmark(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), 
     let start = at(&story.root, &path).ok_or_else(lost)?.clone();
     let id = start.attr("w:id").unwrap_or_default().to_owned();
     // The way to the list of blocks, and the block the bookmark starts in.
-    let mut depth = 0;
-    while in_the_text(&story.root, &path[..=depth]) && depth + 1 < path.len() {
-        depth += 1;
-    }
+    let depth = (0..path.len())
+        .rev()
+        .find(|d| in_the_text(&story.root, &path[..*d]))
+        .unwrap_or(0);
     let (way, first) = (&path[..depth], path[depth]);
     let inside = depth + 1 < path.len();
     let plain_block = at(&story.root, &path[..=depth]).is_some_and(|e| !inside || e.name == "w:p");
-    if story.root.name != "w:document" || !in_the_text(&story.root, way) || !plain_block {
+    if !in_the_text(&story.root, way) || !plain_block || start.attr("w:colFirst").is_some() {
         return Err(Trouble::hint(
             format!(
-                "the bookmark \"{shown}\" stands in a table, a text box, a header, a footer or a note"
+                "the bookmark \"{shown}\" stands in a text box or a note, or around rows or cells of a table"
             ),
-            "new content goes into the text of the document itself; set the bookmark there, in Word",
+            "new content goes into the text, into a cell, a header or a footer; set the bookmark around paragraphs there, in Word",
         ));
     }
     let what = format!("the bookmark \"{shown}\"");
@@ -2239,7 +2588,7 @@ fn drop_mark(e: &mut Element, id: &str) {
 }
 
 /// Puts new content into a content control around paragraphs.
-fn into_control(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), Trouble> {
+fn into_control(stories: &mut [Story], name: &str, mut new: Vec<Node>) -> Result<(), Trouble> {
     let shown = shorten(name);
     let mut found: Vec<(usize, Vec<usize>)> = Vec::new();
     for key in ["w:tag", "w:alias"] {
@@ -2259,6 +2608,12 @@ fn into_control(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(),
         ));
     }
     let Some((s, path)) = found.pop() else {
+        if stories.iter().any(|s| crate::formfield::has(&s.root, name)) {
+            return Err(Trouble::hint(
+                format!("\"{shown}\" is an old form field, which takes no content"),
+                "give it a \"text\", or use a rich text content control in Word",
+            ));
+        }
         return Err(Trouble::hint(
             format!("the file has no content control \"{shown}\""),
             "\"hieratic inspect\" lists those it has",
@@ -2266,10 +2621,10 @@ fn into_control(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(),
     };
     let story = &mut stories[s];
     let outside = path.len() - 1;
-    if story.root.name != "w:document" || !in_the_text(&story.root, &path[..outside]) {
+    if !in_the_text(&story.root, &path[..outside]) {
         return Err(Trouble::hint(
             format!("the content control \"{shown}\" does not stand around paragraphs of the text"),
-            "in Word, put a rich text control around a whole paragraph of the text itself, not in a table, a header or a line",
+            "in Word, put a rich text control around a whole paragraph, not in a line, a text box or a note",
         ));
     }
     let what = format!("the content control \"{shown}\"");
@@ -2325,6 +2680,11 @@ fn into_control(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(),
     let mut left = Vec::new();
     leavings(&content.children, &mut left);
     content.children = left;
+    // A cell, a header and a footer end with a paragraph.
+    let ends = new.iter().rev().filter_map(el).find(|e| !is_mark(&e.name));
+    if ends.is_some_and(|e| e.name == "w:tbl") {
+        new.push(between_tables());
+    }
     if new.is_empty() {
         content.children.push(empty("w:p"));
     } else {
@@ -2891,7 +3251,7 @@ fn shown_text(e: &Element) -> String {
     shown_nodes(&e.children)
 }
 
-fn shown_nodes(nodes: &[Node]) -> String {
+pub(crate) fn shown_nodes(nodes: &[Node]) -> String {
     let mut text = String::new();
     let whole = plain(nodes, &mut text, SHOWN * 8);
     let mut shown = cut(text.trim());
@@ -2902,7 +3262,7 @@ fn shown_nodes(nodes: &[Node]) -> String {
 }
 
 /// The kind of a part, by what it holds.
-pub(crate) fn story_kind(root: &Element) -> &'static str {
+fn story_kind(root: &Element) -> &'static str {
     match root.name.as_str() {
         "w:document" => "document",
         "w:hdr" => "header",
@@ -2912,6 +3272,103 @@ pub(crate) fn story_kind(root: &Element) -> &'static str {
         "w:comments" => "comments",
         _ => "other",
     }
+}
+
+/// What each part with text is called where a place is named: "document",
+/// "header 1", "header 2", "footer 1" and so on, in their order.
+pub(crate) fn story_names(stories: &[Story]) -> Vec<String> {
+    let (mut headers, mut footers) = (0usize, 0usize);
+    stories
+        .iter()
+        .map(|story| match story_kind(&story.root) {
+            "header" => {
+                headers += 1;
+                format!("header {headers}")
+            }
+            "footer" => {
+                footers += 1;
+                format!("footer {footers}")
+            }
+            kind => kind.to_owned(),
+        })
+        .collect()
+}
+
+/// A section of a document, with the headers and footers its pages show,
+/// also those it has from the section before.
+pub(crate) struct Section<'a> {
+    /// What says how its pages look.
+    pub element: &'a Element,
+    /// Whether it is a footer, the kind of pages and the relationship.
+    pub margins: std::collections::BTreeMap<(bool, &'a str), &'a str>,
+}
+
+pub(crate) fn sections(document: &Element) -> Vec<Section<'_>> {
+    let mut out: Vec<Section> = Vec::new();
+    let mut stack = vec![document];
+    while let Some(e) = stack.pop() {
+        if e.name != "w:sectPr" {
+            let kids: Vec<&Element> = e.elements().collect();
+            stack.extend(kids.into_iter().rev());
+            continue;
+        }
+        let mut margins = out.last().map(|s| s.margins.clone()).unwrap_or_default();
+        let mut own = BTreeSet::new();
+        for child in e.elements() {
+            let footer = match child.name.as_str() {
+                "w:headerReference" => false,
+                "w:footerReference" => true,
+                _ => continue,
+            };
+            let pages = child
+                .attr("w:type")
+                .filter(|pages| matches!(*pages, "first" | "even"))
+                .unwrap_or("default");
+            // Of two for the same pages the first counts.
+            if let Some(id) = child.attr("r:id")
+                && own.insert((footer, pages))
+            {
+                margins.insert((footer, pages), id);
+            }
+        }
+        out.push(Section {
+            element: e,
+            margins,
+        });
+    }
+    out
+}
+
+/// The pages each header and footer stands on, by the name of its part, in
+/// words. `parts` gives the part of a relationship; `even` says whether
+/// the file tells even pages from odd ones.
+pub(crate) fn shown_on(
+    document: &Element,
+    parts: &std::collections::BTreeMap<String, String>,
+    even: bool,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (i, section) in sections(document).iter().enumerate() {
+        let first = section
+            .element
+            .child("w:titlePg")
+            .is_some_and(|e| !matches!(e.attr("w:val"), Some("0" | "false" | "off")));
+        for ((_, pages), id) in &section.margins {
+            let what = match *pages {
+                "first" if first => "first page of section",
+                "even" if even => "even pages of section",
+                "default" => "section",
+                _ => continue,
+            };
+            if let Some(part) = parts.get(*id) {
+                let list = out.entry(part.clone()).or_default();
+                if list.len() < ROWS_SHOWN {
+                    list.push(format!("{what} {}", i + 1));
+                }
+            }
+        }
+    }
+    out
 }
 
 fn describe_blocks(
@@ -3004,6 +3461,7 @@ fn bookmark_ends(list: &[Node]) -> std::collections::BTreeMap<usize, usize> {
 pub(crate) fn describe(
     stories: &[Story],
     styles: &std::collections::BTreeMap<String, String>,
+    pages: &std::collections::BTreeMap<String, Vec<String>>,
     deadline: Option<std::time::Instant>,
 ) -> Option<Value> {
     let mut seen = 0usize;
@@ -3014,10 +3472,44 @@ pub(crate) fn describe(
     let mut controls = Vec::new();
     let mut placeholders: Vec<String> = Vec::new();
     let mut parts = std::collections::BTreeMap::new();
-    for story in stories {
+    let (mut headers, mut footers) = (Vec::new(), Vec::new());
+    let mut listed_there = 0usize;
+    let names = story_names(stories);
+    for (story, name_of_part) in stories.iter().zip(&names) {
         let kind = story_kind(&story.root);
         match kind {
-            "header" | "footer" => *parts.entry(format!("{kind}s")).or_insert(0usize) += 1,
+            "header" | "footer" => {
+                let (mut own, mut own_tables) = (Vec::new(), Vec::new());
+                let mut block = 0;
+                if listed_there < LISTED {
+                    describe_blocks(
+                        &story.root,
+                        styles,
+                        &mut block,
+                        &mut 0,
+                        &mut own,
+                        &mut own_tables,
+                    );
+                }
+                listed_there += own.len();
+                let mut entry = serde_json::Map::new();
+                entry.insert("in".into(), json!(name_of_part));
+                entry.insert(
+                    "pages".into(),
+                    json!(pages.get(&story.name).map_or(&[][..], Vec::as_slice)),
+                );
+                entry.insert("blocks".into(), Value::Array(own));
+                if block > LISTED {
+                    entry.insert("blocks_in_all".into(), json!(block));
+                }
+                entry.insert("tables".into(), Value::Array(own_tables));
+                if kind == "header" {
+                    &mut headers
+                } else {
+                    &mut footers
+                }
+                .push(Value::Object(entry));
+            }
             "footnotes" | "endnotes" | "comments" => {
                 // The two lines that set notes apart from the text are
                 // no notes.
@@ -3071,7 +3563,7 @@ pub(crate) fn describe(
                 let end = ends.get(&i);
                 let mut entry = serde_json::Map::new();
                 entry.insert("bookmark".into(), json!(cut(name)));
-                entry.insert("in".into(), json!(kind));
+                entry.insert("in".into(), json!(name_of_part));
                 match end {
                     Some(end) if inside => {
                         let between = &e.children[i + 1..*end];
@@ -3083,6 +3575,7 @@ pub(crate) fn describe(
                 }
                 bookmarks.push(Value::Object(entry));
             }
+            crate::formfield::describe(e, name_of_part, &mut controls, LISTED);
             match e.name.as_str() {
                 "w:p" => {
                     let mut text = String::new();
@@ -3119,7 +3612,7 @@ pub(crate) fn describe(
                             entry.insert("title".into(), json!(cut(title)));
                         }
                         entry.insert("kind".into(), json!(kind_of));
-                        entry.insert("in".into(), json!(kind));
+                        entry.insert("in".into(), json!(name_of_part));
                         if let Some(checkbox) = pr.child("w14:checkbox") {
                             let on = checkbox
                                 .child("w14:checked")
@@ -3163,6 +3656,8 @@ pub(crate) fn describe(
         out.insert("blocks_in_all".into(), json!(block));
     }
     out.insert("tables".into(), Value::Array(tables));
+    out.insert("headers".into(), Value::Array(headers));
+    out.insert("footers".into(), Value::Array(footers));
     out.insert("bookmarks".into(), Value::Array(bookmarks));
     out.insert("controls".into(), Value::Array(controls));
     out.insert("placeholders".into(), json!(placeholders));

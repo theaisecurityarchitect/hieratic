@@ -29,6 +29,7 @@ pub mod decode;
 pub mod docx;
 pub mod edit;
 pub mod format;
+mod formfield;
 mod graft;
 pub mod index;
 pub mod literature;

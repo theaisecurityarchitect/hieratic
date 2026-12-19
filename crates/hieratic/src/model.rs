@@ -422,6 +422,9 @@ pub struct Label(pub String);
 
 /// Whether what is being read stands in a header or a footer.
 pub(crate) fn in_margin(cx: &Cx) -> bool {
+    if cx.in_margin {
+        return true;
+    }
     let here = format!("{}/", cx.pointer());
     MARGIN_KEYS
         .iter()
@@ -6455,7 +6458,7 @@ pub struct Derived {
     pub literature: Option<std::sync::Arc<crate::literature::Literature>>,
     /// For content that goes into an existing file: where each piece ends
     /// in the content, and the page around its place.
-    pub pieces: Vec<(usize, PageSetup)>,
+    pub pieces: Vec<(usize, crate::template::Room)>,
     /// The data that controls are bound to.
     pub store: Option<std::sync::Arc<crate::control::Store>>,
 }
@@ -6617,9 +6620,11 @@ const CHANGE_KEYS: &[&str] = &[
     "accept",
     "reject",
     "author",
+    "in",
+    "cell",
 ];
 
-const CHANGE_FORMS: &str = "a change is one of: {\"fill\": true}, {\"replace\": {\"old\": \"new\"}}, {\"bookmark\": \"name\", \"text\": \"…\"}, {\"control\": \"tag\", \"text\": \"…\"}, {\"control\": \"tag\", \"checked\": true}, {\"table\": 1, \"row\": 2, \"cells\": [\"…\"]}, {\"table\": 1, \"row\": 2, \"remove\": true}, {\"table\": 1, \"after_row\": 2, \"add\": [[\"…\"]]}, {\"block\": 3, \"text\": \"…\"}, {\"block\": 3, \"remove\": true}, {\"after\": 3, \"add\": [\"…\"]}, {\"accept\": true} and {\"reject\": true} for the tracked changes of the file, with \"author\" or \"block\" for some of them, and {\"after\": 3, \"content\": […]} with \"block\", \"bookmark\" or \"control\" in place of \"after\" as well";
+const CHANGE_FORMS: &str = "a change is one of: {\"fill\": true}, {\"replace\": {\"old\": \"new\"}}, {\"bookmark\": \"name\", \"text\": \"…\"}, {\"control\": \"tag\", \"text\": \"…\"}, {\"control\": \"tag\", \"checked\": true}, {\"table\": 1, \"row\": 2, \"cells\": [\"…\"]}, {\"table\": 1, \"row\": 2, \"remove\": true}, {\"table\": 1, \"after_row\": 2, \"add\": [[\"…\"]]}, {\"block\": 3, \"text\": \"…\"}, {\"block\": 3, \"remove\": true}, {\"after\": 3, \"add\": [\"…\"]}, {\"accept\": true} and {\"reject\": true} for the tracked changes of the file, with \"author\" or \"block\" for some of them, and {\"after\": 3, \"content\": […]} with \"block\", \"bookmark\" or \"control\" in place of \"after\" as well, or with \"table\", \"row\" and \"cell\"; \"in\": \"header 1\" beside a block, a table or \"after\" names a place in a header or a footer";
 
 /// A text that a change puts into the file: a line end in it is a line
 /// break, a tab a tab.
@@ -6822,6 +6827,7 @@ impl Decode for Changes {
                 let (mut bookmark, mut control) = (None, None);
                 let (mut table, mut row, mut after_row) = (None, None, None);
                 let (mut block, mut after) = (None, None);
+                let (mut part, mut cell) = (None, None);
                 let (mut text, mut checked, mut cells) = (None, None, None);
                 let mut remove = false;
                 read("bookmark", cx, &mut |v, cx| {
@@ -6835,6 +6841,17 @@ impl Decode for Changes {
                 read("after_row", cx, &mut |v, cx| after_row = change_number(v, 0, cx));
                 read("block", cx, &mut |v, cx| block = change_number(v, 1, cx));
                 read("after", cx, &mut |v, cx| after = change_number(v, 0, cx));
+                read("cell", cx, &mut |v, cx| cell = change_number(v, 1, cx));
+                read("in", cx, &mut |v, cx| match v.as_str() {
+                    Some("document") => {}
+                    Some(text) if crate::places::Part::parse(text).is_some() => {
+                        part = crate::places::Part::parse(text);
+                    }
+                    _ => cx.expected(
+                        "a part of the file: \"header 1\", \"footer 2\" or \"document\"",
+                        v,
+                    ),
+                });
                 read("text", cx, &mut |v, cx| text = change_text(v, cx));
                 read("cells", cx, &mut |v, cx| cells = change_cells(v, cx));
                 read("checked", cx, &mut |v, cx| match v {
@@ -6860,21 +6877,27 @@ impl Decode for Changes {
                 // the keys that go with it.
                 let has = |key: &str| map.contains_key(key);
                 let form: Option<(&str, &[&str])> = if has("accept") {
-                    Some(("accept", &["author", "block"]))
+                    Some(("accept", &["author", "block", "in"]))
                 } else if has("reject") {
-                    Some(("reject", &["author", "block"]))
+                    Some(("reject", &["author", "block", "in"]))
                 } else if has("bookmark") {
                     Some(("bookmark", &["text", "content"]))
                 } else if has("control") {
                     Some(("control", &["text", "checked", "content"]))
                 } else if has("table") {
-                    Some(("table", &["row", "after_row", "cells", "remove", "add"]))
+                    Some((
+                        "table",
+                        &[
+                            "row", "after_row", "cells", "remove", "add", "cell", "text",
+                            "content", "in",
+                        ],
+                    ))
                 } else if has("block") {
-                    Some(("block", &["text", "remove", "content"]))
+                    Some(("block", &["text", "remove", "content", "in"]))
                 } else if has("content") {
-                    Some(("content", &["after"]))
+                    Some(("content", &["after", "in"]))
                 } else if has("add") || has("after") {
-                    Some(("add", &["after"]))
+                    Some(("add", &["after", "in"]))
                 } else {
                     None
                 };
@@ -6911,7 +6934,7 @@ impl Decode for Changes {
                 };
                 if fits && has("content") {
                     // One change says one thing.
-                    for key in ["text", "checked", "remove"] {
+                    for key in ["text", "checked", "remove", "cells", "add", "after_row"] {
                         if has(key) {
                             cx.key(key, |cx| {
                                 cx.error(
@@ -6928,14 +6951,30 @@ impl Decode for Changes {
                             cx.error("the new content is missing", None);
                             return;
                         }
-                        let around = std::mem::replace(&mut cx.in_change, true);
+                        let around = (cx.in_change, cx.in_margin, cx.in_cell);
+                        cx.in_change = true;
+                        cx.in_margin = part.is_some();
+                        cx.in_cell = has("cell");
                         change.content = Content::decode(v, cx);
-                        cx.in_change = around;
+                        (cx.in_change, cx.in_margin, cx.in_cell) = around;
                     });
                     let anchor = match form {
                         Some(("bookmark", _)) => bookmark.take().map(Anchor::Bookmark),
                         Some(("control", _)) => control.take().map(Anchor::Control),
                         Some(("block", _)) => block.map(Anchor::Block),
+                        Some(("table", _)) => match (table, row, cell) {
+                            (Some(table), Some(row), Some(cell)) => {
+                                Some(Anchor::Cell(table, row, cell))
+                            }
+                            _ => {
+                                wrong(
+                                    cx,
+                                    "new content goes into one cell of the table, which the change does not name",
+                                    "write {\"table\": 1, \"row\": 2, \"cell\": 3, \"content\": […]}",
+                                );
+                                None
+                            }
+                        },
                         // A wrong number was reported already.
                         _ if after.is_none() && has("after") => None,
                         _ => Some(Anchor::After(after)),
@@ -7009,7 +7048,26 @@ impl Decode for Changes {
                                 });
                                 rows
                             });
+                            // One cell, in place of a list with the others
+                            // left alone.
+                            let one = match (cell, text) {
+                                (Some(cell), Some(text))
+                                    if cells.is_none() && cell <= MAX_CHANGE_CELLS =>
+                                {
+                                    let mut all = vec![None; cell];
+                                    all[cell - 1] = Some(text);
+                                    Some(all)
+                                }
+                                _ => None,
+                            };
+                            let whole = !has("cell") && !has("text") || one.is_some();
+                            let cells = one.or(cells);
                             match (table, row, cells, remove, rows) {
+                                _ if !whole => wrong(
+                                    cx,
+                                    "\"cell\" goes with a text or with content for this cell",
+                                    "write {\"table\": 1, \"row\": 2, \"cell\": 3, \"text\": \"…\"}, or \"content\" in place of \"text\"",
+                                ),
                                 (Some(table), Some(row), Some(cells), false, None)
                                     if after_row.is_none() =>
                                 {
@@ -7116,6 +7174,9 @@ impl Decode for Changes {
                         None => {}
                     }
                 }
+                if let Some(part) = part {
+                    change.place = change.place.map(|step| Step::In(part, Box::new(step)));
+                }
                 if !change.fill && change.replace.is_empty() && change.place.is_none() && cx.is_ok()
                 {
                     cx.error_hint("the change changes nothing", CHANGE_FORMS);
@@ -7129,7 +7190,7 @@ impl Decode for Changes {
     fn schema(defs: &mut Defs) -> Value {
         let content = crate::decode::described(
             Content::schema(defs),
-            "New content, written as in a new document: headings, lists, tables, pictures, charts, formulas and so on. With `after` it goes behind that block (0: the start; without it the end), with `block` in place of that block, with `bookmark` in place of the paragraphs the bookmark is around, with `control` into a rich text content control. `styles` of the request adds styles for it.",
+            "New content, written as in a new document: headings, lists, tables, pictures, charts, formulas and so on. With `after` it goes behind that block (0: the start; without it the end), with `block` in place of that block, with `bookmark` in place of the paragraphs the bookmark is around, with `control` into a rich text content control, with `table`, `row` and `cell` into that cell, and with `in` into a header or a footer. `styles` of the request adds styles for it.",
         );
         let text = json!({ "type": "string", "maxLength": MAX_REPLACE_NEW });
         let number = json!({ "type": "integer", "minimum": 1, "maximum": MAX_PLACE });
@@ -7162,7 +7223,7 @@ impl Decode for Changes {
                     },
                     "control": {
                         "type": "string",
-                        "description": "The tag, or else the title, of content controls; with `text` their new text (for a list, one of its choices), with `checked` the tick of a checkbox."
+                        "description": "The tag, or else the title, of content controls; with `text` their new text (for a list, one of its choices), with `checked` the tick of a checkbox. Old form fields are named by their name."
                     },
                     "table": {
                         "description": "The number of a table; with `row` and `cells`, `row` and `remove`, or `add`.",
@@ -7174,6 +7235,14 @@ impl Decode for Changes {
                         "type": "integer", "minimum": 0, "maximum": MAX_PLACE
                     },
                     "cells": cells,
+                    "cell": {
+                        "description": "The number of a cell of the row; with `text`, or with `content` for anything a document can hold, in place of what stands in the cell.",
+                        "type": "integer", "minimum": 1, "maximum": MAX_PLACE
+                    },
+                    "in": {
+                        "description": "The header or footer the block, the table or `after` is in, such as \"header 1\"; its blocks are numbered on their own. `hieratic inspect` lists them with the pages they stand on. Without it the place is in the text of the document.",
+                        "type": "string", "pattern": "^(document|(header|footer)( [1-9][0-9]*)?)$"
+                    },
                     "block": {
                         "description": "The number of a paragraph or a table of the text; with `text` (a paragraph) or `remove`.",
                         "type": "integer", "minimum": 1, "maximum": MAX_PLACE
@@ -7453,7 +7522,6 @@ impl Document {
         ground: &crate::template::Ground,
         cx: &mut Cx,
     ) -> Option<Vec<u8>> {
-        use crate::places::Step;
         let template = cx.template.clone()?;
         let mut new = Self {
             hieratic: FORMAT_VERSION,
@@ -7488,13 +7556,13 @@ impl Document {
             );
         }
         for change in self.changes.iter_mut().flat_map(|c| &mut c.0) {
-            let Some(Step::Insert { anchor, .. }) = &change.place else {
+            let Some(step) = change.place.as_ref().filter(|s| s.inserts()) else {
                 continue;
             };
             let content = change.content.take().unwrap_or_default();
             new.content.0.extend(content.0);
             let end = new.content.0.len();
-            new.derived.pieces.push((end, ground.page(anchor)));
+            new.derived.pieces.push((end, ground.room(step)));
         }
         if !map.contains_key("edit") || !cx.is_ok() {
             return None;
@@ -7620,7 +7688,7 @@ impl Document {
             }
             if let Some(step) = &change.place {
                 // Without the content there is nothing to put in.
-                if package.is_none() && matches!(step, crate::places::Step::Insert { .. }) {
+                if package.is_none() && step.inserts() {
                     continue;
                 }
                 job.steps.push((step.clone(), path));
@@ -7630,11 +7698,9 @@ impl Document {
         if let Some(track) = self.track_changes.as_ref().filter(|t| t.on) {
             let by = track.by.clone().unwrap_or_default();
             job.track = Some((by.author.unwrap_or_else(|| "Author".to_owned()), by.date));
-            let settles =
-                |step: &crate::places::Step| matches!(step, crate::places::Step::Settle(_));
-            let first = job.steps.iter().position(|(step, _)| !settles(step));
+            let first = job.steps.iter().position(|(step, _)| !step.settles());
             if let Some((_, path)) =
-                first.and_then(|i| job.steps[i..].iter().find(|(s, _)| settles(s)))
+                first.and_then(|i| job.steps[i..].iter().find(|(s, _)| s.settles()))
             {
                 let path = path.clone();
                 cx.error_at(

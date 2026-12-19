@@ -3098,6 +3098,8 @@ struct Opened {
     live: usize,
     /// The names of the styles, by their identifiers.
     styles: BTreeMap<String, String>,
+    /// The pages each header and footer stands on, by its part.
+    pages: BTreeMap<String, Vec<String>>,
 }
 
 /// Reads a Word file and refuses what must not be passed on.
@@ -3552,6 +3554,24 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
             }
         }
     }
+    let even = main_rels
+        .iter()
+        .filter(|r| !r.external && r.kind.ends_with("/settings"))
+        .filter_map(|r| files.get(&resolve(&main, &r.target)?))
+        .filter_map(|data| xml::parse_bytes(data, limits()).ok())
+        .any(|root| {
+            root.child("w:evenAndOddHeaders")
+                .is_some_and(|e| !matches!(e.attr("w:val"), Some("0" | "false" | "off")))
+        });
+    let parts: BTreeMap<String, String> = main_rels
+        .iter()
+        .filter(|r| !r.external)
+        .filter_map(|r| Some((r.id.clone(), resolve(&main, &r.target)?)))
+        .collect();
+    let pages = stories
+        .first()
+        .map(|s| crate::places::shown_on(&s.root, &parts, even))
+        .unwrap_or_default();
     Ok(Opened {
         order,
         files,
@@ -3559,6 +3579,7 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
         stories,
         live,
         styles,
+        pages,
     })
 }
 
@@ -3578,6 +3599,7 @@ pub fn inspect(archive: &[u8], bounds: &EditLimits) -> Result<Value, Vec<Trouble
     crate::places::describe(
         &opened.stories[..opened.live],
         &opened.styles,
+        &opened.pages,
         bounds.deadline,
     )
     .ok_or_else(|| vec![Trouble::new("reading the file takes too long")])
@@ -3606,9 +3628,8 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     let links = links_of(&stories[..live]);
     let bound = crate::bound::Bound::read(&stories[..live], &files);
     let counts = job.steps.iter().any(|(step, _)| step.counts());
-    if counts && let Some(document) = stories.first_mut() {
-        places.mark(&mut document.root);
-        document.touched = true;
+    if counts {
+        places.mark(&mut stories[..live], &job.steps);
     }
     let mut troubles = Vec::new();
     if let Some((fill, path)) = &job.fill {
@@ -3685,7 +3706,24 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
             work: crate::graft::Work::default(),
             deadline: bounds.deadline,
         };
-        let taken = graft.take(new).map_err(one)?;
+        // Pictures and links belong to the part they stand in.
+        let mut targets = Vec::new();
+        let mut asked = Vec::new();
+        for (step, path) in &job.steps {
+            if let Some((piece, at)) = Places::target(step, &graft.stories[..*graft.live]) {
+                if targets.len() <= piece {
+                    targets.resize(piece + 1, 0);
+                    asked.resize(piece + 1, "");
+                }
+                targets[piece] = at;
+                asked[piece] = path;
+            }
+        }
+        let taken = graft.take(new, &targets).map_err(|(piece, trouble)| {
+            let path = piece.and_then(|i| asked.get(i)).copied();
+            one(trouble.at(path.unwrap_or_default()))
+        })?;
+        places.targets = targets;
         brings_marks = taken.pieces.iter().flatten().any(|n| {
             matches!(n, Node::Element(e) if !e.descendants("w:ins").is_empty()
                 || !e.descendants("w:del").is_empty())
@@ -3701,7 +3739,7 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     // rejecting comes first and is no change of its own.
     let mut before: Option<Vec<Element>> = None;
     for (step, path) in &job.steps {
-        if job.track.is_some() && before.is_none() && !matches!(step, Step::Settle(_)) {
+        if job.track.is_some() && before.is_none() && !step.settles() {
             let mut next = 0;
             before = Some(
                 stories
@@ -3741,11 +3779,17 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
         troubles.truncate(MAX_TROUBLES);
         return Err(troubles);
     }
-    if counts && let Some(document) = stories.first_mut() {
-        places.tidy(&mut document.root);
+    if counts {
+        places.tidy(&mut stories[..live]);
     }
     // New content may bring tracked changes of its own.
-    if brings_marks && let Some(document) = stories.first_mut() {
+    let into: BTreeSet<usize> = places.targets.iter().copied().collect();
+    for document in stories
+        .iter_mut()
+        .enumerate()
+        .filter(|(i, _)| brings_marks && into.contains(i))
+        .map(|(_, story)| story)
+    {
         let used: BTreeSet<u32> = {
             let mut used = BTreeSet::new();
             let mut stack = vec![&document.root];

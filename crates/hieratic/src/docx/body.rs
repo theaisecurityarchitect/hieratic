@@ -820,11 +820,18 @@ impl<'a> Body<'a> {
     fn pieces(&mut self, x: &mut Xml, rels: &mut Rels) {
         let doc = self.doc;
         let mut start = 0;
-        for (end, page) in &doc.derived.pieces {
+        for (end, room) in &doc.derived.pieces {
             x.open(PIECE, &[]);
-            self.section = section_room(page);
+            self.section = section_room(&room.page);
+            if let Some(width) = room.cell {
+                (self.section.column, self.section.text) = (width, width);
+            }
             let cx = BlockCx {
-                avail: page.column_width(),
+                style: room
+                    .margin
+                    .filter(|_| room.cell.is_none())
+                    .map(|header| if header { "Header" } else { "Footer" }.to_owned()),
+                avail: self.section.column,
                 ..BlockCx::default()
             };
             let blocks = doc.content.0.get(start..*end).unwrap_or_default();

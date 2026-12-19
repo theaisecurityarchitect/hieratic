@@ -77,7 +77,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Change an existing DOCX and leave everything else in it untouched (`edit`, `changes`): fill the placeholders in its text with the same language, repeat rows, paragraphs and whole parts, keep or leave out parts by condition; exchange texts and keep their format
 - [x] Changes that name a place in the file: the text of a bookmark, of a content control by its tag or title (text, choice, tick), of the cells of a table row; rows added and taken out; the text of a paragraph, paragraphs added in the look of another, paragraphs and tables taken out
 - [x] New content in an existing file, written as in a new document, with its styles, lists, pictures, charts, notes and comments; behind a block, in place of one, at a bookmark or in a content control
-- [ ] New content in table cells, headers and footers; changes in headers and footers by place; the old form fields of Word
+- [x] New content in table cells, headers and footers; changes in headers and footers by number; the old form fields of Word (text, checkbox, choice)
 - [ ] Other pictures in the file; pictures as values; placeholders and new numbers in the charts of a file, placeholders in diagrams
 - [x] Content controls that show a value the file stores apart from its text, such as the title on a cover page: the stored value is changed with the text
 - [x] What is removed leaves nothing behind: its notes, comments, pictures and charts go as well
