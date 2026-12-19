@@ -2,10 +2,13 @@
 //! but whoever wrote it, often a program, expects something to happen that
 //! does not.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::{Map, Value};
 
 use crate::decode::Problem;
 use crate::model::Document;
+use crate::xml::Element;
 
 /// The most warnings that are given.
 const MOST: usize = 50;
@@ -17,11 +20,17 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
     if doc.edit.is_some() {
         return out;
     }
-    let mut found = Found::default();
+    let mut found = Found {
+        listed: listed_styles(doc),
+        template: doc.template().is_some(),
+        ..Found::default()
+    };
+    // A single element can stand in place of the list.
     let content = json.get("content");
-    for (key, value) in json.as_object().into_iter().flatten() {
-        if matches!(key.as_str(), "content" | "page" | "footnotes" | "endnotes") {
-            found.walk(value, format!("/{}", pointer(key)));
+    for key in ["content", "page", "footnotes", "endnotes"] {
+        if let Some(value) = json.get(key) {
+            found.in_text = key == "content";
+            found.walk(value, format!("/{key}"));
         }
     }
     if !found.numbered.is_empty() && !headings_numbered(doc) {
@@ -39,27 +48,32 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
             });
         }
     }
-    if found.headings == 0 {
-        for path in found.contents {
+    for (path, depth) in found.contents {
+        if found.top.is_none_or(|top| top > depth) {
             out.push(Problem {
                 path,
-                message: "stays empty: the document has no headings".into(),
-                hint: Some("write chapters as {\"type\": \"heading\", \"text\": \"…\"}".into()),
+                message: match found.top {
+                    None => "stays empty: the document has no headings it could list".into(),
+                    Some(top) => {
+                        format!("stays empty: the highest heading is of level {top}, and it lists levels up to {depth}")
+                    }
+                },
+                hint: Some("write chapters as {\"type\": \"heading\", \"level\": 1, \"text\": \"…\"}".into()),
             });
         }
     }
     // The pages: that of the document, and those of its sections.
-    let pages: Vec<(String, &Map<String, Value>)> = content
-        .and_then(Value::as_array)
+    let blocks: Vec<(String, &Value)> = match content {
+        Some(Value::Array(list)) => {
+            let place = |(i, block)| (format!("/content/{i}/page"), block);
+            list.iter().enumerate().map(place).collect()
+        }
+        Some(block) => vec![("/content/page".to_owned(), block)],
+        None => Vec::new(),
+    };
+    let pages: Vec<(String, &Map<String, Value>)> = blocks
         .into_iter()
-        .flatten()
-        .enumerate()
-        .filter_map(|(i, block)| {
-            Some((
-                format!("/content/{i}/page"),
-                block.get("page")?.as_object()?,
-            ))
-        })
+        .filter_map(|(path, block)| Some((path, block.get("page")?.as_object()?)))
         .collect();
     let of_document = json.get("page").and_then(Value::as_object);
     let template = doc.template().is_some();
@@ -73,21 +87,31 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
         (
             "numbering",
             &["number_align"][..],
-            "has no effect: it is for the page number that \"numbering\" writes",
-            "add \"numbering\": \"1\", or remove it",
+            "has no effect: it is for the page number that \"numbering\" writes where there is no footer",
+            "add \"numbering\": \"1\" without a \"footer\", or set \"align\" in the footer",
         ),
     ] {
         // Columns can come from the template.
         if template && needs == "columns" {
             continue;
         }
+        let footer = |page: Option<&Map<String, Value>>| {
+            needs == "numbering"
+                && page
+                    .and_then(|p| get(p, "footer"))
+                    .is_some_and(|(_, v)| !v.is_null())
+        };
         let has = |page: &Map<String, Value>| {
-            get(page, needs).is_some_and(|v| *v != 1 && !v.is_null() && *v != "none")
+            get(page, needs).is_some_and(|(_, v)| *v != 1 && !v.is_null() && *v != "none")
+                && !footer(Some(page))
         };
         let given = of_document.is_some_and(has);
         let mut look = |path: &str, page: &Map<String, Value>| {
             for key in keys {
-                if get(page, key).is_some_and(|v| !v.is_null() && *v != false) {
+                if let Some((key, v)) = get(page, key)
+                    && !v.is_null()
+                    && *v != false
+                {
                     out.push(Problem {
                         path: format!("{path}/{key}"),
                         message: message.into(),
@@ -103,7 +127,7 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
             look("/page", page);
         }
         for (path, page) in &pages {
-            let own = get(page, needs).is_some();
+            let own = get(page, needs).is_some() || footer(Some(page));
             if !has(page) && (own || !given) {
                 look(path, page);
             }
@@ -113,9 +137,10 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
     out
 }
 
-/// A property, also if it is written with "-".
-fn get<'v>(map: &'v Map<String, Value>, key: &str) -> Option<&'v Value> {
-    map.get(key).or_else(|| map.get(&key.replace('_', "-")))
+/// A property and its name as it is written, which can be with "-".
+fn get<'v>(map: &'v Map<String, Value>, key: &str) -> Option<(&'v String, &'v Value)> {
+    map.get_key_value(key)
+        .or_else(|| map.get_key_value(&key.replace('_', "-")))
 }
 
 /// A name as a step of a JSON Pointer.
@@ -125,11 +150,18 @@ fn pointer(key: &str) -> String {
 
 #[derive(Default)]
 struct Found {
+    /// The styles whose paragraphs a table of contents lists.
+    listed: BTreeSet<String>,
+    /// There is a template, whose styles may do so as well.
+    template: bool,
+    /// The text is looked at, and not a header or a note.
+    in_text: bool,
     /// Where "numbered": true stands.
     numbered: Vec<String>,
-    /// Where tables of contents stand.
-    contents: Vec<String>,
-    headings: usize,
+    /// Where tables of contents stand, and how many levels they list.
+    contents: Vec<(String, u64)>,
+    /// The highest level of a heading.
+    top: Option<u64>,
 }
 
 impl Found {
@@ -145,17 +177,7 @@ impl Found {
                 }
             }
             Value::Object(map) => {
-                let tag = map.get("type").and_then(Value::as_str);
-                match tag.map(crate::model::block_tag).as_deref() {
-                    Some("heading") => self.headings += 1,
-                    Some("toc") if !map.contains_key("target") && self.contents.len() < MOST => {
-                        self.contents.push(path.clone());
-                    }
-                    _ => {}
-                }
-                if map.get("numbered") == Some(&Value::Bool(true)) && self.numbered.len() < MOST {
-                    self.numbered.push(format!("{path}/numbered"));
-                }
+                self.element(map, &path);
                 for (key, value) in map {
                     if value.is_array() || value.is_object() {
                         self.walk(value, format!("{path}/{}", pointer(key)));
@@ -165,18 +187,104 @@ impl Found {
             _ => {}
         }
     }
+
+    fn element(&mut self, map: &Map<String, Value>, path: &str) {
+        let number = |key: &str, usual: u64| {
+            let given = get(map, key).and_then(|(_, v)| v.as_f64());
+            given.map_or(usual, |n| n as u64)
+        };
+        let given = |key: &str| get(map, key).is_some_and(|(_, v)| !v.is_null());
+        let style = map.get("style").and_then(Value::as_str);
+        let tag = map.get("type").and_then(Value::as_str);
+        let tag = tag.map(crate::model::block_tag);
+        let tag = tag.as_deref();
+        let mut level = None;
+        match tag {
+            Some("heading") if map.get("outlined") != Some(&Value::Bool(false)) => {
+                level = Some(number("level", 1));
+            }
+            Some("toc") if !given("target") && self.contents.len() < MOST => {
+                self.contents.push((path.to_owned(), number("depth", 3)));
+            }
+            _ => {}
+        }
+        if given("outline_level") {
+            level = Some(number("outline_level", 1));
+        }
+        // How high it stands is left open.
+        if tag != Some("heading") && style.is_some_and(|s| self.template || self.listed.contains(s))
+        {
+            level = Some(1);
+        }
+        if self.in_text
+            && let Some(level) = level
+        {
+            self.top = Some(self.top.map_or(level, |top| top.min(level)));
+        }
+        // A style of a template can have a number of its own.
+        if map.get("numbered") == Some(&Value::Bool(true))
+            && !(self.template && style.is_some())
+            && self.numbered.len() < MOST
+        {
+            self.numbered.push(format!("{path}/numbered"));
+        }
+    }
+}
+
+/// The styles of the document, and those of headings, whose paragraphs are
+/// listed in a table of contents.
+fn listed_styles(doc: &Document) -> BTreeSet<String> {
+    let heading = |name: &str| {
+        name.strip_prefix("heading")
+            .is_some_and(|n| n.is_empty() || n.parse::<u8>().is_ok())
+    };
+    let mut out: BTreeSet<String> = (1..=9).map(|n| format!("heading{n}")).collect();
+    for name in doc.styles.keys() {
+        let mut at = Some(name);
+        for _ in 0..=doc.styles.len() {
+            let Some(name_at) = at else { break };
+            let style = doc.styles.get(name_at);
+            if heading(name_at) || style.is_some_and(|s| s.par.outline_level.is_some()) {
+                out.insert(name.clone());
+                break;
+            }
+            at = style.and_then(|s| s.extends.as_ref());
+        }
+    }
+    out
 }
 
 /// Whether the document or its template numbers the headings.
 fn headings_numbered(doc: &Document) -> bool {
-    let own = doc.styles.get("heading").and_then(|s| s.numbering.as_ref());
-    let styles = doc.template().and_then(|t| t.styles.as_ref());
-    own.is_some()
-        || styles.into_iter().flat_map(|s| s.elements()).any(|style| {
-            let name = style.child("w:name").and_then(|n| n.attr("w:val"));
-            name.is_some_and(|n| n.to_ascii_lowercase().starts_with("heading"))
-                && style
-                    .child("w:pPr")
-                    .is_some_and(|p| p.child("w:numPr").is_some())
-        })
+    if doc
+        .styles
+        .get("heading")
+        .is_some_and(|s| s.numbering.is_some())
+    {
+        return true;
+    }
+    let Some(styles) = doc.template().and_then(|t| t.styles.as_ref()) else {
+        return false;
+    };
+    let value = |e: &Element, name: &str| e.child(name)?.attr("w:val").map(str::to_owned);
+    let known: BTreeMap<&str, &Element> = styles
+        .elements()
+        .filter_map(|e| Some((e.attr("w:styleId")?, e)))
+        .collect();
+    let is_heading = |e: &Element| {
+        value(e, "w:name").is_some_and(|n| n.to_ascii_lowercase().starts_with("heading"))
+    };
+    known.values().filter(|e| is_heading(e)).any(|style| {
+        let mut at = Some(*style);
+        for _ in 0..50 {
+            let Some(e) = at else { break };
+            if e.child("w:pPr")
+                .is_some_and(|p| p.child("w:numPr").is_some())
+            {
+                return true;
+            }
+            at = value(e, "w:basedOn").and_then(|id| known.get(id.as_str()).copied());
+        }
+        false
+    })
 }

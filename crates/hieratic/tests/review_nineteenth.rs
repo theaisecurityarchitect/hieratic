@@ -191,6 +191,24 @@ fn what_has_no_effect_is_told() {
         )
         .is_empty()
     );
+    for listed in [
+        r#"{"type": "paragraph", "outline_level": 1, "text": "a"}"#,
+        r#"{"type": "paragraph", "style": "heading1", "text": "a"}"#,
+    ] {
+        assert!(paths(&format!(r#""content": [{{"type": "toc"}}, {listed}]"#)).is_empty());
+    }
+    for unlisted in [r#""outlined": false"#, r#""level": 4"#] {
+        let content = format!(
+            r#""content": [{{"type": "toc"}}, {{"type": "heading", {unlisted}, "text": "a"}}]"#
+        );
+        assert_eq!(paths(&content), ["/content/0"]);
+    }
+    assert_eq!(
+        paths(
+            r#""page": {"number-align": "right", "numbering": "1", "footer": "x"}, "content": "a""#
+        ),
+        ["/page/number-align"]
+    );
     // A template can number its headings.
     let template = |styles: &str| {
         let json = format!(r#"{{"hieratic": 1, {styles} "content": ["x"]}}"#);
@@ -200,4 +218,64 @@ fn what_has_no_effect_is_told() {
     let told = |o: &Options| hieratic::examine(json.as_bytes(), o).unwrap().len();
     assert_eq!(told(&template("")), 1);
     assert_eq!(told(&template(&format!("{styles},"))), 0);
+}
+
+// The twentieth review, 1
+#[test]
+fn a_section_is_named_in_either_spelling() {
+    let rest =
+        r#""content": [{"type": "section", "page": {"template-section": 1}, "content": "a"}]"#;
+    assert!(all_heads(&on(headers(2, ""), rest).unwrap()).contains("head 1"));
+}
+
+// 2 and 3
+#[test]
+fn a_leader_goes_by_word_s_own_tab_where_others_are_about() {
+    let dots = r#"{"type": "repeat", "content": "."}"#;
+    let plain = format!(r#"["a", {dots}, "b"]"#);
+    let cell = format!(
+        r#"{{"type": "table", "columns": ["4cm"], "style": "T", "rows": [[[["a", {dots}, "b"]]]]}}"#
+    );
+    for (styles, content) in [
+        ("", format!(r#"["Name:\tAda", {dots}, "b"]"#)),
+        (r#""paragraph": {"tabs": [{"at": "3cm"}]}"#, plain.clone()),
+        (r#""paragraph": {"align": "center"}"#, plain.clone()),
+        (r#""T": {"kind": "table", "align": "center"}"#, cell.clone()),
+        (
+            r#""T": {"kind": "table"}, "table": {"indent_end": "1cm"}"#,
+            cell.clone(),
+        ),
+    ] {
+        let json = format!(r#"{{"hieratic": 1, "styles": {{{styles}}}, "content": [{content}]}}"#);
+        let p = common::render(&json);
+        assert_eq!(p.document().descendants("w:ptab").len(), 1, "{json}");
+    }
+    let json = format!(
+        r#"{{"hieratic": 1, "styles": {{"T": {{"kind": "table"}}}}, "content": [{cell}]}}"#
+    );
+    assert!(
+        common::render(&json)
+            .document()
+            .descendants("w:ptab")
+            .is_empty()
+    );
+}
+
+// 4
+#[test]
+fn the_table_grid_of_a_template_stays_in_force() {
+    let p = on(
+        headers(1, ""),
+        r#""styles": {"T": {"kind": "table"}}, "content": [{"type": "table", "style": "T", "rows": [["a"]]}]"#,
+    );
+    let grid = |p: &Package| p.xml("word/styles.xml").clone();
+    let styles = grid(&p.unwrap());
+    let has = |name: &str| {
+        styles
+            .elements()
+            .find(|e| e.child("w:name").and_then(|n| n.attr("w:val")) == Some(name))
+            .cloned()
+    };
+    assert!(has("Table Grid").is_some());
+    assert!(has("T").unwrap().child("w:pPr").is_none());
 }

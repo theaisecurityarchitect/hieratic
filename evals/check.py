@@ -128,8 +128,8 @@ def words_of(e):
 def number(text):
     """The number in a cell such as "£2,400.00", or None. A sign before three
     digits at the end parts thousands, before two the pence."""
-    digits = re.sub(r"[^\d.,\s'’-]", "", text).strip()
-    digits = re.sub(r"[\s'’]", "", digits)
+    text = re.sub(r"(?i)\b(pounds?|sterling|euros?)\b|[.,][-–—]+\s*$", "", text)
+    digits = re.sub(r"[^\d.,-]", "", text)
     if not re.search(r"\d", digits) or re.search(r"[A-Za-z]{4,}", text):
         return None
     cents = re.fullmatch(r"(.*)[.,](\d\d?)", digits)
@@ -200,6 +200,13 @@ class Document:
         e = self.styles.get(self.style_of(p))
         return (val(e, "w:name") or "").lower()
 
+    def is_sentence(self, i):
+        """Whether a paragraph can be a sentence of the text: not a heading,
+        a caption or a part of a table."""
+        p, inside = self.paragraphs[i]
+        style = self.style_name(p)
+        return len(self.texts[i].split()) >= 3 and not inside and not style.startswith(("heading", "caption", "toc", "title"))
+
     def list_of(self, p):
         """Which list a paragraph is in, its level and the kind of number."""
         props = [p.find(W + "pPr")] + [s.find(W + "pPr") for s in self.chain(self.style_of(p))]
@@ -235,6 +242,8 @@ def squeeze(text):
 
 
 def fits(cell, wanted):
+    if wanted == "#":
+        return number(cell) is not None
     if isinstance(wanted, (int, float)):
         return number(cell) == wanted
     return squeeze(wanted) in squeeze(cell)
@@ -280,10 +289,15 @@ def faults(task, path):
             start = heads[at][0]
             end = heads[at + 1][0] if at + 1 < len(heads) else len(d.texts)
             say(d.list_of(d.paragraphs[start][0]), f"the chapter {word!r} has no number")
-            say(any(len(t.split()) >= 3 for t in d.texts[start + 1 : end]), f"the chapter {word!r} has no text")
+            say(any(d.is_sentence(i) for i in range(start + 1, end)), f"the chapter {word!r} has no text")
         front = d.paragraphs[: heads[0][0]] if heads else []
         say(
-            any(words_of(p) and not d.style_name(p).startswith("toc") for p, _ in front),
+            any(
+                words_of(p)
+                and not d.style_name(p).startswith("toc")
+                and not re.fullmatch(r"(table of )?contents", words_of(p).lower())
+                for p, _ in front
+            ),
             "there is no title in front of the chapters",
         )
     if "fields" in task:
@@ -358,9 +372,10 @@ def table_faults(d, table, wanted):
 
 
 def step_faults(d, wanted):
-    items = [(d.list_of(p), t) for (p, _), t in zip(d.paragraphs, d.texts)]
-    items = [(where, t) for where, t in items if where]
+    items = [(d.list_of(p) or (None, 0, "text"), t) for (p, _), t in zip(d.paragraphs, d.texts) if t]
     steps = [i for i, ((_, level, kind), _) in enumerate(items) if kind == "decimal" and level == 0]
+    # Where the text goes on, the points of a step have ended.
+    ends = [i for i, ((_, _, kind), _) in enumerate(items) if kind == "text"]
     out = []
     if len(steps) != wanted["count"]:
         out.append(f"numbered steps: {len(steps)}, wanted are {wanted['count']}")
@@ -368,6 +383,8 @@ def step_faults(d, wanted):
     for i, ((_, _, kind), text) in enumerate(items):
         if kind == "bullet":
             step = max((s for s in steps if s < i), default=None)
+            if step is not None and any(step < end < i for end in ends):
+                step = None
             below.setdefault(step, []).append(text)
     if not any(
         step is not None
@@ -403,7 +420,7 @@ def chart_faults(d, wanted):
         if not drawn or not all((e.get("descr") or "").strip() for e in drawn):
             out.append("the chart has no description")
         place = next((i for i, (p, _) in enumerate(d.paragraphs) if p.find(f".//{name('wp:docPr')}") is not None), 0)
-        if not any(len(t.split()) >= 2 for t in d.texts[place + 1 :]):
+        if not any(d.is_sentence(i) for i in range(place + 1, len(d.texts))):
             out.append("there is no sentence below the chart")
         return out
     return ["there is no chart"]
@@ -441,11 +458,14 @@ def arrow_faults(d, wanted):
 def section_faults(d, wanted):
     """Which way the pages lie on which the words stand."""
     out = []
-    for word, landscape in wanted:
+    for word, landscape, *cell in wanted:
         found = False
         for sect, start, end in d.sections:
             size = sect.find(W + "pgSz")
-            if size is None or not any(squeeze(word) in squeeze(t) for t in d.texts[start:end]):
+            texts = d.texts[start:end]
+            if cell:
+                texts = [t for t, (_, inside) in zip(texts, d.paragraphs[start:end]) if inside]
+            if size is None or not any(squeeze(word) in squeeze(t) for t in texts):
                 continue
             wide = int(size.get(W + "w", 0)) > int(size.get(W + "h", 0))
             found |= wide == landscape

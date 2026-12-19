@@ -1378,9 +1378,6 @@ fn length(s: &str) -> Option<(f64, bool)> {
 /// letter would become a part of the command's name, and nothing at all would
 /// let what follows belong to what is in front.
 pub fn as_one<'t>(before: &str, text: &'t str) -> Cow<'t, str> {
-    if text.is_empty() {
-        return "{}".into();
-    }
     let before = before.trim_end();
     let start = before
         .trim_end_matches('*')
@@ -1391,6 +1388,9 @@ pub fn as_one<'t>(before: &str, text: &'t str) -> Cow<'t, str> {
         .unwrap_or_default();
     if let Some(bracket) = bracket(command, text) {
         return bracket.into();
+    }
+    if text.is_empty() {
+        return "{}".into();
     }
     // A sign between two parts keeps the room around it.
     let sign = |c: char| !c.is_alphanumeric();
@@ -1437,6 +1437,8 @@ fn bracket<'t>(command: &str, text: &'t str) -> Option<&'t str> {
     }
     Some(match text {
         "(" | ")" | "[" | "]" | "|" | "/" | "." | "<" | ">" => text,
+        // A dot stands for none.
+        "" => ".",
         "{" => "\\{",
         "}" => "\\}",
         "‖" => "\\|",
@@ -1620,6 +1622,7 @@ mod tests {
             ("\\operatorname", "f o", "{f o}"),
             ("\\text", "+", "{+}"),
             ("\\left", "{", "\\{"),
+            ("\\left", "", "."),
             ("\\left", "⌊", "\\lfloor "),
             ("\\big", "(", "("),
             ("\\textcolor", "#ff0000", "{#ff0000}"),

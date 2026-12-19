@@ -176,7 +176,9 @@ impl Styles {
             def.next = resolve(&def.next);
         }
         set_stripes(&mut defs, template.and_then(|t| t.styles.as_ref()));
-        spread_tables(&mut defs);
+        spread_tables(&mut defs, |id| {
+            template.is_some_and(|t| t.style_ids.contains(id))
+        });
         Self {
             defs,
             ids,
@@ -745,11 +747,12 @@ fn set_stripes(defs: &mut [Def], template: Option<&crate::xml::Element>) {
 
 /// Says in each table style what it takes over of the one it builds on: how
 /// its paragraphs are set, and that its header is bold. Word looks there
-/// itself, but LibreOffice does not.
-fn spread_tables(defs: &mut [Def]) {
+/// itself, but LibreOffice does not. What a template has stays as it is
+/// there, so `theirs` are left to Word.
+fn spread_tables(defs: &mut [Def], theirs: impl Fn(&str) -> bool) {
     let known: BTreeMap<String, (Option<String>, ParProps, TextProps)> = defs
         .iter()
-        .filter(|d| d.kind == StyleKind::Table)
+        .filter(|d| d.kind == StyleKind::Table && !theirs(&d.id))
         .map(|d| {
             let grid = d.id == "TableGrid";
             let par = if grid {

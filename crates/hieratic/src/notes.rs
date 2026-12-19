@@ -193,8 +193,9 @@ impl CleanSvg {
             }
             let other = match key.rsplit(':').next() {
                 Some("href" | "src") => self.bitmap(value),
-                _ if key == "style" => self.remarks(value),
-                _ => None,
+                Some("id" | "class") => None,
+                // Most say how it looks, in the words of style sheets.
+                _ => self.remarks(value),
             };
             let value = xml::escape(other.as_deref().unwrap_or(value));
             let _ = write!(self.out, " {key}=\"{value}\"");
@@ -204,12 +205,17 @@ impl CleanSvg {
         } else {
             self.out.push('>');
             let chooses = e.name.rsplit(':').next() == Some("switch");
-            // A remark can lie in several pieces of text.
-            let sheet = (e.name.rsplit(':').next() == Some("style")
-                && e.elements().next().is_none())
-            .then(|| self.remarks(&e.text()))
-            .flatten();
-            if let Some(sheet) = sheet {
+            // A remark can lie in several pieces of text. Elements in a
+            // style sheet are no part of it.
+            if e.name.rsplit(':').next() == Some("style") {
+                let mut sheet = String::new();
+                for child in &e.children {
+                    match child {
+                        Node::Text(text) => sheet.push_str(text),
+                        Node::Element(_) => self.changed = true,
+                    }
+                }
+                let sheet = self.remarks(&sheet).unwrap_or(sheet);
                 self.out.push_str(&escape_text(&sheet));
                 let _ = write!(self.out, "</{}>", e.name);
                 scopes.truncate(before);
@@ -310,10 +316,12 @@ fn without_remarks(sheet: &str) -> Option<String> {
             }
             None if matches!(c, '"' | '\'') => quote = Some(c),
             None if rest.starts_with("/*") => {
-                found = true;
-                // It parts two words, as a space does.
-                out.push(' ');
-                rest = rest[2..].find("*/").map_or("", |end| &rest[end + 4..]);
+                // An empty one stays: it parts two words, and a space would
+                // mean something.
+                out.push_str("/**/");
+                let end = rest[2..].find("*/");
+                found |= end != Some(0);
+                rest = end.map_or("", |end| &rest[end + 4..]);
                 continue;
             }
             None => {
@@ -528,20 +536,30 @@ fn gif(data: &[u8]) -> Option<Vec<u8>> {
                 let name = data.get(at + 3..at + 14);
                 let repeats = matches!(name, Some(b"NETSCAPE2.0" | b"ANIMEXTS1.0"));
                 let next = blocks(at + 2)?;
-                // Each of these is of a fixed length; more blocks behind it
-                // are passed over.
-                let size = match label {
-                    0xF9 => 8,
-                    0xFF if repeats => 19,
-                    _ => 0,
-                };
-                if size > 0 && next - at > size {
-                    out.extend_from_slice(data.get(at..at + size - 1)?);
-                    out.push(0);
-                    at = next;
-                    continue;
+                // How long it is shown; how often it is played, and what
+                // was said of the memory for it. Other blocks are notes.
+                let mut part = data.get(at..at + 2)?.to_vec();
+                let mut block = at + 2;
+                while block + 1 < next {
+                    let one = data.get(block..block + 1 + usize::from(data[block]))?;
+                    let first = block == at + 2;
+                    let known = match (label, one) {
+                        (0xF9, [4, ..]) => first,
+                        (0xFF, [11, ..]) => first && repeats,
+                        (0xFF, [3, 1, ..] | [5, 2, ..]) => !first && repeats,
+                        _ => false,
+                    };
+                    if known {
+                        part.extend_from_slice(one);
+                    }
+                    block += one.len();
                 }
-                (next, size > 0)
+                if part.len() > 2 {
+                    out.extend_from_slice(&part);
+                    out.push(0);
+                }
+                at = next;
+                continue;
             }
             // Some programs fill up with zeros.
             0 => {
@@ -741,14 +759,14 @@ mod tests {
 
     #[test]
     fn remarks_in_style_sheets_go() {
-        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><style><![CDATA[/* GPS */ .a{fill:red}/*GPS]]>GPS*/.b::after{content:"/*kept*/"} .c{fill:url(#a/*kept)} </style><rect style="/*GPS*/fill:blue" class="a"/></svg>"##;
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><style><![CDATA[/* GPS */ .a{fill:red}/*GPS]]>GPS*/.b::after{content:"/*kept*/"} .c{fill:url(#a/*kept)} </style><rect style="/*GPS*/fill:blue" stroke="/*GPS*/red" class="a"/><style>/*GPS<title>x</title>GPS*/.a/*GPS*/.c{x:y}</style></svg>"##;
         let clean = String::from_utf8(without_notes(svg.as_bytes()).unwrap()).unwrap();
         assert!(!clean.contains("GPS"), "{clean}");
         for kept in [
             ".a{fill:red}",
             "\"/*kept*/\"",
             "url(#a/*kept)",
-            "style=\" fill:blue\"",
+            "style=\"/**/fill:blue\"",
         ] {
             assert!(clean.contains(kept), "{kept}: {clean}");
         }

@@ -76,9 +76,10 @@ warning: /content/0/numbered: has no effect: the headings of this document are n
 ```
 
 There is a warning for `"numbered": true` where headings are not numbered, a
-table of contents without any headings, `column_gutter` and `column_rule` on
+table of contents without headings it could list, `column_gutter` and `column_rule` on
 a page with one column, and `number_align` without `numbering`. With
-`--json` they stand in `warnings`.
+`--json` they stand in `warnings`. Changes to a file (`edit`) give none, and
+about what can come from a template nothing is said.
 
 ## The document
 
@@ -2288,10 +2289,11 @@ same text on the same pages, but shows some things in another way:
 - Line numbers run through the whole document and not only through the
   sections that ask for them.
 - A watermark is larger.
-- `repeat` fills the line where an ordinary tab can do it: in a paragraph,
-  a cell or a header on the left, without an indent and with one such place
-  on a line. Elsewhere Word's own tab is used, which LibreOffice does not
-  align.
+- `repeat` does not fill the line where Word's own tab for it has to be
+  used. Hieratic writes an ordinary one where that does the same: in plain
+  paragraphs, cells, headers and footers without a template, on the left,
+  without an indent, tab stops or other tabs, and with one such place on a
+  line.
 
 Apple Pages has not been tried.
 

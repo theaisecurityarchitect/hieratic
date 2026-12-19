@@ -2621,7 +2621,7 @@ impl Template {
             let used = i == 0
                 || wanted.is_some_and(|w| u32::try_from(number).is_ok_and(|n| w.contains(&n)));
             if !used {
-                section.fault = Some("the document did not name it when it was read".into());
+                section.fault = Some("it was not read, since nothing named it".into());
                 done.push(section);
                 continue;
             }

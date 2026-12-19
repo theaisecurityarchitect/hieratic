@@ -7959,7 +7959,7 @@ fn named_sections(document: &Value) -> std::collections::BTreeSet<u32> {
             Value::Array(list) => stack.extend(list),
             Value::Object(map) => {
                 for (key, v) in map {
-                    if key == "template_section"
+                    if key.replace('-', "_") == "template_section"
                         && let Some(n) = v.as_f64()
                         && (1.0..=1e6).contains(&n)
                     {

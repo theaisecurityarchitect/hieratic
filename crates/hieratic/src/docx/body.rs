@@ -1781,10 +1781,12 @@ impl<'a> Body<'a> {
                 && p.hanging_indent.is_none()
                 && matches!(p.alignment(), None | Some(HAlign::Left | HAlign::Start))
         };
-        let styled = ["normal", key].iter().all(|k| {
-            doc.styles
-                .get(*k)
-                .is_none_or(|s| plain(&s.par) && s.props.dir.is_none() && s.extends.is_none())
+        // The style of the paragraph, and in a cell that of the table.
+        let styled = doc.styles.iter().all(|(name, s)| {
+            let table = name == "table" || s.kind == Some(crate::model::StyleKind::Table);
+            let own = ["normal", "paragraph", key].contains(&name.as_str());
+            !(own || cx.cell && table)
+                || plain(&s.par) && s.props.dir.is_none() && (table || s.extends.is_none())
         });
         let wide = cx.cell || cx.avail == self.section.text && cx.avail == self.section.column;
         if doc.template().is_some()
@@ -1810,9 +1812,10 @@ impl<'a> Body<'a> {
         if margin {
             // The stops the style has for pages of the document.
             let width = doc.page.text_width();
-            tabs.push(stop(width / 2, TabAlign::Clear, Leader::None));
-            if width != cx.avail {
-                tabs.push(stop(width, TabAlign::Clear, Leader::None));
+            for at in [width / 2, width] {
+                if at != cx.avail {
+                    tabs.push(stop(at, TabAlign::Clear, Leader::None));
+                }
             }
         }
         Some(tabs)
@@ -4969,16 +4972,14 @@ fn is_anchor(p: &Par) -> bool {
         || matches!(p.text.0.as_slice(), [Inl::Group(group)] if group.spec.place.floats())
 }
 
-/// Stands for the number of a watermark shape until the header it is in
-/// is known to be a new one.
-/// It holds a character that text never has once it is written, so it
-/// cannot be met in what the document says.
 /// What fills the lines of a text, if every line has at most one place that
 /// is filled, all in the same way, and no other tab.
 fn only_leader(text: &[Inl]) -> Option<Leader> {
     fn walk(text: &[Inl], free: &mut bool, found: &mut Option<Leader>) -> bool {
         text.iter().all(|inl| match inl {
-            Inl::Text(_) | Inl::PageNumber | Inl::PageCount => true,
+            // A tab or a new line can be written into a text as well.
+            Inl::Text(t) => !t.contains(['\t', '\n', '\r']),
+            Inl::PageNumber | Inl::PageCount => true,
             Inl::Linebreak => {
                 *free = true;
                 true
@@ -4995,6 +4996,10 @@ fn only_leader(text: &[Inl]) -> Option<Leader> {
     walk(text, &mut true, &mut found).then_some(found).flatten()
 }
 
+/// Stands for the number of a watermark shape until the header it is in
+/// is known to be a new one.
+/// It holds a character that text never has once it is written, so it
+/// cannot be met in what the document says.
 const WATERMARK_ID: &str = "\u{0}watermark\u{0}";
 
 /// How wide a text is, in heights of its letters. A rough measure: the
