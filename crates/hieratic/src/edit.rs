@@ -614,7 +614,7 @@ fn strip_tag(e: &mut Element, last: bool) -> bool {
 
 /// What nodes weigh: how many there are, and about how many bytes they
 /// take when written.
-fn weigh(nodes: &[Node]) -> (usize, usize) {
+pub(crate) fn weigh(nodes: &[Node]) -> (usize, usize) {
     let (mut n, mut bytes) = (0usize, 0usize);
     let mut stack: Vec<&Node> = nodes.iter().collect();
     while let Some(node) = stack.pop() {
@@ -2824,7 +2824,14 @@ pub fn inspect(archive: &[u8], bounds: &EditLimits) -> Result<Value, Vec<Trouble
             join_everywhere(&mut story.root);
         }
     }
-    Ok(crate::places::describe(&opened.stories, &opened.styles))
+    // What is only looked at and never changed is not described: a change
+    // could not name it.
+    crate::places::describe(
+        &opened.stories[..opened.live],
+        &opened.styles,
+        bounds.deadline,
+    )
+    .ok_or_else(|| vec![Trouble::new("reading the file takes too long")])
 }
 
 /// Changes a Word file as `job` says and gives back the new file.
@@ -2845,7 +2852,7 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     };
     // Text that is put in may take as much room as the data may.
     let room = bounds.max_bytes.min(64 << 20);
-    let mut places = Places::new(bounds.max_nodes, room);
+    let mut places = Places::new(bounds.max_nodes, room, bounds.deadline);
     let counts = job.steps.iter().any(|(step, _)| step.counts());
     if counts && let Some(document) = stories.first_mut() {
         places.mark(&mut document.root);

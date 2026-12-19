@@ -197,18 +197,39 @@ impl Decimal {
         if other.mantissa == 0 {
             return Err(MathError::DivisionByZero);
         }
-        // a/10^sa / (b/10^sb) = a * 10^(sb + MAX) / b / 10^(sa + MAX)
-        let numerator = self
+        self.long_division(other).ok_or(MathError::Overflow)
+    }
+
+    /// Divides digit by digit, as by hand, so that only a result that is
+    /// too large is too large, not a step on the way to it.
+    fn long_division(self, other: Self) -> Option<Self> {
+        let power = |n: u32| 10u128.checked_pow(n);
+        let common = self.scale.min(other.scale);
+        let above = self
             .mantissa
-            .checked_mul(pow10(other.scale + MAX_SCALE).ok_or(MathError::Overflow)?)
-            .ok_or(MathError::Overflow)?;
-        let mantissa = div_round(numerator, other.mantissa).ok_or(MathError::Overflow)?;
+            .unsigned_abs()
+            .checked_mul(power(other.scale - common)?)?;
+        let below = other
+            .mantissa
+            .unsigned_abs()
+            .checked_mul(power(self.scale - common)?)?;
+        let mut digits = above.checked_div(below)?;
+        let mut rest = above.checked_rem(below)?;
+        for _ in 0..MAX_SCALE {
+            rest = rest.checked_mul(10)?;
+            digits = digits.checked_mul(10)?.checked_add(rest / below)?;
+            rest %= below;
+        }
+        if rest >= below - rest {
+            digits = digits.checked_add(1)?;
+        }
+        let size = i128::try_from(digits).ok()?;
+        let negative = self.is_negative() != other.is_negative();
         Self {
-            mantissa,
-            scale: self.scale + MAX_SCALE,
+            mantissa: if negative { -size } else { size },
+            scale: MAX_SCALE,
         }
         .limited()
-        .ok_or(MathError::Overflow)
     }
 
     /// Rounded to a number of decimal places, half away from zero.
@@ -688,6 +709,16 @@ impl Locale {
         self.number(rounded, places)
     }
 
+    /// Whether a text can stand for a currency: a code such as `EUR`, or a
+    /// sign such as `€` or `Fr.`.
+    pub fn is_currency(text: &str) -> bool {
+        let sign = |c: char| {
+            c.is_alphabetic()
+                || matches!(c, '$' | '\u{a2}'..='\u{a5}' | '\u{e3f}' | '\u{20a0}'..='\u{20cf}')
+        };
+        text.len() <= 8 && text.starts_with(sign) && text.chars().all(|c| sign(c) || c == '.')
+    }
+
     /// An amount of money. `currency` is an ISO code such as `EUR`; known
     /// codes are written as their sign.
     pub fn currency(&self, value: Decimal, currency: &str, places: Option<u32>) -> String {
@@ -704,11 +735,13 @@ impl Locale {
             "JPY" => "\u{a5}",
             "INR" => "\u{20b9}",
             "CHF" => "CHF",
+            // A code is written in capitals, however it was given.
+            _ if code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase()) => &code,
             _ => currency,
         };
         let number = self.number(value, places.unwrap_or(default_places));
         // A sign of letters is always set apart from the number.
-        let letters = sign.chars().all(char::is_alphabetic);
+        let letters = sign.ends_with(|c: char| c.is_alphabetic() || c == '.');
         if self.currency_first {
             let (minus, digits) = match number.strip_prefix('\u{2212}') {
                 Some(rest) => ("\u{2212}", rest),

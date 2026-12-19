@@ -564,15 +564,28 @@ impl From<String> for Fail {
     }
 }
 
+/// A name that holds for a while: a loop value, a parameter, a calculated
+/// value.
+struct Named<'a> {
+    name: String,
+    value: Cow<'a, Value>,
+    /// Whether the document itself wrote the value down, and not the data.
+    own: bool,
+}
+
 struct Expander<'a> {
     data: &'a Value,
     components: Option<&'a Map<String, Value>>,
     locale: Locale,
     limits: &'a DataLimits,
-    scope: Vec<(String, Cow<'a, Value>)>,
+    scope: Vec<Named<'a>>,
     /// Where the innermost component's variables begin: outer loop
     /// variables are not visible inside a component.
     scope_floor: usize,
+    /// Whether what is filled in is handed to a component.
+    handing: bool,
+    /// Whether an element of the data was among what was handed over.
+    foreign: bool,
     using: Vec<String>,
     nodes: usize,
     bytes: usize,
@@ -599,6 +612,8 @@ impl<'a> Expander<'a> {
             limits,
             scope: Vec::new(),
             scope_floor: 0,
+            handing: false,
+            foreign: false,
             using: Vec::new(),
             nodes: 0,
             bytes: 0,
@@ -618,6 +633,9 @@ impl<'a> Expander<'a> {
                 message: message.into(),
                 hint,
             });
+        } else {
+            // Enough to correct; what follows is no longer looked at.
+            self.stopped = true;
         }
     }
 
@@ -707,11 +725,29 @@ impl<'a> Expander<'a> {
 
     // ---- looking up
 
+    /// The loop value, parameter or calculated value with this name.
+    fn named(&self, name: &str) -> Option<&Named<'a>> {
+        self.scope[self.scope_floor..]
+            .iter()
+            .rev()
+            .find(|n| n.name == name)
+    }
+
+    /// Whether an expression picks a value that the document itself wrote
+    /// down, such as the content handed to a component.
+    fn written_here(&self, src: &str) -> bool {
+        match parse(src) {
+            Ok((Expr::Path(segs), _)) => match segs.first() {
+                Some(Seg::Key(name)) => self.named(name).is_some_and(|n| n.own),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     fn root(&self, name: &str) -> Option<Cow<'a, Value>> {
-        for (key, value) in self.scope[self.scope_floor..].iter().rev() {
-            if key == name {
-                return Some(value.clone());
-            }
+        if let Some(named) = self.named(name) {
+            return Some(named.value.clone());
         }
         self.data.get(name).map(Cow::Borrowed)
     }
@@ -719,7 +755,7 @@ impl<'a> Expander<'a> {
     fn known_names(&self) -> Vec<&str> {
         let mut names: Vec<&str> = self.scope[self.scope_floor..]
             .iter()
-            .map(|(k, _)| k.as_str())
+            .map(|n| n.name.as_str())
             .collect();
         if let Value::Object(o) = self.data {
             names.extend(o.keys().map(String::as_str));
@@ -1144,6 +1180,11 @@ impl<'a> Expander<'a> {
         }
         Ok(match filter.name.as_str() {
             "default" => {
+                if filter.args.is_empty() {
+                    return Err(Fail::Other(
+                        "default needs the value that stands in, as in \"| default:'none'\"".into(),
+                    ));
+                }
                 if matches!(value, Val::Null) || matches!(&value, Val::Str(s) if s.is_empty()) {
                     match filter.args.first() {
                         Some(Tok::Num(n)) => Val::Num(*n),
@@ -1168,8 +1209,10 @@ impl<'a> Expander<'a> {
                         "currency needs a code, as in \"| currency:EUR\"".into(),
                     ));
                 };
-                if code.len() > 8 {
-                    return Err(Fail::Other("that is not a currency code".into()));
+                if !Locale::is_currency(&code) {
+                    return Err(Fail::Other(format!(
+                        "{code:?} is not a currency; write its code, as in \"| currency:EUR\""
+                    )));
                 }
                 text(self.locale.currency(n, &code, arg_number(1)?))
             }
@@ -1261,7 +1304,22 @@ impl<'a> Expander<'a> {
             && !inner.contains("}}")
         {
             return match self.evaluate(inner) {
-                Ok((value, _)) => value.into_json(),
+                Ok((value, _)) => {
+                    let value = value.into_json();
+                    if holds_element(&value) && !self.written_here(inner) {
+                        // On the way to a component it may still be a
+                        // value that is picked apart there.
+                        if !self.handing {
+                            self.error(
+                                "the data brings an element here, and data only brings texts, numbers, lists and the like into a document",
+                                Some("name the value that is meant, as in {{customer.name}}; elements are written in the document itself, with \"each\" for lists".into()),
+                            );
+                            return Value::Null;
+                        }
+                        self.foreign = true;
+                    }
+                    value
+                }
                 Err(fail) => {
                     self.report(fail);
                     Value::Null
@@ -1505,24 +1563,43 @@ impl<'a> Expander<'a> {
             self.body("empty", map.get("empty"), out);
             return;
         }
+        let own = self.written_here(source);
         for (i, entry) in entries.into_iter().enumerate() {
             if self.stopped {
                 return;
             }
+            // A round costs something also if it gives nothing.
+            if let Err(fail) = self.spend(4) {
+                self.report(fail);
+                self.stopped = true;
+                return;
+            }
             let before = self.scope.len();
             let kept = self.kept;
-            self.scope.push((name.to_owned(), entry));
+            self.scope.push(Named {
+                name: name.to_owned(),
+                value: entry,
+                own,
+            });
             if let Some(index) = index {
-                self.scope
-                    .push((index.to_owned(), Cow::Owned(Value::from(i as u64 + 1))));
+                self.scope.push(Named {
+                    name: index.to_owned(),
+                    value: Cow::Owned(Value::from(i as u64 + 1)),
+                    own: false,
+                });
             }
             let mut failed = false;
             for (key, expr) in &lets {
+                let own = self.written_here(expr);
                 let value = self.at("let", |e| {
                     e.at(key, |e| e.evaluate(expr).and_then(|(v, _)| e.keep(v)))
                 });
                 match value {
-                    Ok(value) => self.scope.push(((*key).clone(), Cow::Owned(value))),
+                    Ok(value) => self.scope.push(Named {
+                        name: (*key).clone(),
+                        value: Cow::Owned(value),
+                        own,
+                    }),
                     Err(fail) => {
                         self.at("let", |e| e.at(key, |e| e.report(fail)));
                         failed = true;
@@ -1562,6 +1639,12 @@ impl<'a> Expander<'a> {
     }
 
     fn component(&mut self, map: &'a Map<String, Value>, out: &mut Vec<Value>) {
+        // A use costs something also if it gives nothing, or an error.
+        if let Err(fail) = self.spend(8) {
+            self.report(fail);
+            self.stopped = true;
+            return;
+        }
         self.known_keys(map, &["component", "with"]);
         let Some(Value::String(name)) = map.get("component") else {
             self.error(
@@ -1598,7 +1681,7 @@ impl<'a> Expander<'a> {
         };
         let has_param = |key: &str| params.is_some_and(|p| p.contains_key(key));
         // What the caller hands over is filled in where the caller stands.
-        let mut given: Vec<(String, Cow<'a, Value>)> = Vec::new();
+        let mut given: Vec<Named<'a>> = Vec::new();
         match map.get("with") {
             None | Some(Value::Null) => {}
             Some(Value::Object(with)) => {
@@ -1618,8 +1701,16 @@ impl<'a> Expander<'a> {
                         });
                         continue;
                     }
+                    let handing = std::mem::replace(&mut self.handing, true);
+                    let foreign = std::mem::replace(&mut self.foreign, false);
                     let filled = self.at("with", |e| e.at(key, |e| e.value(value)));
-                    given.push((key.clone(), Cow::Owned(filled)));
+                    given.push(Named {
+                        name: key.clone(),
+                        value: Cow::Owned(filled),
+                        own: !self.foreign,
+                    });
+                    self.handing = handing;
+                    self.foreign |= foreign;
                 }
             }
             Some(_) => {
@@ -1633,8 +1724,12 @@ impl<'a> Expander<'a> {
         let before = self.scope.len();
         self.scope_floor = before;
         for (key, default) in params.into_iter().flatten() {
-            if !given.iter().any(|(k, _)| k == key) {
-                self.scope.push((key.clone(), Cow::Borrowed(default)));
+            if !given.iter().any(|n| n.name == *key) {
+                self.scope.push(Named {
+                    name: key.clone(),
+                    value: Cow::Borrowed(default),
+                    own: true,
+                });
             }
         }
         self.scope.extend(given);
@@ -1646,6 +1741,15 @@ impl<'a> Expander<'a> {
         self.using.pop();
         self.scope.truncate(before);
         self.scope_floor = floor;
+    }
+}
+
+/// Whether a value is or holds an element: an object that says its type.
+fn holds_element(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => o.contains_key("type") || o.values().any(holds_element),
+        Value::Array(a) => a.iter().any(holds_element),
+        _ => false,
     }
 }
 
@@ -1981,7 +2085,11 @@ impl<'a> Scope<'a> {
 
     /// Gives a value a name until [`Self::leave`] takes it back.
     pub fn name(&mut self, name: &str, value: Cow<'a, Value>) {
-        self.expander.scope.push((name.to_owned(), value));
+        self.expander.scope.push(Named {
+            name: name.to_owned(),
+            value,
+            own: false,
+        });
     }
 
     /// Takes back the names given since there were `depth` of them.

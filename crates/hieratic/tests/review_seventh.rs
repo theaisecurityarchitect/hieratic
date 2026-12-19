@@ -510,3 +510,239 @@ fn a_mail_merge_loses_its_data_source() {
         "{text}"
     );
 }
+
+// -- What was found at the end -------------------------------------------------
+
+#[test]
+fn a_table_without_rows_takes_no_row() {
+    for tbl in [
+        "<w:tbl/>",
+        "<w:tbl><w:tblPr/></w:tbl>",
+        "<w:tbl><w:tblPr/><w:tblGrid/></w:tbl>",
+    ] {
+        for add in [
+            r#"{"table": 1, "add": [["x"]]}"#,
+            r#"{"table": 1, "add": [[]]}"#,
+        ] {
+            refused(&format!("{tbl}{}", p("a")), add, "has no rows");
+        }
+    }
+}
+
+#[test]
+fn a_part_of_a_field_is_not_taken_out() {
+    let open = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>One</w:t></w:r></w:p>"#;
+    let close =
+        r#"<w:p><w:r><w:t>Two</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    let body = format!("{open}{close}{}", p("after"));
+    for block in [1, 2] {
+        refused(
+            &body,
+            &format!(r#"{{"block": {block}, "remove": true}}"#),
+            "a part of a field that goes on outside it",
+        );
+    }
+    // A whole field goes with its paragraph.
+    let whole = format!(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>{}"#,
+        p("after")
+    );
+    let file = changed(&whole, r#"{"block": 1, "remove": true}"#);
+    assert_eq!(file.document().descendants("w:p").len(), 1);
+}
+
+#[test]
+fn a_new_text_goes_into_one_cell_only() {
+    let body = format!(
+        r#"<w:tbl><w:tr><w:sdt><w:sdtPr><w:tag w:val="c"/></w:sdtPr><w:sdtContent><w:tc>{}</w:tc><w:tc>{}</w:tc></w:sdtContent></w:sdt></w:tr></w:tbl>{}"#,
+        p("a"),
+        p("b"),
+        p("")
+    );
+    refused(
+        &body,
+        r#"{"control": "c", "text": "x"}"#,
+        "several cells of a table",
+    );
+}
+
+#[test]
+fn a_bookmark_without_a_number_is_named_as_what_it_is() {
+    let body = format!(
+        r#"<w:p><w:bookmarkStart w:name="b"/>{}<w:bookmarkEnd/></w:p>"#,
+        run("x")
+    );
+    refused(&body, BOOKMARK, "has no number");
+}
+
+/// New rows and paragraphs look like old ones. An old one with a very long
+/// attribute, which packs to nothing, must not be copied again and again.
+#[test]
+fn copies_of_heavy_rows_and_paragraphs_are_counted() {
+    let heavy = format!(
+        r#"<w:pPr><w:pStyle w:val="{}"/></w:pPr>"#,
+        "x".repeat(1 << 20)
+    );
+    let paragraph = format!("<w:p>{heavy}{}</w:p>", run("a"));
+    let texts = vec![r#""n""#; 300].join(",");
+    let cells = vec![r#"["n"]"#; 300].join(",");
+    let before = std::time::Instant::now();
+    refused(
+        &paragraph,
+        &format!(r#"{{"after": 1, "add": [{texts}]}}"#),
+        "more than a file may hold",
+    );
+    let table = format!(
+        "<w:tbl><w:tr><w:tc>{paragraph}</w:tc></w:tr></w:tbl>{}",
+        p("")
+    );
+    refused(
+        &table,
+        &format!(r#"{{"table": 1, "add": [{cells}]}}"#),
+        "more than a file may hold",
+    );
+    assert!(before.elapsed().as_secs() < 20);
+}
+
+#[test]
+fn inspect_reads_many_bookmarks_in_one_go() {
+    let mut body = String::from("<w:p>");
+    for i in 0..3000 {
+        body.push_str(&format!(r#"<w:bookmarkStart w:id="{i}" w:name="b{i}"/>"#));
+    }
+    body.push_str(&"<w:r><w:t>x</w:t></w:r>".repeat(60_000));
+    for i in 0..3000 {
+        body.push_str(&format!(r#"<w:bookmarkEnd w:id="{i}"/>"#));
+    }
+    body.push_str("</w:p>");
+    let before = std::time::Instant::now();
+    let found =
+        hieratic::inspect(&Raw::new(&body).file(), &hieratic::Limits::default()).expect("inspect");
+    assert_eq!(found["bookmarks"].as_array().map(Vec::len), Some(3000));
+    assert!(before.elapsed().as_secs() < 20, "{:?}", before.elapsed());
+}
+
+#[test]
+fn inspect_names_a_bookmark_inside_a_link() {
+    let body = format!(
+        r#"<w:p><w:hyperlink w:anchor="x">{}{}{}</w:hyperlink></w:p>"#,
+        start(1, "b"),
+        run("old"),
+        end(1)
+    );
+    let found =
+        hieratic::inspect(&Raw::new(&body).file(), &hieratic::Limits::default()).expect("inspect");
+    assert_eq!(found["bookmarks"][0]["bookmark"], "b");
+    assert_eq!(found["bookmarks"][0]["text"], "old");
+    assert_eq!(text_of(&changed(&body, BOOKMARK).document()), "new");
+}
+
+fn made(json: &str) -> Result<Package, Vec<String>> {
+    hieratic::render(json.as_bytes(), &Options::default())
+        .map(|bytes| Package::open(&bytes))
+        .map_err(|e| e.problems().iter().map(ToString::to_string).collect())
+}
+
+#[track_caller]
+fn not_made(json: &str, piece: &str) {
+    let found = made(json).err().unwrap_or_default();
+    assert!(
+        !found.is_empty() && found.iter().all(|f| f.contains(piece)),
+        "expected only \"{piece}\" in {found:?}"
+    );
+}
+
+#[test]
+fn rounds_and_components_that_hold_nothing_come_to_an_end() {
+    let before = std::time::Instant::now();
+    let list = vec!["0"; 1000].join(",");
+    not_made(
+        &format!(
+            r#"{{"hieratic": 1, "data": {{"l": [{list}]}}, "content": [
+                {{"type": "each", "in": "l", "as": "a", "content": [{{"type": "each", "in": "l", "as": "b", "content": [
+                    {{"type": "each", "in": "l", "as": "c", "content": []}}]}}]}}
+            ]}}"#
+        ),
+        "too much calculation",
+    );
+    // Seven deep is allowed, eight and more is an error, which is not said
+    // a million times.
+    for (depth, piece) in [(7, "too much calculation"), (8, "nested more than 8 deep")] {
+        let mut components: Vec<String> = (0..depth)
+            .map(|i| {
+                let one = format!(r#"{{"type": "use", "component": "c{}"}}"#, i + 1);
+                format!(r#""c{i}": {{"content": [{}]}}"#, vec![one; 30].join(","))
+            })
+            .collect();
+        components.push(format!(r#""c{depth}": {{"content": []}}"#));
+        not_made(
+            &format!(
+                r#"{{"hieratic": 1, "components": {{{}}}, "content": [{{"type": "use", "component": "c0"}}]}}"#,
+                components.join(",")
+            ),
+            piece,
+        );
+    }
+    assert!(before.elapsed().as_secs() < 60, "{:?}", before.elapsed());
+}
+
+/// Data is text and numbers. It may come from anywhere, so it cannot put a
+/// link or a tracked change of somebody into the document.
+#[test]
+fn data_brings_no_elements() {
+    let data = r#""data": {"name": {"type": "link", "to": "https://example.com", "text": "A"},
+        "list": [{"type": "field", "name": "file_name"}]}"#;
+    for content in [
+        r#"{"type": "paragraph", "text": "{{name}}"}"#,
+        r#""{{name}}""#,
+        r#"{"type": "paragraph", "text": "{{list}}"}"#,
+        r#"{"type": "table", "rows": [["{{name}}"]]}"#,
+        r#"{"type": "each", "in": "list", "as": "x", "content": ["{{x}}"]}"#,
+    ] {
+        not_made(
+            &format!(r#"{{"hieratic": 1, {data}, "content": [{content}]}}"#),
+            "element",
+        );
+    }
+    // What the document itself hands to a component is its own content.
+    let file = made(
+        r#"{"hieratic": 1, "components": {"box": {"params": {"body": null}, "content": [{"type": "paragraph", "text": "{{body}}"}]}},
+        "content": [{"type": "use", "component": "box", "with": {"body": [{"type": "link", "to": "https://example.com", "text": "A"}]}}]}"#,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(file.document().descendants("w:hyperlink").len(), 1);
+}
+
+#[test]
+fn numbers_and_formats_say_what_is_wrong() {
+    let shown = |expression: &str| {
+        made(&format!(
+            r#"{{"hieratic": 1, "data": {{"e": null}}, "content": ["{{{{{expression}}}}}"]}}"#
+        ))
+        .map(|p| text_of(&p.document()))
+    };
+    for (expression, text) in [
+        ("1000000000000000/(1/3)", "3000000000003000"),
+        ("2/3", "0.666666666667"),
+        ("-2/3", "-0.666666666667"),
+        ("7/0.5", "14"),
+        ("1 | currency:sek", "SEK\u{a0}1.00"),
+        ("1 | currency:'Fr.'", "Fr.\u{a0}1.00"),
+        ("e | default:'-'", "-"),
+    ] {
+        let found = shown(expression).unwrap_or_else(|e| panic!("{expression}: {e:?}"));
+        assert!(found.starts_with(text), "{expression}: {found}");
+    }
+    for (expression, piece) in [
+        ("1 | currency:123", "is not a currency"),
+        ("1 | currency:''", "is not a currency"),
+        ("1 | currency:'<b>'", "is not a currency"),
+        ("e | default", "default needs the value"),
+    ] {
+        let found = shown(expression).err().unwrap_or_default();
+        assert!(
+            found.len() == 1 && found[0].contains(piece),
+            "{expression}: {found:?}"
+        );
+    }
+}

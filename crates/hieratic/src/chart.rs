@@ -212,12 +212,7 @@ impl ValueFormat {
             "percent" if args.len() <= 1 => Ok(Self::Percent(places(args.first())?)),
             "currency" if args.len() <= 2 => {
                 let code = args.first().copied().unwrap_or_default();
-                let fine = !code.is_empty()
-                    && code.chars().count() <= 8
-                    && code
-                        .chars()
-                        .all(|c| c.is_alphabetic() || "$€£¥₹₽₺₩₪฿₫₴₦".contains(c));
-                if !fine {
+                if !Locale::is_currency(code) {
                     return Err((
                         "a currency needs its code".into(),
                         Some("write \"currency:EUR\"".into()),

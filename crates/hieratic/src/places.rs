@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use crate::edit::{Trouble, count_nodes, empty, find_tags, new_text, shorten, text_of};
+use crate::edit::{Trouble, empty, find_tags, new_text, shorten, text_of, weigh};
 use crate::xml::{Element, Node};
 
 /// The number of a block, on the block.
@@ -394,6 +394,19 @@ fn in_place_of(old: &[&Element], new: Option<Node>) -> Vec<Node> {
 
 /// What stands in the way of taking something out, if anything.
 fn held_by_others(e: &Element) -> Option<&'static str> {
+    // Every field that begins in it ends in it.
+    let mut open = 0usize;
+    for mark in e.descendants("w:fldChar") {
+        match mark.attr("w:fldCharType") {
+            Some("begin") => open += 1,
+            Some("end") if open > 0 => open -= 1,
+            _ if open > 0 => {}
+            _ => return Some("a part of a field"),
+        }
+    }
+    if open > 0 {
+        return Some("a part of a field");
+    }
     let mut starts = BTreeSet::new();
     let mut ends = BTreeSet::new();
     let mut stack = vec![e];
@@ -817,16 +830,19 @@ pub(crate) struct Places {
     bytes: usize,
     /// Whether a block was taken out.
     removed: bool,
+    /// When the work must be done.
+    deadline: Option<std::time::Instant>,
 }
 
 impl Places {
-    pub fn new(nodes: usize, bytes: usize) -> Self {
+    pub fn new(nodes: usize, bytes: usize, deadline: Option<std::time::Instant>) -> Self {
         Self {
             blocks: 0,
             tables: 0,
             nodes,
             bytes,
             removed: false,
+            deadline,
         }
     }
 
@@ -871,6 +887,19 @@ impl Places {
         Ok(())
     }
 
+    /// Takes what something new weighs, with the look it copied, from the
+    /// nodes and bytes that are left.
+    fn charge_for(new: &Node, room: &mut (usize, usize)) -> Result<(), Trouble> {
+        let (nodes, bytes) = weigh(std::slice::from_ref(new));
+        match (room.0.checked_sub(nodes), room.1.checked_sub(bytes)) {
+            (Some(nodes), Some(bytes)) => {
+                *room = (nodes, bytes);
+                Ok(())
+            }
+            _ => Err(Trouble::new("the changes add more than a file may hold")),
+        }
+    }
+
     /// The way to the one element that carries a number.
     fn marked(
         &self,
@@ -880,6 +909,14 @@ impl Places {
         what: &str,
         total: usize,
     ) -> Result<Vec<usize>, Trouble> {
+        // One change can look up many places, each of them through the
+        // whole text.
+        if self
+            .deadline
+            .is_some_and(|d| std::time::Instant::now() >= d)
+        {
+            return Err(Trouble::new("changing the file takes too long"));
+        }
         let mut out = Vec::new();
         find(e, key, &number.to_string(), &mut Vec::new(), &mut out);
         match out.len() {
@@ -1058,6 +1095,7 @@ impl Places {
             }
             Step::AddBlocks { after, paragraphs } => {
                 let mut new = Vec::with_capacity(paragraphs.len());
+                let mut room = (self.nodes, self.bytes);
                 let anchor = match after {
                     Some(n) if *n > 0 => {
                         Some(self.marked(body, BLOCK, *n, "block", self.blocks)?)
@@ -1086,12 +1124,11 @@ impl Places {
                     let mut p = paragraph_like(model, text);
                     let number = after.unwrap_or(usize::MAX);
                     set_attr(&mut p, AFTER, number.to_string());
-                    new.push(Node::Element(p));
+                    let p = Node::Element(p);
+                    Self::charge_for(&p, &mut room)?;
+                    new.push(p);
                 }
-                self.charge(
-                    count_nodes(&new),
-                    paragraphs.iter().map(|(t, _)| t.len()).sum(),
-                )?;
+                (self.nodes, self.bytes) = room;
                 let (list, to) = match (&anchor, after) {
                     (Some(path), Some(n)) => {
                         let (list, i) = slot(body, path).ok_or_else(lost)?;
@@ -1218,6 +1255,12 @@ impl Places {
                 let tbl = at(body, &table_path).ok_or_else(lost)?;
                 let mut all = Vec::new();
                 rows(tbl, &mut all);
+                if all.is_empty() {
+                    return Err(Trouble::hint(
+                        format!("table {table} has no rows"),
+                        "there is no row a new one could look like; make the table in Word",
+                    ));
+                }
                 // The row the new ones go behind, as its place among
                 // the rows.
                 let anchor = match after {
@@ -1249,7 +1292,7 @@ impl Places {
                     .iter()
                     .skip(from + usize::from(anchor.is_some()))
                     .find(|r| r.name == "w:tr");
-                let above = all[..=from.min(all.len().saturating_sub(1))]
+                let above = all[..(from + 1).min(all.len())]
                     .iter()
                     .rev()
                     .find(|r| r.name == "w:tr");
@@ -1268,6 +1311,7 @@ impl Places {
                     _ => Vec::new(),
                 };
                 let mut new = Vec::with_capacity(new_rows.len());
+                let mut room = (self.nodes, self.bytes);
                 let number = after.unwrap_or(usize::MAX);
                 for texts in new_rows {
                     let mut row = row_like(model, texts).map_err(|have| {
@@ -1288,9 +1332,10 @@ impl Places {
                         )
                     })?;
                     set_attr(&mut row, AFTER, number.to_string());
-                    new.push(Node::Element(row));
+                    let row = Node::Element(row);
+                    Self::charge_for(&row, &mut room)?;
+                    new.push(row);
                 }
-                let bytes = new_rows.iter().flatten().flatten().map(String::len).sum();
                 // Where the rows go, as the way to the row before them.
                 let place = match (after, anchor) {
                     (Some(0), _) => all
@@ -1300,7 +1345,7 @@ impl Places {
                     (_, Some(i)) => all[i].attr(ROW).map(|n| (n.to_owned(), false)),
                     _ => None,
                 };
-                self.charge(count_nodes(&new), bytes)?;
+                (self.nodes, self.bytes) = room;
                 let Some((row_number, before)) = place else {
                     return Err(Trouble::new(format!("table {table} has no rows")));
                 };
@@ -1483,6 +1528,23 @@ fn not_for_text(root: &Element, path: &[usize]) -> Option<&'static str> {
     None
 }
 
+/// Whether an element in a paragraph holds runs as the paragraph does.
+fn keeps_runs(name: &str) -> bool {
+    matches!(
+        name,
+        "w:sdt"
+            | "w:sdtContent"
+            | "w:customXml"
+            | "w:smartTag"
+            | "w:hyperlink"
+            | "w:ins"
+            | "w:moveTo"
+            | "w:bdo"
+            | "w:dir"
+            | "w:fldSimple"
+    )
+}
+
 /// Whether a place stands among the runs of a paragraph, and not among
 /// paragraphs, rows or cells.
 fn among_runs(root: &Element, path: &[usize]) -> bool {
@@ -1491,9 +1553,7 @@ fn among_runs(root: &Element, path: &[usize]) -> bool {
     for &i in path {
         inside = match e.name.as_str() {
             "w:p" => true,
-            "w:sdt" | "w:sdtContent" | "w:customXml" | "w:smartTag" | "w:hyperlink" | "w:ins"
-            | "w:moveTo" | "w:bdo" | "w:dir" | "w:fldSimple" => inside,
-            _ => false,
+            name => inside && keeps_runs(name),
         };
         match e.children.get(i).and_then(el) {
             Some(next) => e = next,
@@ -1536,7 +1596,12 @@ fn set_bookmark(root: &mut Element, name: &str, text: &str) -> Result<bool, Trou
             "give the rows new texts: {\"table\": 1, \"row\": 2, \"cells\": [\"…\"]}",
         ));
     }
-    let id = start.attr("w:id").unwrap_or_default().to_owned();
+    let Some(id) = start.attr("w:id").map(str::to_owned) else {
+        return Err(Trouble::hint(
+            format!("the bookmark \"{shown}\" has no number, so its end cannot be found"),
+            "open the file in Word and save it again",
+        ));
+    };
     let Some(end) = list[i + 1..].iter().position(
         |n| matches!(n, Node::Element(e) if e.name == "w:bookmarkEnd" && e.attr("w:id") == Some(id.as_str())),
     ) else {
@@ -1735,6 +1800,7 @@ fn set_control(
                 .unwrap_or(if on { '\u{2612}' } else { '\u{2610}' });
             let font = state
                 .and_then(|s| s.attr("w14:font"))
+                .filter(|f| !f.trim().is_empty() && f.chars().count() <= 64)
                 .unwrap_or("MS Gothic")
                 .to_owned();
             new_text_value = sign.to_string();
@@ -1836,6 +1902,9 @@ fn set_control(
     } else if has(content, "w:tc") {
         let mut found = Vec::new();
         cells_mut(content, &mut found);
+        if found.len() > 1 {
+            return Err(wipes("several cells of a table"));
+        }
         for cell in found {
             set_cell_text(cell, &new_text_value, props_ref).map_err(wipes)?;
         }
@@ -1911,13 +1980,19 @@ fn a(word: &str) -> String {
 
 /// The text of a paragraph, a table cell or anything else, in reading
 /// order. A tab is a tab, a line break a line end; cells and paragraphs
-/// are set apart by a space.
-fn plain(e: &Element, out: &mut String, room: usize) {
-    let mut stack: Vec<&Element> = vec![e];
+/// are set apart by a space. Says whether it came to the end: it stops
+/// after enough text, and after enough pieces without any.
+fn plain(nodes: &[Node], out: &mut String, room: usize) -> bool {
+    const PIECES: usize = 5000;
+    let mut left = PIECES;
+    let first = nodes.len().min(PIECES + 1);
+    let mut stack: Vec<&Element> = nodes[..first].iter().filter_map(el).collect();
+    stack.reverse();
     while let Some(e) = stack.pop() {
-        if out.len() > room {
-            return;
+        if out.len() > room || left == 0 {
+            return false;
         }
+        left -= 1;
         match e.name.as_str() {
             "w:t" => out.push_str(&text_of(e)),
             "w:tab" => out.push('\t'),
@@ -1936,6 +2011,7 @@ fn plain(e: &Element, out: &mut String, room: usize) {
             }
         }
     }
+    first == nodes.len()
 }
 
 fn cut(text: &str) -> String {
@@ -1947,9 +2023,17 @@ fn cut(text: &str) -> String {
 }
 
 fn shown_text(e: &Element) -> String {
+    shown_nodes(&e.children)
+}
+
+fn shown_nodes(nodes: &[Node]) -> String {
     let mut text = String::new();
-    plain(e, &mut text, SHOWN * 8);
-    cut(text.trim())
+    let whole = plain(nodes, &mut text, SHOWN * 8);
+    let mut shown = cut(text.trim());
+    if !whole && !shown.ends_with('…') {
+        shown.push('…');
+    }
+    shown
 }
 
 /// The kind of a part, by what it holds.
@@ -2027,11 +2111,37 @@ fn describe_blocks(
     }
 }
 
-/// What a file holds that changes can name, as JSON.
+/// For the place of each start of a bookmark in a list the place of its
+/// end behind it, if the end is in the same list.
+fn bookmark_ends(list: &[Node]) -> std::collections::BTreeMap<usize, usize> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut next = std::collections::BTreeMap::new();
+    for (i, node) in list.iter().enumerate().rev() {
+        let Some(e) = el(node) else { continue };
+        let id = e.attr("w:id").unwrap_or_default();
+        match e.name.as_str() {
+            "w:bookmarkEnd" => {
+                next.insert(id, i);
+            }
+            "w:bookmarkStart" => {
+                if let Some(end) = next.get(id) {
+                    out.insert(i, *end);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What a file holds that changes can name, as JSON; nothing if it takes
+/// too long.
 pub(crate) fn describe(
     stories: &[Story],
     styles: &std::collections::BTreeMap<String, String>,
-) -> Value {
+    deadline: Option<std::time::Instant>,
+) -> Option<Value> {
+    let mut seen = 0usize;
     let mut blocks = Vec::new();
     let mut tables = Vec::new();
     let (mut block, mut table) = (0, 0);
@@ -2071,9 +2181,44 @@ pub(crate) fn describe(
         if kind == "comments" {
             continue;
         }
-        let mut stack = vec![&story.root];
-        // The end of each bookmark that is open, by its number.
-        while let Some(e) = stack.pop() {
+        let mut stack = vec![(&story.root, false)];
+        while let Some((e, inside)) = stack.pop() {
+            seen += 1;
+            if seen.is_multiple_of(256) && deadline.is_some_and(|d| std::time::Instant::now() >= d)
+            {
+                return None;
+            }
+            let inside = match e.name.as_str() {
+                "w:p" => true,
+                name => inside && keeps_runs(name),
+            };
+            let ends = bookmark_ends(&e.children);
+            for (i, node) in e.children.iter().enumerate() {
+                let Some(start) = el(node) else { continue };
+                let Some(name) = start.attr("w:name") else {
+                    continue;
+                };
+                if start.name != "w:bookmarkStart"
+                    || name.starts_with('_')
+                    || bookmarks.len() >= LISTED
+                {
+                    continue;
+                }
+                let end = ends.get(&i);
+                let mut entry = serde_json::Map::new();
+                entry.insert("bookmark".into(), json!(cut(name)));
+                entry.insert("in".into(), json!(kind));
+                match end {
+                    Some(end) if inside => {
+                        let between = &e.children[i + 1..*end];
+                        entry.insert("text".into(), json!(shown_nodes(between)));
+                    }
+                    _ => {
+                        entry.insert("more_than_one_paragraph".into(), json!(true));
+                    }
+                }
+                bookmarks.push(Value::Object(entry));
+            }
             match e.name.as_str() {
                 "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo" => tracked += 1,
                 "w:p" => {
@@ -2094,39 +2239,6 @@ pub(crate) fn describe(
                                 placeholders.push(raw);
                             }
                         }
-                    }
-                    for (i, node) in e.children.iter().enumerate() {
-                        let Some(start) = el(node) else { continue };
-                        let Some(name) = start.attr("w:name") else {
-                            continue;
-                        };
-                        if start.name != "w:bookmarkStart"
-                            || name.starts_with('_')
-                            || bookmarks.len() >= LISTED
-                        {
-                            continue;
-                        }
-                        let id = start.attr("w:id").unwrap_or_default();
-                        let end = e.children[i + 1..].iter().position(|n| {
-                            matches!(n, Node::Element(c) if c.name == "w:bookmarkEnd" && c.attr("w:id") == Some(id))
-                        });
-                        let mut entry = serde_json::Map::new();
-                        entry.insert("bookmark".into(), json!(cut(name)));
-                        entry.insert("in".into(), json!(kind));
-                        match end {
-                            Some(end) => {
-                                let between = Element {
-                                    name: String::new(),
-                                    attrs: Vec::new(),
-                                    children: e.children[i + 1..i + 1 + end].to_vec(),
-                                };
-                                entry.insert("text".into(), json!(shown_text(&between)));
-                            }
-                            None => {
-                                entry.insert("more_than_one_paragraph".into(), json!(true));
-                            }
-                        }
-                        bookmarks.push(Value::Object(entry));
                     }
                 }
                 "w:sdt" => {
@@ -2177,7 +2289,7 @@ pub(crate) fn describe(
                 }
                 _ => {}
             }
-            let mut inner: Vec<&Element> = e.elements().collect();
+            let mut inner: Vec<(&Element, bool)> = e.elements().map(|c| (c, inside)).collect();
             inner.reverse();
             stack.extend(inner);
         }
@@ -2195,5 +2307,5 @@ pub(crate) fn describe(
     for (name, count) in parts {
         out.insert(name, json!(count));
     }
-    Value::Object(out)
+    Some(Value::Object(out))
 }

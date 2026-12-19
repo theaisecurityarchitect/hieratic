@@ -830,7 +830,9 @@ Write `\\{{` for two braces that are meant as text. A value that does not
 exist is an error, unless a default stands in: `{{ note | default:'' }}`.
 The default is the first format after the value. What the data contains is
 never read as a placeholder, and in a text it is text: it cannot bring an
-element or a field into the document.
+element or a field into the document. A value from the data that looks like
+one, an object with a `type`, is an error where it would stand as content;
+what the document itself hands to a component with `with` may hold elements.
 
 **Calculating.** `+ - * /`, brackets, comparisons (`== != < <= > >=`),
 `and`, `or`, `not`. Numbers are decimal: `0.1 + 0.2` is `0.3`, and rounding
@@ -1077,9 +1079,9 @@ end in the text is a line break, a tab a tab. The text is always text: it
 is not read as a placeholder or as markup. A paragraph, a cell, a bookmark
 or a content control that holds more than text, such as a picture, a link, a
 field, a formula, a symbol, a footnote, a comment, a tracked change, a
-section break or a content control inside it, is not given a new text, because the new text would wipe that out: the
-change is an error that says what is in the way. Use `replace` to exchange
-only the words.
+section break or a content control inside it, is not given a new text,
+because the new text would wipe that out: the change is an error that says
+what is in the way. Use `replace` to exchange only the words.
 
 | Change | What it does |
 | --- | --- |
@@ -1090,7 +1092,7 @@ only the words.
 | `table`, `row`, `remove` | Takes the row out. A table keeps at least one row; cells that were joined with a cell of the row downwards stay joined, and keep its text. |
 | `table`, `add`, `after_row` | New rows, each a list of texts. They go behind row `after_row`, at the start with 0, and at the end without it, and look like the row they follow; behind a heading row, like the row below it. Rows added behind the same row stand in the order of the changes. Where cells are joined downwards over the place, they are joined over the new row too, and its text for them is `null`. |
 | `block`, `text` | Gives a paragraph a new text. A table is changed through its rows. |
-| `block`, `remove` | Takes a paragraph or a table out. A paragraph that ends a section, or that keeps two tables apart, stays: give it an empty text instead. |
+| `block`, `remove` | Takes a paragraph or a table out. A paragraph that ends a section, or that keeps two tables apart, or that holds only a part of a field (as the first and the last line of a table of contents do), stays: give it an empty text instead. |
 | `add`, `after` | New paragraphs: texts, or `{"text": …, "like": n}`. They go behind block `after`, at the start with 0, and at the end without it. A new paragraph looks like the paragraph it follows, or like block `like`: a heading is added by naming a heading. |
 
 The list in `add` may be empty, as it can come from data, and a number may
