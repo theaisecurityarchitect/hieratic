@@ -1758,8 +1758,9 @@ of the look. Two more properties choose among them:
 | `author` | Only the changes of this person, named as `inspect` shows it. An unknown name is an error that lists those there are. |
 | `block` | Only the changes in this block, and the one at its end. |
 
-Notes and comments whose place in the text goes with a change go too, so
-nothing of them is left in the file. In a request with `track_changes`,
+Notes, comments, pictures and charts whose place in the text goes with a
+change go too, here as with every other change, so nothing of them is left in
+the file. In a request with `track_changes`,
 `accept` and `reject` come before the other changes: they settle what the
 file held, not what the request adds.
 

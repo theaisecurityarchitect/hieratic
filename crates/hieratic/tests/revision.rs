@@ -349,6 +349,44 @@ fn what_goes_leaves_nothing_behind() {
 }
 
 #[test]
+fn pictures_and_charts_go_with_the_text() {
+    let chart = |name: &str| {
+        format!(
+            r#"{{"type": "chart", "kind": "column", "categories": ["a"], "series": [{{"name": "{name}", "values": [1]}}]}}"#
+        )
+    };
+    let file = made(&format!(
+        r#"{{"hieratic": 1, "content": [{}, ["x ", {{"type": "link", "to": "https://example.org", "text": "y"}}], {}]}}"#,
+        chart("SECRET"),
+        chart("kept")
+    ));
+    let names = |file: &[u8]| -> Vec<String> {
+        let p = Package::open(file);
+        let parts = p
+            .parts
+            .keys()
+            .filter(|n| n.contains("chart") || n.contains("embeddings"));
+        parts.cloned().collect()
+    };
+    let before = names(&file);
+    let removed = r#""changes": [{"block": 1, "remove": true}, {"block": 2, "remove": true}]"#;
+    let done = edit(&file, removed);
+    let left = names(&done);
+    assert_eq!(left.len() * 2, before.len(), "{before:?} {left:?}");
+    let p = Package::open(&done);
+    let rels = String::from_utf8(p.parts["word/_rels/document.xml.rels"].clone()).unwrap();
+    assert!(
+        !rels.contains("example.org") && !rels.contains("chart1.xml"),
+        "{rels}"
+    );
+    assert!(rels.contains("chart2.xml"));
+    let tracked = edit(&file, &format!(r#""track_changes": true, {removed}"#));
+    assert_eq!(names(&tracked), before);
+    assert_eq!(names(&settled(&tracked, "accept")), left);
+    assert_eq!(names(&settled(&tracked, "reject")), before);
+}
+
+#[test]
 fn a_checkbox_holds_what_its_sign_shows() {
     let file = made(
         r#"{"hieratic": 1, "content": [["a ", {"type": "control", "kind": "checkbox", "tag": "c"}]]}"#,

@@ -3603,6 +3603,7 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     let room = bounds.max_bytes.min(64 << 20);
     let mut places = Places::new(bounds.max_nodes, room, bounds.deadline);
     let signs = signs_of(&stories[..live]);
+    let links = links_of(&stories[..live]);
     let bound = crate::bound::Bound::read(&stories[..live], &files);
     let counts = job.steps.iter().any(|(step, _)| step.counts());
     if counts && let Some(document) = stories.first_mut() {
@@ -3797,6 +3798,10 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
             story.touched |= crate::graft::refresh(&mut story.root, recounted);
         }
     }
+    let links: BTreeSet<(String, String)> = {
+        let left = links_of(&stories[..live]);
+        links.difference(&left).cloned().collect()
+    };
     for story in stories.into_iter().take(live) {
         if story.touched {
             let mut text = String::from(xml::DECLARATION);
@@ -3804,6 +3809,9 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
             changed.insert(story.name, text.into_bytes());
         }
     }
+
+    let gone = leave_no_parts(&links, &files, &mut changed).map_err(one)?;
+    order.retain(|name| !gone.contains(name));
 
     let mut zip = ZipWriter::new();
     zip.max_bytes = bounds.max_bytes;
@@ -3837,6 +3845,141 @@ fn signs_of(stories: &[Story]) -> BTreeSet<(&'static str, String)> {
         }
     }
     out
+}
+
+/// The relationships the texts use, by the name of the part.
+fn links_of(stories: &[Story]) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    for story in stories {
+        let mut stack = vec![&story.root];
+        while let Some(e) = stack.pop() {
+            for (key, value) in &e.attrs {
+                if (key.starts_with("r:") || key == "o:relid") && !value.is_empty() {
+                    out.insert((story.name.clone(), value.clone()));
+                }
+            }
+            stack.extend(e.elements());
+        }
+    }
+    out
+}
+
+/// Takes out the relationships no text uses any more, and gives the names
+/// of the parts that nothing points at then: the pictures and charts of
+/// what was removed. Word would not show them, but they would still be in
+/// the file.
+fn leave_no_parts(
+    lost: &BTreeSet<(String, String)>,
+    files: &BTreeMap<String, Vec<u8>>,
+    changed: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<BTreeSet<String>, Trouble> {
+    let mut gone = BTreeSet::new();
+    if lost.is_empty() {
+        return Ok(gone);
+    }
+    let failed = |_| Trouble::new("the relationships of the file cannot be read");
+    let rels_name = |part: &str| {
+        let (folder, file) = part.rsplit_once('/').unwrap_or(("", part));
+        if folder.is_empty() {
+            format!("_rels/{file}.rels")
+        } else {
+            format!("{folder}/_rels/{file}.rels")
+        }
+    };
+    // Every part that has relationships, with where they lead.
+    let mut all: BTreeMap<String, Element> = BTreeMap::new();
+    for name in files.keys().chain(changed.keys()) {
+        if name.ends_with(".rels") && !all.contains_key(name) {
+            let data = changed.get(name).or_else(|| files.get(name));
+            let root = xml::parse_bytes(data.map_or(&[][..], Vec::as_slice), limits());
+            all.insert(name.clone(), root.map_err(failed)?);
+        }
+    }
+    let leads = |rels: &str, e: &Element| -> Option<String> {
+        if e.attr("TargetMode")
+            .is_some_and(|m| m.eq_ignore_ascii_case("external"))
+        {
+            return None;
+        }
+        // Those of the package itself belong to no part.
+        resolve(&source_of(rels).unwrap_or_default(), e.attr("Target")?)
+    };
+    let mut users: BTreeMap<String, usize> = BTreeMap::new();
+    for (rels, root) in &all {
+        for target in root.elements().filter_map(|e| leads(rels, e)) {
+            *users.entry(target.to_lowercase()).or_default() += 1;
+        }
+    }
+    let mut left: Vec<String> = Vec::new();
+    let mut free = |target: String, left: &mut Vec<String>| {
+        if let Some(count) = users.get_mut(&target.to_lowercase()) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                left.push(target);
+            }
+        }
+    };
+    let mut cut = BTreeSet::new();
+    for (part, id) in lost {
+        let rels = rels_name(part);
+        let Some(root) = all.get_mut(&rels) else {
+            continue;
+        };
+        root.children.retain(|n| match n {
+            Node::Element(e) if e.attr("Id") == Some(id) => {
+                if let Some(target) = leads(&rels, e) {
+                    free(target, &mut left);
+                }
+                cut.insert(rels.clone());
+                false
+            }
+            _ => true,
+        });
+    }
+    while let Some(part) = left.pop() {
+        // Word takes names as the same whatever their case.
+        let Some(name) = files
+            .keys()
+            .chain(changed.keys())
+            .find(|n| n.eq_ignore_ascii_case(&part))
+            .cloned()
+        else {
+            continue;
+        };
+        let rels = rels_name(&name);
+        if let Some(root) = all.remove(&rels) {
+            for target in root.elements().filter_map(|e| leads(&rels, e)) {
+                free(target, &mut left);
+            }
+            cut.remove(&rels);
+            gone.insert(rels);
+        }
+        gone.insert(name);
+    }
+    for rels in cut {
+        if let Some(root) = all.get(&rels) {
+            let mut text = String::from(xml::DECLARATION);
+            root.write(&mut text);
+            changed.insert(rels, text.into_bytes());
+        }
+    }
+    const TYPES: &str = "[Content_Types].xml";
+    if !gone.is_empty()
+        && let Some(data) = changed.get(TYPES).or_else(|| files.get(TYPES))
+    {
+        let mut root = xml::parse_bytes(data, limits()).map_err(failed)?;
+        root.children.retain(|n| match n {
+            Node::Element(e) => !e.attr("PartName").is_some_and(|p| {
+                let p = p.trim().trim_start_matches('/');
+                gone.iter().any(|g| g.eq_ignore_ascii_case(p))
+            }),
+            Node::Text(_) => true,
+        });
+        let mut text = String::from(xml::DECLARATION);
+        root.write(&mut text);
+        changed.insert(TYPES.into(), text.into_bytes());
+    }
+    Ok(gone)
 }
 
 /// Takes out the notes and comments whose sign went with the text it stood
