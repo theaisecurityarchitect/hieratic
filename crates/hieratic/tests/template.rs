@@ -830,3 +830,140 @@ fn bullets_drawn_from_pictures_come_along() {
     let media = p.parts.keys().filter(|n| n.starts_with("word/media/"));
     assert_eq!(media.count(), 1);
 }
+
+/// A template with a cover on its side, a part with two columns and the
+/// usual pages.
+fn three_sections(change: impl Fn(&str, &str) -> Option<String>) -> Vec<u8> {
+    let json = r##"{"hieratic": 1, "page": {"margin": "30mm", "header": "usual head", "footer": "usual foot"},
+      "content": [
+        {"type": "section", "content": "a", "page": {"landscape": true, "margin": "10mm",
+            "header": [], "footer": [], "first_header": ["first ", {"type": "image", "src": "logo.png", "height": "9mm"}],
+            "first_footer": "first foot"}},
+        {"type": "section", "content": "b", "page": {"columns": 2, "header": "columns head"}},
+        {"type": "paragraph", "text": "c"}]}"##;
+    let mut files = Files::new();
+    files.insert("logo.png", solid_png(20, 10, [0, 0, 0, 255]));
+    let options = Options {
+        files,
+        ..Options::default()
+    };
+    let made = hieratic::render(json.as_bytes(), &options).unwrap_or_else(|e| panic!("{e}"));
+    changed(&made, change)
+}
+
+/// What the headers and footers of each section say, by their kind.
+fn heads(p: &Package) -> Vec<Vec<String>> {
+    let rels = p.xml("word/_rels/document.xml.rels");
+    let document = p.document();
+    let mut out = Vec::new();
+    for sect in document.descendants("w:sectPr") {
+        let mut here = Vec::new();
+        for e in sect.elements().filter(|e| e.name.ends_with("Reference")) {
+            let id = e.attr("r:id");
+            let rel = rels.elements().find(|r| r.attr("Id") == id).unwrap();
+            let part = p.xml(&format!("word/{}", rel.attr("Target").unwrap()));
+            here.push(format!(
+                "{} {}: {}",
+                e.attr("w:type").unwrap(),
+                e.name
+                    .trim_start_matches("w:")
+                    .trim_end_matches("Reference"),
+                common::text_of(&part)
+            ));
+        }
+        out.push(here);
+    }
+    out
+}
+
+#[test]
+fn any_section_of_a_template_can_be_used() {
+    let same = |_: &str, text: &str| Some(text.to_owned());
+    let content = r#""page": {"watermark": "DRAFT"}, "content": [
+        {"type": "section", "cover": true, "page": {"template_section": 1}, "content": "cover"},
+        {"type": "paragraph", "text": "usual"},
+        {"type": "section", "page": {"template_section": 2, "footer": "own"}, "content": "columns"},
+        {"type": "paragraph", "text": "usual again"}]"#;
+    let p = render_on(three_sections(same), content);
+    let all = heads(&p);
+    assert_eq!(all.len(), 4, "{all:?}");
+    assert!(
+        all[0].contains(&"first header: first ".to_owned()),
+        "{all:?}"
+    );
+    assert!(
+        all[0].contains(&"first footer: first foot".to_owned()),
+        "{all:?}"
+    );
+    assert!(!all[0].iter().any(|t| t.contains("usual")), "{all:?}");
+    for usual in [&all[1], &all[3]] {
+        assert!(
+            usual.contains(&"default header: usual head".to_owned()),
+            "{all:?}"
+        );
+        assert!(
+            usual.contains(&"default footer: usual foot".to_owned()),
+            "{all:?}"
+        );
+    }
+    assert!(
+        all[2].contains(&"default header: columns head".to_owned()),
+        "{all:?}"
+    );
+    assert!(
+        all[2].contains(&"default footer: own".to_owned()),
+        "{all:?}"
+    );
+    let document = p.document();
+    let sects = document.descendants("w:sectPr");
+    let paper = |i: usize| sects[i].child("w:pgSz").unwrap().attr("w:orient");
+    assert_eq!((paper(0), paper(1)), (Some("landscape"), None));
+    let columns = |i: usize| {
+        sects[i]
+            .child("w:cols")
+            .and_then(|c| c.attr("w:num").map(str::to_owned))
+    };
+    assert_eq!(columns(2).as_deref(), Some("2"));
+    assert_ne!(columns(3).as_deref(), Some("2"));
+    // The word behind the text is that of the document, but not on the cover.
+    let marked = p.parts.iter().filter(|(name, data)| {
+        name.starts_with("word/header") && String::from_utf8_lossy(data).contains("DRAFT")
+    });
+    assert_eq!(marked.count(), 2);
+
+    // For the whole document.
+    let p = render_on(
+        three_sections(same),
+        &format!(r#""page": {{"template_section": 2}}, {CONTENT}"#),
+    );
+    assert!(heads(&p)[0].contains(&"default header: columns head".to_owned()));
+}
+
+#[test]
+fn sections_that_are_not_there_are_named() {
+    let same = |_: &str, text: &str| Some(text.to_owned());
+    let with = |n: &str| format!(r#""page": {{"template_section": {n}}}, {CONTENT}"#);
+    for n in ["0", "4", "4294967295"] {
+        one_problem(three_sections(same), &with(n), "has 3 sections");
+    }
+    one_problem(letterhead(), &with("2"), "only one section");
+    let alone = format!(r#"{{"hieratic": 1, {}}}"#, with("1"));
+    let error = hieratic::render(alone.as_bytes(), &Options::default()).unwrap_err();
+    assert!(error.to_string().contains("no template"), "{error}");
+    // What is wrong with a section counts when it is asked for.
+    let spoiled = |name: &str, text: &str| {
+        Some(
+            if name.starts_with("word/header") && text.contains("columns head") {
+                "<w:ftr/>".to_owned()
+            } else {
+                text.to_owned()
+            },
+        )
+    };
+    assert!(problems_on(three_sections(spoiled), CONTENT).is_empty());
+    one_problem(
+        three_sections(spoiled),
+        &with("2"),
+        "section 2 of the template cannot be used",
+    );
+}

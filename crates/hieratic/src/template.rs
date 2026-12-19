@@ -19,7 +19,9 @@ use crate::zip::{self, ZipLimits};
 /// The most bytes a template may have, packed.
 pub const MAX_TEMPLATE_BYTES: usize = 32 << 20;
 /// The most headers and footers taken from a template.
-const MAX_MARGIN_PARTS: usize = 6;
+const MAX_MARGIN_PARTS: usize = 60;
+/// The most sections of a template that can be named.
+const MAX_TEMPLATE_SECTIONS: usize = 100;
 /// The most styles a template may have.
 const MAX_TEMPLATE_STYLES: usize = 5000;
 /// The most pictures the headers, footers and theme of a template hold.
@@ -457,6 +459,10 @@ pub enum Pages {
     Even,
 }
 
+/// What stands in the headers (`true`) and footers, by the pages they are
+/// for.
+pub type Slots<T> = BTreeMap<(bool, Pages), T>;
+
 impl Pages {
     /// The word Word uses.
     pub fn word(self) -> &'static str {
@@ -473,8 +479,6 @@ impl Pages {
 pub struct Margin {
     /// Whether it is a header.
     pub header: bool,
-    /// The pages it is for.
-    pub pages: Pages,
     /// The part, as XML.
     pub xml: String,
     /// Where in `xml` the content starts, behind the first tag.
@@ -529,19 +533,35 @@ pub struct Template {
     pub stored_fonts: Vec<crate::font::Font>,
     /// The settings.
     pub settings: Option<Element>,
-    /// The page setup of the last section.
-    pub page: PageSetup,
-    /// Whether the first page has a header and footer of its own.
-    pub title_page: bool,
+    /// The last section, which is used if nothing is said.
+    pub last: TemplateSection,
+    /// The sections that can be named, from the first on.
+    pub sections: Vec<TemplateSection>,
+    /// How many sections there are.
+    pub section_count: usize,
     /// Whether even pages have headers and footers of their own.
     pub even_pages: bool,
-    /// The headers and footers of the last section.
+    /// The headers and footers of the sections.
     pub margins: Vec<Margin>,
     /// The pictures of headers, footers and theme.
     pub media: Vec<Media>,
 }
 
 impl Eq for Template {}
+
+/// A section of a template.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TemplateSection {
+    /// The page setup.
+    pub page: PageSetup,
+    /// Whether its first page has a header and footer of its own.
+    pub title_page: bool,
+    /// Its headers (`true`) and footers, by the pages they are for: their
+    /// places in [`Template::margins`].
+    pub margins: Slots<usize>,
+    /// Why it cannot be used.
+    pub fault: Option<String>,
+}
 
 /// A list style of a template.
 #[derive(Debug, Clone, PartialEq)]
@@ -2444,8 +2464,8 @@ impl Template {
         }
 
         // The page: that of the last section, which is the one new text
-        // in Word would be written in. Its headers and footers: a section
-        // that names none has those of the section before it.
+        // in Word would be written in, unless another is asked for. A
+        // section that names no header has the one of the section before it.
         let mut sections: Vec<&Element> = Vec::new();
         if let Some(body) = document.child("w:body") {
             let mut stack = vec![body];
@@ -2458,8 +2478,11 @@ impl Template {
                 stack.extend(kids.into_iter().rev());
             }
         }
-        let mut slots: BTreeMap<(bool, Pages), &Element> = BTreeMap::new();
-        for sect in &sections {
+        // What each section shows, by the names of the parts.
+        let mut slots: Slots<String> = BTreeMap::new();
+        let mut shown: Vec<(TemplateSection, Slots<String>)> = Vec::new();
+        let count = sections.len();
+        for (i, sect) in sections.into_iter().enumerate() {
             let mut here: BTreeSet<(bool, Pages)> = BTreeSet::new();
             for reference in sect.elements() {
                 let header = match reference.name.as_str() {
@@ -2474,71 +2497,76 @@ impl Template {
                 };
                 // Of two for the same pages in one section the first
                 // counts.
-                if here.insert((header, pages)) {
-                    slots.insert((header, pages), reference);
-                }
-            }
-        }
-        let mut next_id = FIRST_TEMPLATE_ID;
-        if let Some(sect) = sections.last() {
-            out.page = page_setup(sect);
-            out.title_page = sect.child("w:titlePg").is_some_and(on);
-            for ((header, pages), reference) in slots {
-                if out.margins.len() >= MAX_MARGIN_PARTS {
+                if !here.insert((header, pages)) {
                     continue;
                 }
                 let id = reference.attr("r:id").unwrap_or_default();
-                let Some(part) = main_rels
+                let part = main_rels
                     .iter()
                     .find(|r| r.id == id && !r.external)
                     .and_then(|r| resolve(&main, &r.target))
-                else {
-                    continue;
+                    .filter(|part| files.contains_key(part));
+                match part {
+                    Some(part) => slots.insert((header, pages), part),
+                    None => slots.remove(&(header, pages)),
                 };
-                let Some(mut root) = parse(&part)? else {
-                    continue;
+            }
+            if i < MAX_TEMPLATE_SECTIONS || i + 1 == count {
+                let section = TemplateSection {
+                    page: page_setup(sect),
+                    title_page: sect.child("w:titlePg").is_some_and(on),
+                    ..TemplateSection::default()
                 };
-                let what = if header { "a header" } else { "a footer" };
-                expect_root(&root, if header { "w:hdr" } else { "w:ftr" }, what)?;
-                declare(&mut root, what)?;
-                // A part ends with a paragraph.
-                if root.elements().next().is_none() {
-                    root.children.push(Node::Element(Element {
-                        name: "w:p".into(),
-                        ..Element::default()
-                    }));
-                }
-                check_fields(&root, what)?;
-                rename_styles(&mut root, &renames);
-                renumber(&mut root, &mut next_id);
-                free_controls(&mut root);
-                drop_packed_copies(&mut root);
-                let links = out.links(&files, &part, what, true, &mut seen)?;
-                check_uses(&root, &links, what)?;
-                let mut text = String::from(xml::DECLARATION);
-                // Where the content starts: behind the first tag, which
-                // is the tag of the root written without its content.
-                let mut start = String::new();
-                Element {
-                    name: root.name.clone(),
-                    attrs: root.attrs.clone(),
-                    ..Element::default()
-                }
-                .write(&mut start);
-                let body_at = text.len() + start.len() - 1;
-                root.write(&mut text);
-                if text.as_bytes().get(body_at - 1) != Some(&b'>') {
-                    return Err(format!("{what} of the template cannot be read"));
-                }
-                out.margins.push(Margin {
-                    header,
-                    pages,
-                    xml: text,
-                    body_at,
-                    links,
-                });
+                shown.push((section, slots.clone()));
             }
         }
+        // The last section first: it is the one that is used if nothing is
+        // said, so it must fit. What is wrong with another one counts when
+        // that one is asked for.
+        let mut next_id = FIRST_TEMPLATE_ID;
+        let mut read: BTreeMap<(bool, String), Result<usize, String>> = BTreeMap::new();
+        let mut done: Vec<TemplateSection> = Vec::new();
+        for (i, (mut section, slots)) in shown.into_iter().rev().enumerate() {
+            for ((header, pages), part) in slots {
+                let key = (header, part);
+                if !read.contains_key(&key) {
+                    let found = if read.len() >= MAX_MARGIN_PARTS {
+                        Err(format!(
+                            "the template has more than {MAX_MARGIN_PARTS} headers and footers"
+                        ))
+                    } else {
+                        parse(&key.1).and_then(|root| {
+                            let root = root.unwrap_or_default();
+                            out.take_margin(
+                                &files,
+                                &key.1,
+                                header,
+                                root,
+                                &renames,
+                                &mut next_id,
+                                &mut seen,
+                            )
+                        })
+                    };
+                    read.insert(key.clone(), found);
+                }
+                match &read[&key] {
+                    Ok(index) => {
+                        section.margins.insert((header, pages), *index);
+                    }
+                    Err(message) if i == 0 => return Err(message.clone()),
+                    Err(message) => section.fault = Some(message.clone()),
+                }
+            }
+            done.push(section);
+        }
+        done.reverse();
+        out.section_count = count;
+        if let Some(last) = done.last() {
+            out.last = last.clone();
+        }
+        done.truncate(MAX_TEMPLATE_SECTIONS);
+        out.sections = done;
         Ok((out, document, Around::default()))
     }
 
@@ -2598,11 +2626,83 @@ impl Template {
             })
     }
 
-    /// The header or footer for these pages.
-    pub fn margin(&self, header: bool, pages: Pages) -> Option<usize> {
-        self.margins
-            .iter()
-            .position(|m| m.header == header && m.pages == pages)
+    /// A section by its number, beginning with 1, or the last one.
+    pub fn section(&self, number: Option<u32>) -> &TemplateSection {
+        number
+            .and_then(|n| self.sections.get((n as usize).checked_sub(1)?))
+            .unwrap_or(&self.last)
+    }
+
+    /// What is wrong with the number of a section, if anything is.
+    pub fn section_fault(&self, number: u32) -> Option<String> {
+        let place = (number as usize).checked_sub(1);
+        match place.and_then(|i| self.sections.get(i)) {
+            Some(section) => section
+                .fault
+                .as_ref()
+                .map(|fault| format!("section {number} of the template cannot be used: {fault}")),
+            None if place.is_some_and(|i| i < self.section_count) => Some(format!(
+                "only the first {MAX_TEMPLATE_SECTIONS} sections of a template can be named"
+            )),
+            None => Some(match self.section_count {
+                0 => "the template has no sections".to_owned(),
+                1 => "the template has only one section".to_owned(),
+                n => format!("the template has {n} sections, counted from 1"),
+            }),
+        }
+    }
+
+    /// Takes over a header or footer: its place among those that were.
+    #[allow(clippy::too_many_arguments)]
+    fn take_margin(
+        &mut self,
+        files: &BTreeMap<String, Vec<u8>>,
+        part: &str,
+        header: bool,
+        mut root: Element,
+        renames: &BTreeMap<String, String>,
+        next_id: &mut u32,
+        seen: &mut BTreeMap<String, usize>,
+    ) -> Result<usize, String> {
+        let what = if header { "a header" } else { "a footer" };
+        expect_root(&root, if header { "w:hdr" } else { "w:ftr" }, what)?;
+        declare(&mut root, what)?;
+        // A part ends with a paragraph.
+        if root.elements().next().is_none() {
+            root.children.push(Node::Element(Element {
+                name: "w:p".into(),
+                ..Element::default()
+            }));
+        }
+        check_fields(&root, what)?;
+        rename_styles(&mut root, renames);
+        renumber(&mut root, next_id);
+        free_controls(&mut root);
+        drop_packed_copies(&mut root);
+        let links = self.links(files, part, what, true, seen)?;
+        check_uses(&root, &links, what)?;
+        let mut text = String::from(xml::DECLARATION);
+        // Where the content starts: behind the first tag, which is the tag
+        // of the root written without its content.
+        let mut start = String::new();
+        Element {
+            name: root.name.clone(),
+            attrs: root.attrs.clone(),
+            ..Element::default()
+        }
+        .write(&mut start);
+        let body_at = text.len() + start.len() - 1;
+        root.write(&mut text);
+        if text.as_bytes().get(body_at - 1) != Some(&b'>') {
+            return Err(format!("{what} of the template cannot be read"));
+        }
+        self.margins.push(Margin {
+            header,
+            xml: text,
+            body_at,
+            links,
+        });
+        Ok(self.margins.len() - 1)
     }
 
     /// The pictures a file has as bullets: the number of each, and the element

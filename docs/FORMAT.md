@@ -1227,6 +1227,7 @@ first page of the document alone.
 | `background` | What is drawn behind every page, see [Backgrounds](#backgrounds). An empty array in a section takes it away there. |
 | `valign` | Where the text stands between top and bottom: `"top"`, `"middle"`, `"bottom"`. |
 | `start` | For sections: `"page"`, `"continuous"`, `"even"`, `"odd"`, `"column"`. |
+| `template_section` | Which section of the template gives the page setup, headers and footers, counted from 1; see [Templates](#templates). |
 
 The styles `header` and `footer` have a centred tab stop in the middle and a
 right tab stop at the right margin, as in Word:
@@ -1438,6 +1439,15 @@ library. The document is written into it:
   first section. A watermark of the document is set into them. A footer of
   the template also stands in the place of the footer that `page.numbering`
   would write by itself.
+- **Other sections.** `"template_section": 1` in `page`, at the document or
+  at a section, takes the first section of the template in place of the last
+  one, and so on up to 100. A section that names one has nothing of the `page`
+  of the document but its watermark and background (a cover not even these),
+  and starts with the first page of that section if it has one of its own:
+
+  ```json
+  {"type": "section", "cover": true, "page": {"template_section": 1}, "content": "Annual report"}
+  ```
 - **Lists.** The list definitions of the template stay, so that its styles
   can use them, also those whose bullets are pictures (up to 50 such
   pictures); the lists of the document are added behind them. Its list
@@ -1447,7 +1457,9 @@ library. The document is written into it:
   the compatibility mode, the language of the theme fonts, decimal sign.
 
 What stays behind: the text of the template, its macros, comments, document
-properties, protection, and everything else that is not named above.
+properties, protection, and everything else that is not named above. A
+template with SmartArt or another embedded object in a header or footer is
+refused.
 
 With a template the looks are the template's. `theme`, text and paragraph
 properties at the document (all but `lang`), and `styles` that would change

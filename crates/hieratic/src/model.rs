@@ -5156,6 +5156,8 @@ object! {
         pub background: Option<Layer>,
         /// Where the section starts. Only for sections.
         pub start: Option<SectionStart>,
+        /// The section of the template, counted from 1, whose page setup, headers and footers are used. The last one by default. Only with "template".
+        pub template_section: Option<u32>,
     }
 }
 
@@ -5193,7 +5195,8 @@ impl PageSetup {
             fill,
             watermark,
             background,
-            start
+            start,
+            template_section
         );
         // A paper size in a section replaces a width and height from the
         // document, and the other way round.
@@ -7995,6 +7998,8 @@ impl Document {
         }
         if let Some(template) = cx.template.clone() {
             doc.with_template(&template, map, cx);
+        } else {
+            cx.key("page", |cx| doc.check_template_section(&doc.page, cx));
         }
         if map.contains_key("hieratic") && doc.hieratic != FORMAT_VERSION {
             cx.key("hieratic", |cx| {
@@ -8096,7 +8101,7 @@ impl Document {
     fn draw_diagrams(&self, cx: &mut Cx) {
         let of = |p: &PageSetup| (p.text_width(), p.text_height());
         let sections = self.content.0.iter().filter_map(|b| match b {
-            Block::Section(s) => Some(of(&self.page.merged(&s.page))),
+            Block::Section(s) => Some(of(&self.section_page(s))),
             _ => None,
         });
         // New content for a file stands in its pages and cells.
@@ -8421,6 +8426,40 @@ impl Document {
         }
     }
 
+    /// The page setup of a section. One that names a section of the
+    /// template has the page of that, and of the document what lies behind
+    /// the text; the others have the page of the document.
+    pub(crate) fn section_page(&self, s: &Section) -> PageSetup {
+        let Some((number, template)) = s.page.template_section.zip(self.template()) else {
+            return self.page.merged(&s.page);
+        };
+        let mut page = template.section(Some(number)).page.merged(&s.page);
+        if !s.cover {
+            page.watermark = page.watermark.or_else(|| self.page.watermark.clone());
+            page.background = page.background.or_else(|| self.page.background.clone());
+        }
+        page
+    }
+
+    /// Checks the number of a section of the template.
+    fn check_template_section(&self, page: &PageSetup, cx: &mut Cx) {
+        let Some(number) = page.template_section else {
+            return;
+        };
+        cx.key("template_section", |cx| match self.template() {
+            Some(template) => {
+                if let Some(fault) = template.section_fault(number) {
+                    cx.error(fault, None);
+                }
+            }
+            None if cx.template_failed => {}
+            None => cx.error_hint(
+                "there is no template to take a section from",
+                "name one with \"template\", or remove \"template_section\"",
+            ),
+        });
+    }
+
     /// The template the document is written into.
     pub fn template(&self) -> Option<&crate::template::Template> {
         self.template.as_ref()?.parts.as_deref()
@@ -8483,8 +8522,10 @@ impl Document {
                 });
             });
         }
-        if template.page.has_room() {
-            self.page = template.page.merged(&self.page);
+        cx.key("page", |cx| self.check_template_section(&self.page, cx));
+        let page = &template.section(self.page.template_section).page;
+        if page.has_room() {
+            self.page = page.merged(&self.page);
         } else {
             cx.key("template", |cx| {
                 cx.error_hint(
@@ -8717,7 +8758,12 @@ impl Document {
             _ => None,
         });
         for (s, place) in sections.zip(places) {
-            let check = |cx: &mut Cx| cx.key("page", |cx| self.page.merged(&s.page).check(cx));
+            let check = |cx: &mut Cx| {
+                cx.key("page", |cx| {
+                    self.check_template_section(&s.page, cx);
+                    self.section_page(s).check(cx);
+                })
+            };
             match place {
                 Some(i) => cx.index(i, check),
                 None => check(cx),

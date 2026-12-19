@@ -76,7 +76,8 @@ exported to PDF by Word, and the pages looked at.
 ## 6. Templates and existing files
 - [x] Company templates: start from a given DOCX or DOTX and use its styles, theme, fonts, lists, page setup, headers and footers with their pictures
 - [x] Templates: bullets drawn from pictures
-- [ ] Templates: headers and footers that hold charts, diagrams or text boxes with pictures of their own; more than the last section of the template
+- [x] Templates: every section of the template can be used, with its page setup, headers and footers (`template_section`), such as a cover
+- Not planned: templates with SmartArt in a header or footer. They are refused with a message. None of 252 real Word files that were looked at has it, so there is nothing to check it with (Word itself offers no charts there)
 - [x] Data in a document written as JSON, in the language of Medu and read by its crate `medu-template`: placeholders, calculating, formats by language, `let`, `each`, `if`, components, data and tables from outside (`--data`, `--csv`), `expand`, within limits
 - [x] Change an existing DOCX and leave everything else in it untouched (`edit`, `changes`): fill the placeholders in its text with the same language, repeat rows, paragraphs and whole parts, keep or leave out parts by condition; exchange texts and keep their format
 - [x] Changes that name a place in the file: the text of a bookmark, of a content control by its tag or title (text, choice, tick), of the cells of a table row; rows added and taken out; the text of a paragraph, paragraphs added in the look of another, paragraphs and tables taken out

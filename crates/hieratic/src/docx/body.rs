@@ -661,9 +661,13 @@ impl<'a> Body<'a> {
                 .any(|p| p.even_header.is_some() || p.even_footer.is_some())
                 || doc.template().is_some_and(|t| {
                     t.even_pages
-                        && t.margins
-                            .iter()
-                            .any(|m| m.pages == crate::template::Pages::Even)
+                        && std::iter::once(doc.page.template_section)
+                            .chain(doc.content.0.iter().filter_map(|b| match b {
+                                Block::Section(s) => Some(s.page.template_section),
+                                _ => None,
+                            }))
+                            .flat_map(|n| t.section(n).margins.keys())
+                            .any(|(_, pages)| *pages == crate::template::Pages::Even)
                 }),
             template_media: std::collections::BTreeSet::new(),
             marked: std::iter::once(&doc.page)
@@ -714,7 +718,8 @@ impl<'a> Body<'a> {
         }
         // The content is cut into Word sections: runs of blocks outside a
         // "section" element use the page setup of the document.
-        let mut parts: Vec<(PageSetup, &[Block])> = Vec::new();
+        // Whether a section begins one of the template is kept with it.
+        let mut parts: Vec<(PageSetup, &[Block], bool)> = Vec::new();
         let blocks = &doc.content.0;
         // Content that follows a section returns to the page setup of the
         // document, but not to its first page or its first page number.
@@ -738,14 +743,16 @@ impl<'a> Body<'a> {
                     } else {
                         resumed.clone()
                     };
-                    parts.push((setup, &blocks[start..i]));
+                    parts.push((setup, &blocks[start..i], false));
                 }
                 parts.push((
-                    if s.cover {
+                    if s.cover && s.page.template_section.is_some() {
+                        doc.section_page(s)
+                    } else if s.cover {
                         cover_page(&doc.page, &s.page)
                     } else if cover && parts.len() == begins {
                         // The document begins with this section.
-                        let mut page = doc.page.merged(&s.page);
+                        let mut page = doc.section_page(s);
                         page.number_start = page.number_start.or(opening().number_start);
                         page.first_header =
                             page.first_header.or_else(|| doc.page.first_header.clone());
@@ -753,9 +760,10 @@ impl<'a> Body<'a> {
                             page.first_footer.or_else(|| doc.page.first_footer.clone());
                         page
                     } else {
-                        doc.page.merged(&s.page)
+                        doc.section_page(s)
                     },
                     &s.content.0,
+                    s.page.template_section.is_some(),
                 ));
                 start = i + 1;
             }
@@ -766,12 +774,12 @@ impl<'a> Body<'a> {
             } else {
                 resumed
             };
-            parts.push((setup, &blocks[start..]));
+            parts.push((setup, &blocks[start..], false));
         }
         let count = parts.len();
-        for (i, (setup, blocks)) in parts.into_iter().enumerate() {
+        for (i, (setup, blocks, named)) in parts.into_iter().enumerate() {
             let last = i + 1 == count;
-            let sect = self.sect_pr(&setup, rels, i == begins, i == 0);
+            let sect = self.sect_pr(&setup, rels, i == begins || named, i == 0);
             self.section = section_room(&setup);
             let cx = BlockCx {
                 avail: setup.column_width(),
@@ -1045,7 +1053,8 @@ impl<'a> Body<'a> {
     }
 
     /// Writes the setup of a section. `first`: whether the document begins
-    /// with it, after a cover if there is one; `top`: whether the file does.
+    /// with it, after a cover if there is one, or a section of the template
+    /// begins; `top`: whether the file does.
     fn sect_pr(&mut self, setup: &PageSetup, rels: &mut Rels, first: bool, top: bool) -> String {
         let theme = &self.doc.theme;
         let mut x = Xml::fragment();
@@ -1079,13 +1088,14 @@ impl<'a> Body<'a> {
         }
         use crate::template::Pages;
         let template = self.doc.template();
+        let model = template.map(|t| t.section(setup.template_section));
         let brought = |header: bool, pages: Pages| {
-            template
-                .and_then(|t| t.margin(header, pages))
+            model
+                .and_then(|s| s.margins.get(&(header, pages)).copied())
                 .map(Slot::Template)
         };
         // The first page of a template is the first page of the document.
-        let title_brought = first && template.is_some_and(|t| t.title_page);
+        let title_brought = first && model.is_some_and(|s| s.title_page);
         let even_brought = template.is_some_and(|t| t.even_pages);
         // A watermark hangs on the header: a page without one gets an
         // empty one.
