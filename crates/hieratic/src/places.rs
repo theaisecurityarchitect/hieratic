@@ -22,6 +22,9 @@ pub(crate) const BLOCK: &str = "\u{1}block";
 pub(crate) const TABLE: &str = "\u{1}table";
 /// The number of a row, on the row.
 pub(crate) const ROW: &str = "\u{1}row";
+/// On a block in a field that goes over several paragraphs: "s" if the
+/// field is open where it starts, "e" if it is where it ends.
+const FIELD: &str = "\u{1}field";
 /// On what was added: the number of the place it was added after.
 const AFTER: &str = "\u{1}after";
 /// The name of what stands where a block or a row was removed, so that
@@ -202,13 +205,28 @@ pub(crate) fn set_attr(e: &mut Element, key: &str, value: String) {
     e.attrs.push((key.to_owned(), value));
 }
 
-/// Numbers the blocks below `e`, and the rows of its tables.
-fn mark_blocks(e: &mut Element, block: &mut usize, table: &mut usize) {
+/// How many fields are open behind an element, if `open` are in front.
+fn fields_open(e: &Element, mut open: i64) -> i64 {
+    for mark in e.descendants("w:fldChar") {
+        match mark.attr("w:fldCharType") {
+            Some("begin") => open += 1,
+            Some("end") => open -= 1,
+            _ => {}
+        }
+    }
+    open
+}
+
+/// Numbers the blocks below `e`, and the rows of its tables. `open` counts
+/// the fields that go on from one to the next.
+fn mark_blocks(e: &mut Element, block: &mut usize, table: &mut usize, open: &mut i64) {
     for child in e.children.iter_mut().filter_map(el_mut) {
+        let before = *open > 0;
         match child.name.as_str() {
             "w:p" => {
                 *block += 1;
                 set_attr(child, BLOCK, block.to_string());
+                *open = fields_open(child, *open);
             }
             "w:tbl" => {
                 *block += 1;
@@ -217,9 +235,20 @@ fn mark_blocks(e: &mut Element, block: &mut usize, table: &mut usize) {
                 set_attr(child, TABLE, table.to_string());
                 let mut row = 0;
                 mark_rows(child, &mut row);
+                *open = fields_open(child, *open);
             }
-            name if wrapper(name) => mark_blocks(child, block, table),
-            _ => {}
+            name if wrapper(name) => mark_blocks(child, block, table, open),
+            _ => continue,
+        }
+        let mut sides = String::new();
+        if before {
+            sides.push('s');
+        }
+        if *open > 0 {
+            sides.push('e');
+        }
+        if !sides.is_empty() {
+            set_attr(child, FIELD, sides);
         }
     }
 }
@@ -240,7 +269,7 @@ fn mark_rows(e: &mut Element, row: &mut usize) {
 /// Numbers the blocks of a document.
 pub(crate) fn mark(document: &mut Element) {
     if let Some(body) = child_mut(document, "w:body") {
-        mark_blocks(body, &mut 0, &mut 0);
+        mark_blocks(body, &mut 0, &mut 0, &mut 0);
     }
 }
 
@@ -911,7 +940,7 @@ impl Places {
     /// Numbers the blocks and rows of the text.
     pub fn mark(&mut self, document: &mut Element) {
         if let Some(body) = child_mut(document, "w:body") {
-            mark_blocks(body, &mut self.blocks, &mut self.tables);
+            mark_blocks(body, &mut self.blocks, &mut self.tables, &mut 0);
         }
     }
 
@@ -1152,8 +1181,8 @@ impl Places {
                             _ => None,
                         };
                         let path = outside(body, path, *after)?;
+                        beside_fields(body, path.as_deref(), "e")?;
                         let (list, to) = behind_anchor(body, path.as_deref(), *after)?;
-                        beside_fields(&list[..to], *after)?;
                         insert(list, to, new, after.unwrap_or(usize::MAX));
                     }
                     Anchor::Bookmark(_) | Anchor::Control(_) => {}
@@ -1197,8 +1226,8 @@ impl Places {
                 }
                 (self.nodes, self.bytes) = room;
                 let anchor = outside(body, anchor, *after)?;
+                beside_fields(body, anchor.as_deref(), "e")?;
                 let (list, to) = behind_anchor(body, anchor.as_deref(), *after)?;
-                beside_fields(&list[..to], *after)?;
                 list.splice(to..to, new);
                 Ok(())
             }
@@ -1397,11 +1426,26 @@ impl Places {
                 let Some((row_number, before)) = place else {
                     return Err(Trouble::new(format!("table {table} has no rows")));
                 };
-                let mut found = Vec::new();
-                find(tbl, ROW, &row_number, &mut Vec::new(), &mut found);
-                let Some(found) = found.into_iter().next() else {
-                    return Err(lost());
+                let way_to = |number: &str| {
+                    let mut found = Vec::new();
+                    find(tbl, ROW, number, &mut Vec::new(), &mut found);
+                    found.into_iter().next().ok_or_else(lost)
                 };
+                let mut found = way_to(&row_number)?;
+                let mut before = before;
+                // Behind the heading row of rows that the reader can repeat
+                // is the place in front of the first of them.
+                if let Some(i) = anchor
+                    && !before
+                    && let Some(next) = all[i + 1..].iter().find_map(|r| r.attr(ROW))
+                    && heads(all[i])
+                {
+                    let next = way_to(next)?;
+                    if next.len() > found.len() {
+                        found = next;
+                        before = true;
+                    }
+                }
                 let mut full = table_path;
                 full.extend(found);
                 free(
@@ -1489,6 +1533,7 @@ impl Places {
             holds_no_locked(e, &what)?;
         }
         if replaced {
+            beside_fields(body, Some(&path), "s")?;
             no_prompt(body, &path);
         } else if let Some(sdt) = last_in_locked(body, &path) {
             return Err(Trouble::hint(
@@ -1536,6 +1581,9 @@ impl Places {
         // of it.
         if let (Some(table), Some(left)) = (e.attr(TABLE).map(str::to_owned), el_mut(&mut left)) {
             set_attr(left, TABLE, table);
+        }
+        if let (Some(sides), Some(left)) = (e.attr(FIELD).map(str::to_owned), el_mut(&mut left)) {
+            set_attr(left, FIELD, sides);
         }
         list[i] = left;
         self.removed = true;
@@ -1699,15 +1747,36 @@ fn outside(
     Ok(Some(path))
 }
 
-/// Refuses a place in the result of a field.
-fn beside_fields(before: &[Node], after: Option<usize>) -> Result<(), Trouble> {
-    if after.is_some() && in_a_field(before) {
-        return Err(Trouble::hint(
-            "the place is inside of a field, such as a table of contents, which Word works out again",
-            "put the new content behind the field, or in front of it",
-        ));
+fn in_a_field() -> Trouble {
+    Trouble::hint(
+        "the place is inside of a field, such as a table of contents, which Word works out again",
+        "put the new content behind the field, or in front of it",
+    )
+}
+
+/// Refuses a place in the result of a field: the start ("s") or the end
+/// ("e") of a block.
+fn beside_fields(body: &Element, path: Option<&[usize]>, side: &str) -> Result<(), Trouble> {
+    let field = path
+        .and_then(|path| at(body, path))
+        .and_then(|e| e.attr(FIELD));
+    match field {
+        Some(sides) if sides.contains(side) => Err(in_a_field()),
+        _ => Ok(()),
     }
-    Ok(())
+}
+
+/// The same for a place in a part whose blocks are not numbered.
+fn not_in_a_field(root: &Element, path: &[usize]) -> Result<(), Trouble> {
+    let mut e = root;
+    let mut open = 0;
+    for &i in path {
+        for before in e.children[..i].iter().filter_map(el) {
+            open = fields_open(before, open);
+        }
+        e = e.children.get(i).and_then(el).ok_or_else(lost)?;
+    }
+    if open > 0 { Err(in_a_field()) } else { Ok(()) }
 }
 
 /// The list and the place in it for what is added behind a block, behind
@@ -1780,7 +1849,8 @@ fn refusal(pr: &Element, change: Change) -> Option<(String, &'static str)> {
             "take the lock off in Word (Developer, Properties), or leave the place alone",
         ));
     }
-    if is_bound(pr) {
+    // A value is stored with the text, but blocks are not.
+    if is_bound(pr) && matches!(change, Change::Blocks | Change::Removal) {
         return Some((
             format!("stands in {name}, which shows what is stored elsewhere in the file"),
             "change it in Word",
@@ -1874,22 +1944,6 @@ fn no_prompt(root: &mut Element, path: &[usize]) {
                 .retain(|n| !matches!(n, Node::Element(c) if c.name == "w:showingPlcHdr"));
         }
     }
-}
-
-/// Whether a place in a list of blocks is inside of a field that goes over
-/// several paragraphs, such as a table of contents.
-fn in_a_field(list: &[Node]) -> bool {
-    let mut open = 0i64;
-    for e in list.iter().filter_map(el) {
-        for mark in e.descendants("w:fldChar") {
-            match mark.attr("w:fldCharType") {
-                Some("begin") => open += 1,
-                Some("end") => open -= 1,
-                _ => {}
-            }
-        }
-    }
-    open > 0
 }
 
 /// Marks for the blocks that go with something around them, so that a
@@ -2037,6 +2091,7 @@ fn at_bookmark(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), 
     }
     let what = format!("the bookmark \"{shown}\"");
     free(&story.root, &path[..=depth], Change::Blocks, &what)?;
+    not_in_a_field(&story.root, &path[..=depth])?;
     let same_number = story
         .root
         .descendants("w:bookmarkStart")
@@ -2219,6 +2274,7 @@ fn into_control(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(),
     }
     let what = format!("the content control \"{shown}\"");
     free(&story.root, &path, Change::Inside, &what)?;
+    not_in_a_field(&story.root, &path)?;
     no_prompt(&mut story.root, &path[..outside]);
     let sdt = at_mut(&mut story.root, &path).ok_or_else(lost)?;
     let pr = sdt.child("w:sdtPr").ok_or_else(lost)?;
@@ -2508,7 +2564,7 @@ fn control_paths(
 }
 
 /// What kind of content control this is, as `inspect` names it.
-fn control_kind(pr: &Element) -> &'static str {
+pub(crate) fn control_kind(pr: &Element) -> &'static str {
     for child in pr.elements() {
         let kind = match child.name.as_str() {
             "w14:checkbox" => "checkbox",
@@ -2531,7 +2587,7 @@ fn control_kind(pr: &Element) -> &'static str {
 }
 
 /// The choices of a list, as what is shown and what is stored.
-fn choices(pr: &Element) -> Vec<(String, String)> {
+pub(crate) fn choices(pr: &Element) -> Vec<(String, String)> {
     pr.elements()
         .filter(|e| matches!(e.name.as_str(), "w:dropDownList" | "w:comboBox"))
         .flat_map(|list| list.elements())
@@ -2544,7 +2600,7 @@ fn choices(pr: &Element) -> Vec<(String, String)> {
         .collect()
 }
 
-fn is_locked(pr: &Element) -> bool {
+pub(crate) fn is_locked(pr: &Element) -> bool {
     matches!(
         val(pr, "w:lock"),
         Some("contentLocked" | "sdtContentLocked")
@@ -2557,7 +2613,7 @@ fn is_bound(pr: &Element) -> bool {
 }
 
 /// Gives one content control a new text, or ticks it.
-fn set_control(
+pub(crate) fn set_control(
     sdt: &mut Element,
     name: &str,
     text: Option<&str>,
@@ -2577,14 +2633,6 @@ fn set_control(
         return Err(Trouble::hint(
             format!("the content control \"{shown}\" is locked against changes"),
             "take the lock off in Word (Developer, Properties), or leave the control alone",
-        ));
-    }
-    if is_bound(pr) {
-        return Err(Trouble::hint(
-            format!(
-                "the content control \"{shown}\" shows a value that is stored elsewhere in the file"
-            ),
-            "Word would put the stored value back; change it in Word",
         ));
     }
     let kind = control_kind(pr);

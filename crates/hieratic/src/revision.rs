@@ -432,65 +432,25 @@ impl<'a> Pen<'a> {
         Ok(())
     }
 
-    /// The end of the last paragraph of a text stays, so it can be neither
-    /// added nor taken out. As Word does, the one in front of the change
-    /// goes in its place, and the last one remembers how that looked.
+    /// See [`steady_end`]. Only marks of this request are moved.
     fn end(&mut self, list: &mut [Node]) {
-        let Some(last) = list
-            .iter()
-            .rposition(|n| el(n).is_some_and(|e| Level::Blocks.holds(e)))
-        else {
-            return;
+        let used = std::mem::take(&mut self.used);
+        let ours = |e: &Element| {
+            e.attr("w:id")
+                .and_then(|v| v.parse::<u32>().ok())
+                .is_some_and(|n| !used.contains(&n))
         };
-        for deleted in [false, true] {
-            let name = if deleted { "w:del" } else { "w:ins" };
-            let Some(Node::Element(p)) = list.get_mut(last) else {
-                return;
-            };
-            if p.name != "w:p" || !end_mark(p, name).is_some_and(|m| self.own(m)) {
-                continue;
+        let mut last = self.last;
+        steady_end(list, &ours, &mut || {
+            loop {
+                last += 1;
+                if !used.contains(&last) {
+                    return last;
+                }
             }
-            take_end_mark(p, name);
-            let Some(at) = in_front(&list[..last], name) else {
-                continue;
-            };
-            let id = self.id();
-            let Some(Node::Element(front)) = list.get_mut(at) else {
-                continue;
-            };
-            track::end_mark(front, &self.mark(deleted), id);
-            let front = look_of(front);
-            let id = self.id();
-            let Some(Node::Element(p)) = list.get_mut(last) else {
-                return;
-            };
-            let own = look_of(p);
-            if own == front
-                || p.child("w:pPr")
-                    .is_some_and(|p| p.child("w:pPrChange").is_some())
-            {
-                continue;
-            }
-            let was = if deleted { own } else { front.clone() };
-            let props = track::child_at(p, "w:pPr", |_| 0);
-            if deleted {
-                let rest: Vec<Node> = std::mem::take(&mut props.children)
-                    .into_iter()
-                    .filter(|n| el(n).is_some_and(|e| not_look(&e.name)))
-                    .collect();
-                props.children = front;
-                props.children.extend(rest);
-            }
-            props.children.push(Node::Element(Element {
-                name: "w:pPrChange".into(),
-                attrs: signature(id, self.author, self.date),
-                children: vec![Node::Element(Element {
-                    name: "w:pPr".into(),
-                    attrs: Vec::new(),
-                    children: was,
-                })],
-            }));
-        }
+        });
+        self.last = last;
+        self.used = used;
     }
 
     /// Compares what stands in a line, and marks what differs.
@@ -757,6 +717,133 @@ fn look_of(p: &Element) -> Vec<Node> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The end of the last paragraph of a text stays, so it can be neither
+/// added nor taken out. As Word does, the one in front of the change goes in
+/// its place, and the last one remembers how that looked. Only marks are
+/// moved that are `ours`; `id` gives new numbers.
+pub(crate) fn steady_end(
+    list: &mut [Node],
+    ours: &dyn Fn(&Element) -> bool,
+    id: &mut dyn FnMut() -> u32,
+) {
+    let Some(last) = list
+        .iter()
+        .rposition(|n| el(n).is_some_and(|e| Level::Blocks.holds(e)))
+    else {
+        return;
+    };
+    for deleted in [false, true] {
+        let name = if deleted { "w:del" } else { "w:ins" };
+        let Some(Node::Element(p)) = list.get_mut(last) else {
+            return;
+        };
+        let Some(old) = end_mark(p, name)
+            .filter(|m| p.name == "w:p" && ours(m))
+            .cloned()
+        else {
+            continue;
+        };
+        take_end_mark(p, name);
+        let Some(at) = in_front(&list[..last], name) else {
+            continue;
+        };
+        let (author, date) = (old.attr("w:author").unwrap_or_default(), old.attr("w:date"));
+        let mark = Mark {
+            deleted,
+            author,
+            date,
+        };
+        let Some(Node::Element(front)) = list.get_mut(at) else {
+            continue;
+        };
+        track::end_mark(front, &mark, id());
+        let front = look_of(front);
+        let Some(Node::Element(p)) = list.get_mut(last) else {
+            return;
+        };
+        let own = look_of(p);
+        if own == front
+            || p.child("w:pPr")
+                .is_some_and(|p| p.child("w:pPrChange").is_some())
+        {
+            continue;
+        }
+        let was = if deleted { own } else { front.clone() };
+        let props = track::child_at(p, "w:pPr", |_| 0);
+        if deleted {
+            let rest: Vec<Node> = std::mem::take(&mut props.children)
+                .into_iter()
+                .filter(|n| el(n).is_some_and(|e| not_look(&e.name)))
+                .collect();
+            props.children = front;
+            props.children.extend(rest);
+        }
+        props.children.push(Node::Element(Element {
+            name: "w:pPrChange".into(),
+            attrs: signature(id(), author, date),
+            children: vec![Node::Element(Element {
+                name: "w:pPr".into(),
+                attrs: Vec::new(),
+                children: was,
+            })],
+        }));
+    }
+}
+
+/// The same for every text in a part: the body, cells, notes, controls and
+/// text boxes.
+pub(crate) fn steady_ends(
+    root: &mut Element,
+    ours: &dyn Fn(&Element) -> bool,
+    id: &mut dyn FnMut() -> u32,
+) {
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        // A row that goes takes the ends in its cells with it.
+        let goes = e.name == "w:tr"
+            && e.child("w:trPr")
+                .is_some_and(|p| p.child("w:ins").is_some() || p.child("w:del").is_some());
+        if goes {
+            continue;
+        }
+        if matches!(
+            e.name.as_str(),
+            "w:body"
+                | "w:tc"
+                | "w:sdtContent"
+                | "w:txbxContent"
+                | "w:hdr"
+                | "w:ftr"
+                | "w:footnote"
+                | "w:endnote"
+        ) {
+            steady_end(&mut e.children, ours, id);
+        }
+        stack.extend(e.children.iter_mut().filter_map(el_mut));
+    }
+}
+
+/// The same for a part that has just been written.
+pub(crate) fn steady_text(text: String, id: &mut dyn FnMut() -> u32) -> String {
+    // Letters of the document are written with `&lt;`.
+    if !text.contains("<w:ins ") && !text.contains("<w:del ") {
+        return text;
+    }
+    let limits = crate::xml::XmlLimits {
+        max_depth: 4096,
+        max_nodes: usize::MAX,
+        max_attrs: 256,
+    };
+    let Ok(mut root) = crate::xml::parse(&text, limits) else {
+        return text;
+    };
+    drop(text);
+    steady_ends(&mut root, &|_| true, id);
+    let mut out = String::from(crate::xml::DECLARATION);
+    root.write(&mut out);
+    out
 }
 
 /// The mark that says the end of a paragraph was added or taken out.

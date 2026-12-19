@@ -1092,6 +1092,7 @@ impl<'d> Filler<'d> {
                 | "w:tc"
                 | "w:txbxContent"
         );
+        let asked = e.name == "w:sdt" && asks(&e);
         let children = std::mem::take(&mut e.children);
         e.children = if holds_blocks {
             let mut filled = self.blocks(children);
@@ -1110,6 +1111,9 @@ impl<'d> Filler<'d> {
         } else {
             children
         };
+        if asked {
+            answered(&mut e);
+        }
         e
     }
 
@@ -1117,6 +1121,25 @@ impl<'d> Filler<'d> {
         let children = std::mem::take(&mut table.children);
         table.children = self.rows(children);
         table
+    }
+
+    /// Fills the rows in a control.
+    fn rows_within(&mut self, mut e: Element) -> Element {
+        let children = std::mem::take(&mut e.children);
+        if e.name == "w:sdt" {
+            e.children = children
+                .into_iter()
+                .map(|n| match n {
+                    Node::Element(c) if c.name == "w:sdtContent" => {
+                        Node::Element(self.rows_within(c))
+                    }
+                    other => other,
+                })
+                .collect();
+        } else {
+            e.children = self.rows(children);
+        }
+        e
     }
 
     /// Fills rows that stand behind one another, and repeats those that
@@ -1152,6 +1175,16 @@ impl<'d> Filler<'d> {
             }
             let row = match &children[i] {
                 Node::Element(e) if e.name == "w:tr" => e,
+                // Rows may stand in a control, such as those a reader can
+                // repeat. One whose rows were all left out goes with them.
+                Node::Element(e) if has_rows(e) => {
+                    let filled = self.rows_within(e.clone());
+                    if has_rows(&filled) {
+                        out.push(Node::Element(filled));
+                    }
+                    i += 1;
+                    continue;
+                }
                 Node::Element(e) => {
                     out.push(Node::Element(self.other(e.clone())));
                     i += 1;
@@ -1323,8 +1356,12 @@ impl<'d> Filler<'d> {
                 Node::Element(e)
             }
             "w:sdt" => {
+                let asked = asks(&e);
                 let children = std::mem::take(&mut e.children);
                 e.children = children.into_iter().map(|n| self.inline_node(n)).collect();
+                if asked {
+                    answered(&mut e);
+                }
                 Node::Element(e)
             }
             _ => Node::Element(e),
@@ -1592,6 +1629,63 @@ fn only_parts(p: &Element) -> bool {
     depth == 0 && parts > 0 && text[at..].trim().is_empty()
 }
 
+/// Whether a control shows its prompt, with a placeholder in it.
+fn asks(sdt: &Element) -> bool {
+    sdt.child("w:sdtPr")
+        .is_some_and(|pr| pr.child("w:showingPlcHdr").is_some())
+        && sdt
+            .descendants("w:t")
+            .iter()
+            .any(|t| text_of(t).contains("{{"))
+}
+
+/// What the data put into a control is its text and not its prompt any
+/// more, and looks so.
+fn answered(sdt: &mut Element) {
+    let mut own = None;
+    for pr in sdt.children.iter_mut().filter_map(crate::places::el_mut) {
+        if pr.name == "w:sdtPr" {
+            own = pr.child("w:rPr").cloned();
+            pr.children
+                .retain(|n| !matches!(n, Node::Element(c) if c.name == "w:showingPlcHdr"));
+        }
+    }
+    crate::template::each_mut(sdt, &mut |run| {
+        if run.name == "w:r" {
+            run.children
+                .retain(|n| !matches!(n, Node::Element(c) if c.name == "w:rPr"));
+            if let Some(own) = &own {
+                run.children.insert(0, Node::Element(own.clone()));
+            }
+        }
+    });
+}
+
+/// What the content controls around a text leave of it to a change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    Free,
+    /// The text is fixed, but not the controls in it.
+    Fixed,
+    Locked,
+}
+
+impl Hold {
+    /// The same inside of an element.
+    fn within(self, e: &Element) -> Self {
+        let Some(pr) = e.child("w:sdtPr").filter(|_| e.name == "w:sdt") else {
+            return self;
+        };
+        let locked = crate::places::is_locked(pr);
+        match self {
+            Self::Locked => self,
+            _ if locked && pr.child("w:group").is_some() => Self::Fixed,
+            _ if locked => Self::Locked,
+            _ => Self::Free,
+        }
+    }
+}
+
 /// Whether a paragraph holds no text and nothing else to keep: no
 /// picture, no break, no bookmark, no end of a section.
 fn is_bare(p: &Element) -> bool {
@@ -1655,19 +1749,21 @@ enum Piece {
 
 /// The pieces of a paragraph in order, without those of paragraphs
 /// inside it (in a text box).
-fn pieces(e: &Element, out: &mut Vec<Piece>) {
+fn pieces(e: &Element, hold: Hold, out: &mut Vec<Piece>) {
     for child in e.elements() {
+        let hold = hold.within(child);
         match child.name.as_str() {
             "w:p" | "w:rPr" | "w:pPr" => {}
+            "w:t" if hold != Hold::Free => out.push(Piece::Gap),
             "w:t" => out.push(Piece::Text(text_of(child))),
             // Text that was deleted, and the code of a field, are not
             // text of the document.
             "w:del" | "w:moveFrom" => out.push(Piece::Gap),
             "w:r" | "w:hyperlink" | "w:ins" | "w:moveTo" | "w:smartTag" | "w:sdt"
-            | "w:sdtContent" | "w:customXml" | "w:dir" | "w:bdo" => pieces(child, out),
+            | "w:sdtContent" | "w:customXml" | "w:dir" | "w:bdo" => pieces(child, hold, out),
             "w:fldSimple" => {
                 out.push(Piece::Gap);
-                pieces(child, out);
+                pieces(child, hold, out);
                 out.push(Piece::Gap);
             }
             // Marks that say nothing: where a bookmark, a comment or a
@@ -1686,12 +1782,14 @@ fn pieces(e: &Element, out: &mut Vec<Piece>) {
 }
 
 /// Sets the texts of a paragraph, in the order [`pieces`] gives them.
-fn set_pieces(e: &mut Element, new: &mut std::vec::IntoIter<Option<String>>) {
+fn set_pieces(e: &mut Element, hold: Hold, new: &mut std::vec::IntoIter<Option<String>>) {
     for child in &mut e.children {
         let Node::Element(child) = child else {
             continue;
         };
+        let hold = hold.within(child);
         match child.name.as_str() {
+            "w:t" if hold != Hold::Free => {}
             "w:t" => {
                 if let Some(Some(text)) = new.next() {
                     set_text(child, text);
@@ -1699,7 +1797,7 @@ fn set_pieces(e: &mut Element, new: &mut std::vec::IntoIter<Option<String>>) {
             }
             "w:r" | "w:hyperlink" | "w:ins" | "w:moveTo" | "w:smartTag" | "w:sdt"
             | "w:sdtContent" | "w:customXml" | "w:dir" | "w:bdo" | "w:fldSimple" => {
-                set_pieces(child, new);
+                set_pieces(child, hold, new);
             }
             _ => {}
         }
@@ -1766,9 +1864,10 @@ impl<'j> Replacer<'j> {
             return false;
         }
         let mut changed = false;
-        let mut stack = vec![root];
+        let mut stack = vec![(root, Hold::Free)];
         let mut seen = 0u32;
-        while let Some(e) = stack.pop() {
+        while let Some((e, hold)) = stack.pop() {
+            let hold = hold.within(e);
             if self.stopped.is_some() {
                 break;
             }
@@ -1782,20 +1881,20 @@ impl<'j> Replacer<'j> {
                     self.stopped = Some("exchanging the texts takes too long");
                     break;
                 }
-                changed |= self.paragraph(e);
+                changed |= self.paragraph(e, hold);
             }
             for child in &mut e.children {
                 if let Node::Element(child) = child {
-                    stack.push(child);
+                    stack.push((child, hold));
                 }
             }
         }
         changed
     }
 
-    fn paragraph(&mut self, p: &mut Element) -> bool {
+    fn paragraph(&mut self, p: &mut Element, hold: Hold) -> bool {
         let mut found = Vec::new();
-        pieces(p, &mut found);
+        pieces(p, hold, &mut found);
         if !found.iter().any(|piece| matches!(piece, Piece::Text(_))) {
             return false;
         }
@@ -1875,7 +1974,7 @@ impl<'j> Replacer<'j> {
             .zip(before)
             .map(|(new, old)| (new != old).then_some(new))
             .collect();
-        set_pieces(p, &mut new.into_iter());
+        set_pieces(p, hold, &mut new.into_iter());
         true
     }
 
@@ -1894,7 +1993,7 @@ impl<'j> Replacer<'j> {
                     out.push(
                         Trouble::hint(
                             format!("the text \"{}\" is not in the file", shorten(old)),
-                            "a text is found within one paragraph, with the same upper and lower case, and not across a line break, a tab or a picture; remove it from \"replace\" if it need not be there",
+                            "a text is found within one paragraph, with the same upper and lower case, and not across a line break, a tab or a picture; text in a content control that is locked is left alone; remove it from \"replace\" if it need not be there",
                         )
                         .at(&format!("{}/replace/{key}", exchange.path)),
                     );
@@ -3504,6 +3603,7 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     let room = bounds.max_bytes.min(64 << 20);
     let mut places = Places::new(bounds.max_nodes, room, bounds.deadline);
     let signs = signs_of(&stories[..live]);
+    let bound = crate::bound::Bound::read(&stories[..live], &files);
     let counts = job.steps.iter().any(|(step, _)| step.counts());
     if counts && let Some(document) = stories.first_mut() {
         places.mark(&mut document.root);
@@ -3566,6 +3666,7 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     // New content gets its styles, lists, pictures and notes before it is
     // put in its place.
     let mut captions = BTreeSet::new();
+    let mut brings_marks = false;
     if job.steps.iter().any(|(step, _)| step.moves())
         && let Some(document) = stories.first_mut()
     {
@@ -3584,6 +3685,10 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
             deadline: bounds.deadline,
         };
         let taken = graft.take(new).map_err(one)?;
+        brings_marks = taken.pieces.iter().flatten().any(|n| {
+            matches!(n, Node::Element(e) if !e.descendants("w:ins").is_empty()
+                || !e.descendants("w:del").is_empty())
+        });
         places.pieces = taken.pieces;
         captions.extend(taken.captions);
     }
@@ -3637,6 +3742,29 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     }
     if counts && let Some(document) = stories.first_mut() {
         places.tidy(&mut document.root);
+    }
+    // New content may bring tracked changes of its own.
+    if brings_marks && let Some(document) = stories.first_mut() {
+        let used: BTreeSet<u32> = {
+            let mut used = BTreeSet::new();
+            let mut stack = vec![&document.root];
+            while let Some(e) = stack.pop() {
+                used.extend(e.attr("w:id").and_then(|v| v.trim().parse::<u32>().ok()));
+                stack.extend(e.elements());
+            }
+            used
+        };
+        let mut last = 0;
+        crate::revision::steady_ends(&mut document.root, &|_| true, &mut || {
+            last += 1;
+            while used.contains(&last) {
+                last += 1;
+            }
+            last
+        });
+    }
+    if let Some(bound) = bound {
+        bound.keep(&mut stories[..live], &mut changed);
     }
     if let Some((author, date)) = &job.track
         && let Some(before) = before

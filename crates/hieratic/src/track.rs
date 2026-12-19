@@ -49,6 +49,17 @@ pub struct RowChanged {
     pub by: RowChange,
 }
 
+/// Whether a row says that it was taken out (`true`) or added. What is
+/// wrong with it is said when it is read.
+pub fn row_kind(change: &Value) -> Option<bool> {
+    let kind = change.get("kind").unwrap_or(change);
+    match kind.as_str()? {
+        "deleted" => Some(true),
+        "inserted" => Some(false),
+        _ => None,
+    }
+}
+
 impl Decode for RowChanged {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         let mut by = match v {
@@ -62,10 +73,6 @@ impl Decode for RowChanged {
                 return None;
             }
         };
-        if cx.in_tracked.is_some() {
-            nested(cx);
-            return None;
-        }
         check_signature(&by.author, &mut by.date, cx);
         let deleted = match by.kind.as_str() {
             "inserted" => false,
@@ -350,7 +357,16 @@ pub(crate) fn runs(children: Vec<Node>, mark: &Mark, id: &mut impl FnMut() -> u3
             out.push(node);
             continue;
         };
+        // The number in front of a note belongs to the note.
+        let number = e.name == "w:r"
+            && e.elements().any(|c| {
+                matches!(
+                    c.name.as_str(),
+                    "w:footnoteRef" | "w:endnoteRef" | "w:annotationRef"
+                )
+            });
         match e.name.as_str() {
+            _ if number => {}
             "w:r" | "m:oMath" | "m:oMathPara" => {
                 if mark.deleted {
                     for n in &mut e.children {

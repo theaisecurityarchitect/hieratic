@@ -39,7 +39,7 @@ fn blocks_are_marked() {
             {"type": "list", "items": ["x"]},
             {"type": "table", "rows": [["y"]]}]},
         {"type": "deleted", "content": [{"type": "heading", "text": "Old part"}, {"type": "table", "rows": [["z"]]}]},
-        {"type": "list", "items": [[{"type": "inserted", "content": ["item"]}]]}]"#,
+        {"type": "list", "items": [[{"type": "inserted", "content": ["item"]}]]}, "end"]"#,
     );
     let doc = p.document();
     let body: Vec<&Element> = doc.descendants("w:p");

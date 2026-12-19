@@ -388,6 +388,7 @@ impl Graft<'_> {
             self.rename_bookmarks(&mut roots);
             self.in_time()?;
             self.looks(&source, &mut roots)?;
+            self.prompts(&source, &mut roots)?;
         }
 
         // Notes and comments come first, then what refers to them.
@@ -542,6 +543,113 @@ impl Graft<'_> {
         }
         // Drawings name their target in a relationship; see `relations`.
         self.work.bookmarks = new;
+    }
+
+    /// Adds the words of empty controls to those the file keeps ready, so
+    /// that they come back when a reader empties a control.
+    fn prompts(&mut self, source: &Source, roots: &mut [&mut Element]) -> Result<(), Trouble> {
+        let Some(new) = source.part("word/glossary/document.xml")? else {
+            return Ok(());
+        };
+        let main = self.main();
+        let Some(part) = self.related(rel::GLOSSARY)? else {
+            let name = self.add_part(
+                "glossary/document",
+                "xml",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml",
+                written(&new),
+            )?;
+            self.relate(&main, rel::GLOSSARY, &target(&main, &name), false)?;
+            return Ok(());
+        };
+        let mut words = read(self.bytes(&part).unwrap_or_default())?;
+        let entries = |root: &Element| -> Vec<Element> {
+            root.child("w:docParts")
+                .into_iter()
+                .flat_map(Element::elements)
+                .filter(|e| e.name == "w:docPart")
+                .cloned()
+                .collect()
+        };
+        let about = |e: &Element, key: &str| -> String {
+            e.child("w:docPartPr")
+                .and_then(|p| val(p, key))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let body = |e: &Element| {
+            let mut text = String::new();
+            if let Some(body) = e.child("w:docPartBody") {
+                body.write(&mut text);
+            }
+            text
+        };
+        let mut names = BTreeSet::new();
+        let mut guids = BTreeSet::new();
+        // The words Hieratic put there before.
+        let mut known: BTreeMap<String, String> = BTreeMap::new();
+        for e in entries(&words) {
+            let (name, guid) = (about(&e, "w:name"), about(&e, "w:guid"));
+            if guid.starts_with(&crate::control::hint_guid(0)[..24]) {
+                known.entry(body(&e)).or_insert_with(|| name.clone());
+            }
+            names.insert(name.to_lowercase());
+            guids.insert(guid.to_uppercase());
+        }
+        let mut map = BTreeMap::new();
+        let mut added = Vec::new();
+        let mut next = 0;
+        for mut e in entries(&new) {
+            let old = about(&e, "w:name");
+            if let Some(name) = known.get(&body(&e)) {
+                map.insert(old, name.clone());
+                continue;
+            }
+            let (name, guid) = loop {
+                let (name, guid) = (
+                    crate::control::hint_name(next),
+                    crate::control::hint_guid(next),
+                );
+                next += 1;
+                if !names.contains(&name.to_lowercase()) && !guids.contains(&guid) {
+                    break (name, guid);
+                }
+            };
+            each_mut(&mut e, &mut |pr| {
+                if pr.name != "w:docPartPr" {
+                    return;
+                }
+                for c in pr.children.iter_mut() {
+                    let Node::Element(c) = c else { continue };
+                    match c.name.as_str() {
+                        "w:name" => c.attrs = vec![("w:val".into(), name.clone())],
+                        "w:guid" => c.attrs = vec![("w:val".into(), guid.clone())],
+                        _ => {}
+                    }
+                }
+            });
+            map.insert(old, name);
+            added.push(Node::Element(e));
+        }
+        for root in roots {
+            each_mut(root, &mut |e| {
+                if e.name == "w:placeholder" {
+                    for c in &mut e.children {
+                        if let Node::Element(c) = c {
+                            renamed(c, "w:val", &map);
+                        }
+                    }
+                }
+            });
+        }
+        if added.is_empty() {
+            return Ok(());
+        }
+        let list = crate::track::child_at(&mut words, "w:docParts", |root| root.children.len());
+        list.children.extend(added);
+        declare_names(&mut words);
+        self.store(&part, written(&words));
+        Ok(())
     }
 
     /// Adds the styles and lists the content uses and the file lacks.

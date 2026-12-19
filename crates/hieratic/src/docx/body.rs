@@ -260,6 +260,8 @@ pub struct Body<'a> {
     /// The lists that have one inside their present entry already. The
     /// next one there would count on.
     sublists: BTreeSet<(u32, u8)>,
+    /// How many lists are being written, one in another.
+    open_lists: usize,
     /// Which headers and footers a section had so far: usual, first and
     /// even, headers before footers.
     margins_seen: [bool; 6],
@@ -319,7 +321,8 @@ pub(crate) fn walk<'d>(blocks: &'d [Block], f: &mut impl FnMut(&'d Block)) {
             Block::List(l) => l.items.iter().for_each(|i| walk(&i.0, f)),
             Block::Enum(e) => e.items.iter().for_each(|i| walk(&i.0, f)),
             Block::Table(t) => {
-                for row in t.all_rows() {
+                let there = |r: &&crate::model::Row| r.change.as_ref().is_none_or(|c| !c.deleted);
+                for row in t.all_rows().filter(there) {
                     for cell in &row.cells {
                         walk(&cell.0.content.0, f);
                     }
@@ -669,6 +672,7 @@ impl<'a> Body<'a> {
             margins_seen: [false; 6],
             list_styles,
             sublists: BTreeSet::new(),
+            open_lists: 0,
             lists_works: true,
             frame: None,
             media_by_place: BTreeMap::new(),
@@ -921,7 +925,8 @@ impl<'a> Body<'a> {
         self.section = section;
         x.raw(&inner.finish());
         x.close(root);
-        self.store_extra(header, x.finish(), rels)
+        let part = self.steady(x.finish());
+        self.store_extra(header, part, rels)
     }
 
     /// The paragraph of a header that a watermark hangs on. Next to other
@@ -1303,6 +1308,9 @@ impl<'a> Body<'a> {
         sect: Option<&str>,
     ) {
         let count = blocks.len();
+        // Whether nothing stands behind a table but paragraphs that were
+        // added or taken out: one day they may be gone.
+        let mut bare = false;
         for (i, block) in blocks.iter().enumerate() {
             let sect = if i + 1 == count { sect } else { None };
             if self.tick(x) {
@@ -1317,8 +1325,14 @@ impl<'a> Body<'a> {
                 _ => false,
             };
             let table = table || starts_with_table(block);
-            if table && x.ends_with("</w:tbl>") {
+            let behind_table = x.ends_with("</w:tbl>");
+            if table && (bare || behind_table) {
                 tiny_par(x);
+                bare = false;
+            } else if matches!(block, Block::Change(_)) {
+                bare |= behind_table;
+            } else {
+                bare = false;
             }
             match block {
                 Block::Par(p) if std::mem::take(&mut self.lead) => {
@@ -1957,6 +1971,7 @@ impl<'a> Body<'a> {
             _ if let Some(def) = own.as_ref().and_then(|s| self.list_styles.get(&s.0)) => {
                 let mut def = def.clone();
                 def.starts[0] = start;
+                def.within = self.open_lists;
                 (self.numbering.add(def), 0)
             }
             Some((parent, level)) if usize::from(level) + 1 < crate::model::MAX_LIST_LEVELS => {
@@ -2000,7 +2015,10 @@ impl<'a> Body<'a> {
                 let Some(level) = Self::level_for(block, 0, base.max(0), &cx.markers) else {
                     return;
                 };
-                let mut def = Abstract::default();
+                let mut def = Abstract {
+                    within: self.open_lists,
+                    ..Abstract::default()
+                };
                 def.levels[0] = Some(level);
                 (self.numbering.add(def), 0)
             }
@@ -2015,6 +2033,7 @@ impl<'a> Body<'a> {
             _ => cx.markers.clone(),
         };
         let count = items.len();
+        self.open_lists += 1;
         for (i, item) in items.iter().enumerate() {
             let last = cx.flush_end && i + 1 == count;
             self.sublists.remove(&(num_id, depth as u8));
@@ -2060,6 +2079,7 @@ impl<'a> Body<'a> {
             }
             self.blocks(x, rels, blocks, &inner, None);
         }
+        self.open_lists -= 1;
     }
 
     /// Writes the paragraph of an entry of a list that carries the mark.
@@ -2450,10 +2470,6 @@ impl<'a> Body<'a> {
         let text = own
             .unwrap_or_else(|| crate::control::hint(lang, kind))
             .to_owned();
-        // New content for a file leaves the parts of that file alone.
-        if !self.doc.derived.pieces.is_empty() {
-            return (text, None);
-        }
         let next = self.hints.len();
         let at = *self.hint_places.entry(text.clone()).or_insert(next);
         if at == next {
@@ -2484,6 +2500,17 @@ impl<'a> Body<'a> {
         self.blocks(x, rels, &c.content.0, cx, None);
         self.flush_breaks(x);
         self.mark(x, start, c.deleted, c.author.as_deref(), c.date.as_deref());
+    }
+
+    /// The highest number given so far.
+    pub fn last_id(&self) -> u32 {
+        self.next_id
+    }
+
+    /// Puts the marks of tracked changes at the end of a text where Word
+    /// can accept and reject them.
+    pub fn steady(&mut self, part: String) -> String {
+        crate::revision::steady_text(part, &mut || self.id())
     }
 
     /// Marks what was written from a place on as a tracked change.

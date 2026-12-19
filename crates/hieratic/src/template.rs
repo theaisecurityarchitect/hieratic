@@ -643,6 +643,21 @@ pub(crate) struct Rel {
     pub(crate) external: bool,
 }
 
+/// Parts the controls of a header from the data and the prompts of its file,
+/// which do not come along. Their texts stay, and Word numbers them anew.
+fn free_controls(root: &mut Element) {
+    each_mut(root, &mut |e| {
+        if e.name == "w:sdtPr" {
+            e.children.retain(|n| {
+                !matches!(n, Node::Element(c) if matches!(
+                    c.name.as_str(),
+                    "w:id" | "w:dataBinding" | "w15:dataBinding" | "w:placeholder"
+                ))
+            });
+        }
+    });
+}
+
 /// The relationships of the part `part`, if it has any.
 pub(crate) fn rels_of(files: &BTreeMap<String, Vec<u8>>, part: &str) -> Result<Vec<Rel>, String> {
     let (folder, file) = part.rsplit_once('/').unwrap_or(("", part));
@@ -1916,6 +1931,7 @@ impl Template {
                 check_fields(&root, what)?;
                 rename_styles(&mut root, &renames);
                 renumber(&mut root, &mut next_id);
+                free_controls(&mut root);
                 drop_packed_copies(&mut root);
                 let links = out.links(&files, &part, what, true, &mut seen)?;
                 check_uses(&root, &links, what)?;

@@ -145,10 +145,18 @@ fn the_controls_around_a_place_are_asked() {
         let file = body(&[p("one"), control(props, &p("in")), p("end")].concat());
         for change in [
             r#"{"block": 2, "content": ["n"]}"#,
-            r#"{"block": 2, "text": "n"}"#,
             r#"{"block": 2, "remove": true}"#,
         ] {
             refused(file.clone(), change, piece);
+        }
+        // A new text is stored as well, or the control goes on without
+        // the store.
+        let text = r#"{"block": 2, "text": "n"}"#;
+        if props == lock {
+            refused(file.clone(), text, piece);
+        } else {
+            let done = edit(file.clone(), text);
+            assert!(done.document().descendants("w:dataBinding").is_empty());
         }
         // Behind its last paragraph there is room behind the control.
         let done = edit(file, &format!(r#"{{"after": 2, "content": [{TABLE}]}}"#));

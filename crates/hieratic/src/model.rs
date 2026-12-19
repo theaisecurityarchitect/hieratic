@@ -1255,6 +1255,14 @@ impl Control {
 
     /// What the control shows while it holds a value. Empty without one.
     pub fn shown(&self) -> String {
+        // The value may be given at another control with the same name.
+        if let Some(value) = self.bind.as_ref().and_then(|b| b.value.get()) {
+            let mut same = self.clone();
+            same.bind = None;
+            same.checked = value == "true";
+            same.value = Some(value.clone());
+            return same.shown();
+        }
         match self.kind {
             ControlKind::Checkbox => if self.checked { "\u{2612}" } else { "\u{2610}" }.to_owned(),
             ControlKind::Date => self
@@ -1285,7 +1293,9 @@ impl Control {
     /// show.
     pub fn takes(&self) -> (Option<String>, crate::control::Takes) {
         use crate::control::Takes;
-        let value = self.value.clone().filter(|v| !v.is_empty());
+        // A line ends in one way in the data.
+        let value = self.value.as_ref().filter(|v| !v.is_empty());
+        let value = value.map(|v| v.replace("\r\n", "\n").replace('\r', "\n"));
         match self.kind {
             ControlKind::Checkbox => (self.checked.then(|| "true".to_owned()), Takes::Tick),
             ControlKind::Date => (
@@ -2918,7 +2928,11 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
                 return None;
             }
             if let Some(bind) = &control.bind {
-                let (value, takes) = control.takes();
+                let (mut value, takes) = control.takes();
+                // No tick is a value as well, if it was asked for.
+                if takes == crate::control::Takes::Tick && map.contains_key("checked") {
+                    value = Some(control.checked.to_string());
+                }
                 cx.binds.control(bind, value, takes);
             }
             Some(Inl::Control(Box::new(control)))
@@ -4070,7 +4084,20 @@ impl Decode for RowSpec {
                     ..Row::default()
                 })
             }),
-            Value::Object(map) => Some(Self(decode_map(map, cx, &["type"]))),
+            Value::Object(map) => {
+                let around = cx.in_tracked;
+                if let Some(change) = map.get("change") {
+                    if around.is_some() {
+                        cx.key("change", crate::track::nested);
+                        return None;
+                    }
+                    // What stands in the row goes or comes with it.
+                    cx.in_tracked = crate::track::row_kind(change);
+                }
+                let row = decode_map(map, cx, &["type"]);
+                cx.in_tracked = around;
+                Some(Self(row))
+            }
             _ => {
                 cx.expected("a row: an array of cells", v);
                 None
@@ -4354,6 +4381,7 @@ impl Table {
         }
         let header_len = self.header.len();
         let total = grid.len();
+        let all: Vec<&Row> = self.all_rows().collect();
         for (r, row) in self.all_rows().enumerate() {
             let placed = grid[r]
                 .iter()
@@ -4397,6 +4425,23 @@ impl Table {
             for (i, cell) in row.cells.iter().enumerate().take(placed) {
                 let span = usize::from(cell.0.rowspan);
                 let end = if r < header_len { header_len } else { total };
+                let kind = |r: &Row| r.change.as_ref().map(|c| c.deleted);
+                if span > 1
+                    && all[r..end.min(r + span)]
+                        .iter()
+                        .any(|o| kind(o) != kind(row))
+                {
+                    cx.key(key, |cx| {
+                        cx.index(index, |cx| {
+                            cx.index(i, |cx| {
+                                cx.error_hint(
+                                    "the cell spans rows that do not go or come together",
+                                    "give all rows it spans the same \"change\", or remove \"rowspan\"",
+                                );
+                            });
+                        });
+                    });
+                }
                 if r + span > end {
                     cx.key(key, |cx| {
                         cx.index(index, |cx| {

@@ -874,7 +874,10 @@ headings, lists, tables. What is deleted is not part of the document any more:
 it is not counted or listed, cannot have a `label`, and can hold paragraphs,
 headings, lists, tables, quotes, code and links only. What is inserted can
 hold everything but sections, the bibliography, the index and tables of
-contents. Changes do not stand in one another.
+contents. Changes do not stand in one another. The end of the last
+paragraph of a text, a cell or a note can be neither accepted nor rejected in
+Word; if it belongs to a change, the end of the paragraph in front is marked
+in its place, as Word does it.
 
 ```json
 {"type": "inserted", "date": "2026-12-01", "content": [
@@ -884,7 +887,9 @@ contents. Changes do not stand in one another.
 ```
 
 A row of a table is marked with `change`: `"inserted"`, `"deleted"`, or an
-object with `kind`, `author` and `date`.
+object with `kind`, `author` and `date`. What is said above about blocks
+holds for what stands in its cells too. All rows a cell spans have the same
+`change`.
 
 `was` marks a change of the look. On a piece of text it is an object with the
 text properties it had, on a paragraph or a heading one with `style` and the
@@ -1575,6 +1580,8 @@ the old one started at.
   other, so a second change sees what the first one wrote.
 - A text that is found nowhere is an error that names it, so nothing is
   missed silently. Neither text holds a line end or a tab.
+- Text in a content control that is locked against changes is left alone.
+  `fill` does fill in placeholders there: the lock is for the reader.
 - Texts are exchanged after the placeholders are filled, so what the data
   brings is exchanged too. What an exchange brings is never read as a
   placeholder.
@@ -1639,10 +1646,18 @@ The list in `add` may be empty, as it can come from data, and a number may
 stand where a text is meant.
 
 Bookmarks and content controls are found in the text, the headers, the
-footers and the notes. A content control that is locked against changes, or
-that shows a value stored elsewhere in the file (as the title on a cover
-page does), is not changed. A date control takes the text as it is given;
+footers and the notes. A content control that is locked against changes is
+not changed. A date control takes the text as it is given;
 `{{ date | date:long }}` in the change writes a date as the reader expects.
+
+Some controls show a value that the file stores apart from its text: the
+title on a cover page, or data that came with a form. Word puts the stored
+value into them whenever it opens the file. So whatever changes the text of
+such a control, be it `control`, `fill`, `replace` or a tracked change that
+is rejected, changes the stored value too, and with it all other places that
+show it. Where that cannot be done, as with a new text for a stored date, or
+with copies in a repeated part that now show different texts, the control
+goes on without the stored value, and keeps its text.
 
 Not yet: other pictures in place of those of the file; changing the numbers
 or the text of charts (a placeholder in a chart or a diagram is an error,

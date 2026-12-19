@@ -248,7 +248,7 @@ pub fn write(
     x.open("w:body", &[]);
     x.raw(&inner.finish());
     x.close("w:body").close("w:document");
-    let document = x.finish();
+    let document = body.steady(x.finish());
     if body.timed_out {
         return Err("writing the document takes too long".into());
     }
@@ -534,11 +534,13 @@ pub fn write(
             )?;
         }
     }
+    let mut last_id = body.last_id();
     for (kind, notes) in &note_parts {
-        zip.add(
-            &format!("word/{kind}s.xml"),
-            notes_part(kind, notes).as_bytes(),
-        )?;
+        let part = crate::revision::steady_text(notes_part(kind, notes), &mut || {
+            last_id += 1;
+            last_id
+        });
+        zip.add(&format!("word/{kind}s.xml"), part.as_bytes())?;
         if !notes.rels.is_empty() {
             zip.add(
                 &format!("word/_rels/{kind}s.xml.rels"),

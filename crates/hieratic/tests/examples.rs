@@ -428,6 +428,11 @@ fn the_documents_in_the_description_work() {
         p.assert_sound();
         match doc.get("edit").and_then(|e| e.as_str()) {
             Some("order.docx") => changed = Some(p.paragraphs()),
+            Some("offer.docx") if block.contains("\"track_changes\"") => {
+                let document = p.document();
+                assert!(!document.descendants("w:ins").is_empty());
+                assert!(!document.descendants("w:del").is_empty());
+            }
             Some("offer.docx") if block.contains("\"content\"") => {
                 assert!(p.text().contains("We deliver within two weeks."));
                 assert!(p.parts.contains_key("word/charts/chart1.xml"));

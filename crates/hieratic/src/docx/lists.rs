@@ -62,6 +62,10 @@ pub struct Abstract {
     /// anew at some level, and that level. Its levels are those that are
     /// not as in the definition.
     pub of: Option<(u32, usize)>,
+    /// How many lists it stands in without being a level of them, as in a
+    /// table in an entry. Word counts by definition, so it must not share
+    /// one with a list that goes on behind it.
+    pub within: usize,
 }
 
 /// All numbering definitions of a document.
@@ -219,15 +223,16 @@ impl Numbering {
             })
             .collect();
         let filled: Vec<Vec<Level>> = defs.iter().map(|d| fill(d)).collect();
-        let mut unique: Vec<(&Vec<Level>, &Option<String>)> = Vec::new();
+        let mut unique: Vec<(&Vec<Level>, Option<&String>)> = Vec::new();
         let mut uses: Vec<usize> = Vec::new();
         let mut index: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
         let mut shape_of: Vec<usize> = Vec::with_capacity(filled.len());
         for (levels, def) in filled.iter().zip(&defs) {
-            let key = format!("{:?}{levels:?}", def.style);
+            let key = format!("{}{:?}{levels:?}", def.within, def.style);
             let i = *index.entry(key).or_insert_with(|| {
-                unique.push((levels, &def.style));
+                // A style belongs to one definition.
+                unique.push((levels, def.style.as_ref().filter(|_| def.within == 0)));
                 uses.push(0);
                 unique.len() - 1
             });

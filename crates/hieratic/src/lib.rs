@@ -19,6 +19,7 @@
 //! planned.
 
 pub mod bib;
+mod bound;
 pub mod chart;
 pub mod control;
 pub mod csv;

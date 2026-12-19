@@ -4,6 +4,7 @@
 //! A control of one line is in `model`, beside the text it stands in.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{Map, Value, json};
 
@@ -299,6 +300,8 @@ pub struct Bind {
     pub name: Vec<String>,
     /// Which of the bound controls of the document this is.
     pub serial: usize,
+    /// The value of the name, once the whole document is read.
+    pub value: Arc<OnceLock<String>>,
 }
 
 impl Decode for Bind {
@@ -340,13 +343,19 @@ impl Decode for Bind {
             return None;
         }
         let serial = cx.binds.bound.len();
+        let found = Arc::new(OnceLock::new());
         cx.binds.bound.push(Bound {
             path: cx.pointer(),
             name: name.clone(),
             value: None,
             takes: Takes::Any,
+            found: Arc::clone(&found),
         });
-        Some(Self { name, serial })
+        Some(Self {
+            name,
+            serial,
+            value: found,
+        })
     }
 
     fn schema(_: &mut Defs) -> Value {
@@ -393,6 +402,8 @@ struct Bound {
     /// What it holds, if anything was given.
     value: Option<String>,
     takes: Takes,
+    /// Where the control learns the value of its name.
+    found: Arc<OnceLock<String>>,
 }
 
 /// The bound controls that were read so far.
@@ -503,6 +514,10 @@ pub fn settle(cx: &mut Cx) -> Option<Store> {
                 ),
                 Some("give both controls the same value, or bind them to different names".into()),
             );
+        }
+        if let Some(value) = &value {
+            // Set once: every control is settled once.
+            let _ = bound.found.set(value.clone());
         }
         places.push((xpath(place), value));
     }
@@ -761,7 +776,7 @@ pub fn glossary(hints: &[String]) -> String {
         x.open("w:behaviors", &[])
             .val("w:behavior", "content")
             .close("w:behaviors");
-        x.val("w:guid", format!("{{6D1F8B3E-52C7-4A90-B6E4-{i:012X}}}"));
+        x.val("w:guid", hint_guid(i));
         x.close("w:docPartPr").open("w:docPartBody", &[]);
         x.open("w:p", &[]).open("w:r", &[]);
         x.open("w:rPr", &[]).val("w:color", "808080").close("w:rPr");
@@ -771,6 +786,11 @@ pub fn glossary(hints: &[String]) -> String {
     }
     x.close("w:docParts").close("w:glossaryDocument");
     x.finish()
+}
+
+/// What tells the words with this number from all others.
+pub fn hint_guid(index: usize) -> String {
+    format!("{{6D1F8B3E-52C7-4A90-B6E4-{index:012X}}}")
 }
 
 /// The name of the words with this number.
