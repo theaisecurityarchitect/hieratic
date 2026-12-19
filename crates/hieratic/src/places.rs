@@ -697,7 +697,7 @@ fn runs<'a>(e: &'a Element, out: &mut Vec<&'a Element>) {
 }
 
 /// A copy of how something looks, without what records a tracked change.
-fn look(props: &Element) -> Element {
+pub(crate) fn look(props: &Element) -> Element {
     let mut props = props.clone();
     props.children.retain(|n| {
         !matches!(n, Node::Element(c) if matches!(
@@ -1091,6 +1091,13 @@ fn span(tcpr: Option<&Element>) -> usize {
         .max(1)
 }
 
+/// Whether a cell is joined with the one above it.
+fn covered(tc: &Element) -> bool {
+    tc.child("w:tcPr")
+        .and_then(|p| p.child("w:vMerge"))
+        .is_some_and(|m| m.attr("w:val") != Some("restart"))
+}
+
 /// Lets the cells of a row start the merges that the row above started,
 /// and hold what stood there.
 fn start_merges(row: &mut Element, starts: &[(usize, Vec<Node>)]) {
@@ -1157,6 +1164,10 @@ pub(crate) struct Places {
     /// The part each piece was made for: its pictures and links belong to
     /// that part.
     pub targets: Vec<usize>,
+    /// Whether the changes are tracked: what is taken out stays then.
+    pub tracked: bool,
+    /// What the blocks that are being changed are those of.
+    holder: &'static str,
     /// What tells an empty control.
     pub prompts: crate::revision::Prompts,
     /// What accepting and rejecting left to be done.
@@ -1175,6 +1186,8 @@ impl Places {
             deadline,
             pieces: Vec::new(),
             targets: Vec::new(),
+            tracked: false,
+            holder: "file",
             prompts: crate::revision::Prompts::default(),
             settled: crate::revision::Settled::new(),
         }
@@ -1327,7 +1340,10 @@ impl Places {
         match out.len() {
             1 => Ok(out.remove(0)),
             0 if number > total => Err(Trouble::hint(
-                format!("there is no {what} {number}: the file has {total}"),
+                format!(
+                    "there is no {what} {number}: the {} has {total}",
+                    self.holder
+                ),
                 "\"hieratic inspect\" lists what the file holds; the numbers count from 1 in the file as it was handed over",
             )),
             0 => Err(Trouble::hint(
@@ -1402,6 +1418,11 @@ impl Places {
     ) -> Result<(), Trouble> {
         let at_story = part.unwrap_or(0);
         (self.blocks, self.tables) = self.counts.get(&at_story).copied().unwrap_or_default();
+        self.holder = match stories.get(at_story).map(|s| story_kind(&s.root)) {
+            Some("header") => "header",
+            Some("footer") => "footer",
+            _ => "file",
+        };
         match step {
             // Made where the parts of the file are at hand.
             Step::Replace(_) | Step::In(..) | Step::Image { .. } | Step::Chart { .. } => Ok(()),
@@ -1601,6 +1622,16 @@ impl Places {
                 }
                 let mut found = Vec::new();
                 cells_mut(e, &mut found);
+                if cells.len() > found.len() && cells.iter().flatten().count() == 1 {
+                    return Err(Trouble::hint(
+                        format!(
+                            "there is no cell {} in row {row} of table {table}: the row has {}",
+                            cells.len(),
+                            found.len()
+                        ),
+                        "cells count from 1; those that are joined count as one",
+                    ));
+                }
                 if cells.len() > found.len() {
                     return Err(Trouble::hint(
                         format!(
@@ -1613,6 +1644,15 @@ impl Places {
                 }
                 for (i, (cell, text)) in found.into_iter().zip(cells).enumerate() {
                     let Some(text) = text else { continue };
+                    if covered(cell) {
+                        return Err(Trouble::hint(
+                            format!(
+                                "cell {} in row {row} of table {table} is joined with the cell above it, which holds the text of both",
+                                i + 1
+                            ),
+                            "name the first row of the joined cells, and give null for this one",
+                        ));
+                    }
                     set_cell_text(cell, text, None).map_err(|what| {
                         Trouble::hint(
                             format!(
@@ -1654,7 +1694,15 @@ impl Places {
                 }
                 // Cells that were joined with cells of this row start
                 // the join themselves from now on.
-                let starts = merge_starts(e);
+                let mut starts = merge_starts(e);
+                // The old row stays until the change is accepted, with its
+                // marks and the changes of others: what stands below is a
+                // plain copy.
+                if self.tracked {
+                    for (_, content) in &mut starts {
+                        *content = crate::revision::plain_copy(content, &self.prompts);
+                    }
+                }
                 let next = all
                     .iter()
                     .skip_while(|r| !std::ptr::eq(**r, e))
@@ -1901,11 +1949,7 @@ impl Places {
         let what = format!("cell {cell} in row {row} of table {table}");
         free(body, &path, Change::Blocks, &what)?;
         let tc = at(body, &path).ok_or_else(lost)?;
-        if tc
-            .child("w:tcPr")
-            .and_then(|p| p.child("w:vMerge"))
-            .is_some_and(|m| m.attr("w:val") != Some("restart"))
-        {
+        if covered(tc) {
             return Err(Trouble::hint(
                 format!("{what} is joined with the cell above it, which holds the text of both"),
                 "name the first row of the joined cells",
@@ -2070,17 +2114,31 @@ impl Places {
             if stories.iter().any(|s| crate::formfield::has(&s.root, name)) {
                 return self.form_fields(stories, name, text, checked);
             }
+            if stories.iter().any(|s| crate::formfield::had(&s.root, name)) {
+                return Err(Trouble::hint(
+                    format!(
+                        "the form field \"{}\" stands in text that was deleted or moved away",
+                        shorten(name)
+                    ),
+                    "accept or refuse the tracked change first",
+                ));
+            }
             let mut names = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
             for story in stories.iter() {
                 for sdt in story.root.descendants("w:sdt") {
                     if let Some(pr) = sdt.child("w:sdtPr")
                         && let Some(name) = val(pr, "w:tag").or(val(pr, "w:alias"))
-                        && !names.iter().any(|n| n == name)
+                        && seen.insert(name)
                     {
                         names.push(name.to_owned());
                     }
                 }
-                crate::formfield::names(&story.root, &mut names);
+                for name in crate::formfield::names(&story.root) {
+                    if seen.insert(name) {
+                        names.push(name.to_owned());
+                    }
+                }
             }
             return Err(Trouble::hint(
                 format!("the file has no content control \"{}\"", shorten(name)),
@@ -2134,12 +2192,7 @@ impl Places {
         let what = format!("the form field \"{}\"", shorten(name));
         for story in stories.iter_mut() {
             for path in crate::formfield::ways(&story.root, name) {
-                let here = at(&story.root, &path).ok_or_else(lost)?;
-                let around = not_for_text(&story.root, &path).or_else(|| {
-                    matches!(here.name.as_str(), "w:del" | "w:moveFrom")
-                        .then_some("text that was deleted or moved away")
-                });
-                if let Some(around) = around {
+                if let Some(around) = not_for_text(&story.root, &path) {
                     return Err(Trouble::hint(
                         format!("{what} stands in {around}"),
                         "accept or refuse the tracked change first",

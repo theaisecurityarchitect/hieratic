@@ -565,11 +565,12 @@ impl<'a> Pen<'a> {
         out: &mut Vec<(Way, Vec<Node>)>,
     ) {
         let gone = |list: Vec<Token>| {
-            let mut nodes = join(list);
-            for e in nodes.iter_mut().filter_map(el_mut) {
-                self.without_kept(e);
-            }
-            (Way::Gone, nodes)
+            let mut around = Element {
+                children: join(list),
+                ..Element::default()
+            };
+            self.without_kept(&mut around);
+            (Way::Gone, around.children)
         };
         let mut lost = lost.into_iter().peekable();
         let mut new = Vec::new();
@@ -868,7 +869,7 @@ pub(crate) fn steady_end(
             continue;
         };
         take_end_mark(p, name);
-        let Some(at) = in_front(&list[..last], name) else {
+        let Some(at) = in_front(&list[..last], name, ours) else {
             continue;
         };
         let (author, date) = (old.attr("w:author").unwrap_or_default(), old.attr("w:date"));
@@ -880,6 +881,10 @@ pub(crate) fn steady_end(
         let Some(Node::Element(front)) = list.get_mut(at) else {
             continue;
         };
+        // That somebody added the very last paragraph cannot be settled; now
+        // that it is the last no more, the mark of this change takes the
+        // place of theirs.
+        take_end_mark(front, name);
         track::end_mark(front, &mark, id());
         let (front, front_sign) = (look_of(front), sign_look(front));
         let Some(Node::Element(p)) = list.get_mut(last) else {
@@ -1006,7 +1011,7 @@ fn child_mut<'e>(e: &'e mut Element, name: &str) -> Option<&'e mut Element> {
 }
 
 /// The last paragraph in front of a change that is not part of it.
-fn in_front(list: &[Node], name: &str) -> Option<usize> {
+fn in_front(list: &[Node], name: &str, ours: &dyn Fn(&Element) -> bool) -> Option<usize> {
     for (i, node) in list.iter().enumerate().rev() {
         let Some(e) = el(node) else { continue };
         match e.name.as_str() {
@@ -1016,7 +1021,7 @@ fn in_front(list: &[Node], name: &str) -> Option<usize> {
                 {
                     return None;
                 }
-                if end_mark(e, name).is_none() {
+                if end_mark(e, name).is_none_or(|m| name == "w:ins" && !ours(m)) {
                     return Some(i);
                 }
             }
@@ -1335,6 +1340,8 @@ struct Settler<'a> {
     moves: bool,
     /// The rows of tables that went.
     rows: usize,
+    /// Whether what is settled stands in a line.
+    line: bool,
     prompts: &'a Prompts,
     deadline: Option<Instant>,
     steps: usize,
@@ -1470,7 +1477,7 @@ impl Settler<'_> {
 
     /// Finds the controls that were added or taken out while their content
     /// was not, and marks those that go.
-    fn controls(&mut self, e: &mut Element, open: &mut BTreeMap<String, bool>) {
+    fn controls(&mut self, e: &mut Element, open: &mut BTreeSet<String>) {
         for child in e.children.iter_mut().filter_map(el_mut) {
             let around = self.active;
             if self.block.is_some() && child.attr(BLOCK) == self.block.as_deref() {
@@ -1478,15 +1485,15 @@ impl Settler<'_> {
             }
             let id = || child.attr("w:id").unwrap_or_default().trim().to_owned();
             if let Some(added) = control_range(&child.name) {
-                if self.mine(child) {
-                    open.insert(id(), added != self.accept);
+                if self.mine(child) && added != self.accept {
+                    open.insert(id());
                 }
             } else if child.name.starts_with("w:customXml") && child.name.ends_with("RangeEnd") {
                 open.remove(&id());
             } else {
                 if (wrapper(&child.name) || child.name == "w:smartTag")
                     && child.name != "w:sdtContent"
-                    && open.values().any(|goes| *goes)
+                    && !open.is_empty()
                 {
                     set_attr(child, UNWRAP, "1".into());
                 }
@@ -1497,6 +1504,7 @@ impl Settler<'_> {
     }
 
     /// Finds the names of the moves of which an end stands in the block.
+    /// `open` holds the ranges that are open and not found yet.
     fn moved(
         &mut self,
         e: &Element,
@@ -1516,7 +1524,7 @@ impl Settler<'_> {
                     open.remove(&range_id(child));
                 }
                 "w:moveFrom" | "w:moveTo" if self.mine(child) => {
-                    names.extend(open.values().cloned());
+                    names.extend(std::mem::take(open).into_values());
                 }
                 _ => {}
             }
@@ -1642,7 +1650,10 @@ impl Settler<'_> {
     /// Settles what stands in an element.
     fn within(&mut self, e: &mut Element) {
         let children = std::mem::take(&mut e.children);
+        let line = self.line;
+        self.line &= e.name != "w:txbxContent";
         e.children = self.list(children);
+        self.line = line;
         // A text of its own ends with a paragraph.
         if matches!(
             e.name.as_str(),
@@ -1761,7 +1772,16 @@ impl Settler<'_> {
                 node => inner.push(node),
             }
         }
-        let inner = self.list(inner);
+        let line = std::mem::replace(&mut self.line, true);
+        let mut inner = self.list(inner);
+        self.line = line;
+        // A paragraph that goes as a whole takes its empty controls along.
+        if goes && inner.iter().filter_map(el).all(says_nothing) {
+            let list = std::mem::take(&mut inner);
+            for node in list {
+                take_marks(node, &mut inner);
+            }
+        }
         p.children.extend(inner);
         goes
     }
@@ -1839,7 +1859,9 @@ impl Settler<'_> {
                 self.within(&mut e);
                 let unwrap = e.attr(UNWRAP).is_some();
                 e.attrs.retain(|(k, _)| k != UNWRAP);
-                if !unwrap && (full(&e) || !was) {
+                // In a line a control stays when its text goes, unless the
+                // change was about the control itself.
+                if !unwrap && (self.line || full(&e) || !was) {
                     if self.found > found {
                         tick(&mut e);
                         last_choice(&mut e);
@@ -2003,18 +2025,45 @@ struct Carry {
     place: Option<usize>,
 }
 
+/// Whether a piece of a line shows nothing: a mark, or a control without
+/// content.
+fn says_nothing(e: &Element) -> bool {
+    mark(&e.name)
+        || e.name == GONE
+        || e.name == "w:proofErr"
+        || e.name.ends_with("RangeStart")
+        || e.name.ends_with("RangeEnd")
+        || e.name == "w:sdt"
+            && e.elements()
+                .filter(|c| c.name == "w:sdtContent")
+                .flat_map(Element::elements)
+                .all(says_nothing)
+}
+
+/// What is left of a control without content when it goes.
+fn take_marks(node: Node, out: &mut Vec<Node>) {
+    match node {
+        Node::Element(e) if e.name == "w:sdt" => {
+            for content in e.children {
+                if let Node::Element(content) = content
+                    && content.name == "w:sdtContent"
+                {
+                    for node in content.children {
+                        take_marks(node, out);
+                    }
+                }
+            }
+        }
+        node => out.push(node),
+    }
+}
+
 /// Puts what is left of paragraphs that went where no paragraph follows.
 fn flush(carry: &mut Option<Carry>, out: &mut Vec<Node>) {
     let Some(carry) = carry.take() else {
         return;
     };
-    let nothing = |e: &Element| {
-        mark(&e.name)
-            || e.name == "w:proofErr"
-            || e.name.ends_with("RangeStart")
-            || e.name.ends_with("RangeEnd")
-    };
-    if carry.held.iter().filter_map(el).all(nothing) {
+    if carry.held.iter().filter_map(el).all(says_nothing) {
         let marks = carry.held.into_iter();
         out.extend(marks.filter(|n| el(n).is_some_and(|e| e.name != "w:proofErr")));
         return;
@@ -2089,9 +2138,19 @@ fn undelete(e: &mut Element) {
     e.children.iter_mut().filter_map(el_mut).for_each(undelete);
 }
 
-/// What settling leaves to be done at the end: the parts in which changes
-/// were settled, with the numbers of the ranges that began there.
-pub(crate) type Settled = BTreeMap<usize, BTreeSet<String>>;
+/// What settling leaves to be done at the end in a part in which changes
+/// were settled.
+#[derive(Debug, Default)]
+pub(crate) struct Rest {
+    /// The numbers of the ranges that began there.
+    ranges: BTreeSet<String>,
+    /// The numbers of the bookmarks of tables of contents that stood around
+    /// nothing before.
+    empty: BTreeSet<String>,
+}
+
+/// The same for all parts.
+pub(crate) type Settled = BTreeMap<usize, Rest>;
 
 /// Accepts or rejects tracked changes of the file.
 pub(crate) fn settle(
@@ -2117,6 +2176,7 @@ pub(crate) fn settle(
             ranges: BTreeSet::new(),
             moves: false,
             rows: 0,
+            line: false,
             prompts,
             deadline,
             steps: 0,
@@ -2143,15 +2203,32 @@ pub(crate) fn settle(
             }
         }
         if controls {
-            settler.controls(&mut story.root, &mut BTreeMap::new());
+            settler.controls(&mut story.root, &mut BTreeSet::new());
         }
+        let empty = match settled.contains_key(&i) {
+            true => BTreeSet::new(),
+            false => {
+                let mut empty = BTreeSet::new();
+                crate::template::each_mut(&mut story.root, &mut |e| {
+                    empty.extend(empty_targets(&e.children).into_values());
+                });
+                empty
+            }
+        };
         settler.within(&mut story.root);
         if settler.late {
             return Err(Trouble::new("changing the file takes too long"));
         }
         if settler.found > 0 {
             story.touched = true;
-            settled.entry(i).or_default().extend(settler.ranges);
+            settled
+                .entry(i)
+                .or_insert_with(|| Rest {
+                    empty,
+                    ..Rest::default()
+                })
+                .ranges
+                .extend(settler.ranges);
         }
         found += settler.found;
     }
@@ -2196,9 +2273,114 @@ pub(crate) fn settle(
     ))
 }
 
+/// A copy of something with all changes in it accepted, and without the
+/// marks of bookmarks and comments: those stay where they were.
+pub(crate) fn plain_copy(nodes: &[Node], prompts: &Prompts) -> Vec<Node> {
+    let mut settler = Settler {
+        accept: true,
+        author: None,
+        active: true,
+        block: None,
+        found: 0,
+        ranges: BTreeSet::new(),
+        moves: false,
+        rows: 0,
+        line: false,
+        prompts,
+        deadline: None,
+        steps: 0,
+        late: false,
+    };
+    let mut around = Element {
+        children: nodes.to_vec(),
+        ..Element::default()
+    };
+    settler.controls(&mut around, &mut BTreeSet::new());
+    settler.within(&mut around);
+    crate::template::each_mut(&mut around, &mut |e| {
+        e.children.retain(|n| {
+            el(n).is_none_or(|c| {
+                !mark(&c.name)
+                    && c.name != GONE
+                    && !(c.name.ends_with("RangeEnd") && c.name.starts_with("w:"))
+            })
+        });
+    });
+    around.children
+}
+
+/// How often each number of a drawing or a control is there.
+fn numbers(root: &Element, out: &mut BTreeMap<(bool, String), usize>) {
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        if let Some((control, key)) = number_of(e)
+            && let Some(id) = e.attr(key)
+        {
+            *out.entry((control, id.trim().to_owned())).or_default() += 1;
+        }
+        stack.extend(e.elements());
+    }
+}
+
+/// Whether an element holds the number of a control or of a drawing, and
+/// under which name.
+fn number_of(e: &Element) -> Option<(bool, &'static str)> {
+    match e.name.as_str() {
+        "wp:docPr" => Some((false, "id")),
+        "w:id" => Some((true, "w:val")),
+        _ => None,
+    }
+}
+
+/// Gives the drawings and controls numbers of their own that a tracked
+/// change shows twice: as they were and as they are.
+pub(crate) fn own_numbers(stories: &mut [Story], before: &[Element]) {
+    let (mut was, mut now) = (BTreeMap::new(), BTreeMap::new());
+    for root in before {
+        numbers(root, &mut was);
+    }
+    for story in stories.iter() {
+        numbers(&story.root, &mut now);
+    }
+    let mut left: BTreeMap<(bool, String), usize> = now
+        .iter()
+        .filter_map(|(key, many)| {
+            let may = was.get(key).copied().unwrap_or(0).max(1);
+            (*many > may).then(|| (key.clone(), may))
+        })
+        .collect();
+    if left.is_empty() {
+        return;
+    }
+    let mut next = 1u32;
+    for story in stories.iter_mut().filter(|s| s.touched) {
+        let mut stack = vec![&mut story.root];
+        while let Some(e) = stack.pop() {
+            if let Some((control, key)) = number_of(e)
+                && let Some(id) = e.attr(key)
+                && let Some(may) = left.get_mut(&(control, id.trim().to_owned()))
+            {
+                if *may > 0 {
+                    *may -= 1;
+                } else {
+                    let new = loop {
+                        next += 1;
+                        let new = next.to_string();
+                        if !now.contains_key(&(control, new.clone())) {
+                            break new;
+                        }
+                    };
+                    set_attr(e, key, new);
+                }
+            }
+            stack.extend(e.children.iter_mut().rev().filter_map(el_mut));
+        }
+    }
+}
+
 /// Does what settling has left for the end.
 pub(crate) fn finish(stories: &mut [Story], settled: &mut Settled) {
-    for (i, ranges) in std::mem::take(settled) {
+    for (i, Rest { ranges, empty }) in std::mem::take(settled) {
         let Some(story) = stories.get_mut(i) else {
             continue;
         };
@@ -2214,43 +2396,44 @@ pub(crate) fn finish(stories: &mut [Story], settled: &mut Settled) {
             });
         }
         unused_comments(&mut story.root);
-        empty_targets(&mut story.root);
+        // Where the heading of a table of contents went, its bookmark goes.
+        crate::template::each_mut(&mut story.root, &mut |e| {
+            let mut goes = empty_targets(&e.children);
+            goes.retain(|_, id| !empty.contains(id));
+            if !goes.is_empty() {
+                let mut i = 0;
+                e.children.retain(|_| {
+                    i += 1;
+                    !goes.contains_key(&(i - 1))
+                });
+            }
+        });
     }
 }
 
-/// Takes out the bookmarks of a table of contents that stand around
-/// nothing: their headings went.
-fn empty_targets(root: &mut Element) {
-    crate::template::each_mut(root, &mut |e| {
-        let list = &e.children;
-        let mut goes = BTreeSet::new();
-        for (i, start) in list.iter().enumerate() {
-            let Some(start) = el(start).filter(|s| {
-                s.name == "w:bookmarkStart"
-                    && s.attr("w:name").is_some_and(|n| n.starts_with("_Toc"))
-            }) else {
-                continue;
-            };
-            let end = list[i + 1..]
-                .iter()
-                .take_while(|n| el(n).is_some_and(|c| mark(&c.name)))
-                .position(|n| {
-                    el(n).is_some_and(|c| {
-                        c.name == "w:bookmarkEnd" && range_id(c) == range_id(start)
-                    })
-                });
-            if let Some(end) = end {
-                goes.extend([i, i + 1 + end]);
+/// The marks in a list that belong to bookmarks of a table of contents
+/// that stand around nothing, by their places, with their numbers.
+fn empty_targets(list: &[Node]) -> BTreeMap<usize, String> {
+    let mut goes = BTreeMap::new();
+    let mut open: BTreeMap<String, usize> = BTreeMap::new();
+    for (i, node) in list.iter().enumerate() {
+        match el(node).filter(|e| mark(&e.name)) {
+            Some(e) if e.name == "w:bookmarkStart" => {
+                let name = e.attr("w:name").unwrap_or_default();
+                if name.starts_with("_Toc") {
+                    open.insert(range_id(e), i);
+                }
             }
+            Some(e) if e.name == "w:bookmarkEnd" => {
+                if let Some(start) = open.remove(&range_id(e)) {
+                    goes.extend([(start, range_id(e)), (i, range_id(e))]);
+                }
+            }
+            Some(_) => {}
+            None => open.clear(),
         }
-        if !goes.is_empty() {
-            let mut i = 0;
-            e.children.retain(|_| {
-                i += 1;
-                !goes.contains(&(i - 1))
-            });
-        }
-    });
+    }
+    goes
 }
 
 /// Lets a checkbox hold the state its sign shows: a change marks only the
@@ -2408,13 +2591,30 @@ pub(crate) fn describe(stories: &[Story], most: usize) -> (Vec<Value>, usize) {
         }
     }
     fn blocks<'s>(e: &'s Element, place: &'s str, number: &mut usize, out: &mut Vec<Found<'s>>) {
-        for child in e.elements() {
+        let mut beside = e.elements().peekable();
+        while let Some(child) = beside.next() {
             match child.name.as_str() {
                 "w:p" | "w:tbl" => {
                     *number += 1;
                     walk(child, place, Some(*number), out);
                 }
                 name if wrapper(name) => blocks(child, place, number, out),
+                // A control around blocks that was added or taken out.
+                name if control_range(name).is_some() => {
+                    let begins = beside
+                        .peek()
+                        .is_some_and(|next| next.name != "w:sdtContent" && wrapper(&next.name));
+                    if let Some(kind) = change_kind(name).filter(|_| begins) {
+                        out.push(Found {
+                            place,
+                            block: None,
+                            kind,
+                            author: child.attr("w:author").unwrap_or_default(),
+                            date: child.attr("w:date").unwrap_or_default(),
+                            text: String::new(),
+                        });
+                    }
+                }
                 _ => {}
             }
         }

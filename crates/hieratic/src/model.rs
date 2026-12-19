@@ -8068,6 +8068,11 @@ impl Document {
             info: ground.info.clone(),
             ..Self::default()
         };
+        // Changes the new content brings are signed like the others.
+        if let Some(track) = self.track_changes.as_ref().filter(|t| t.on) {
+            let by = track.by.as_ref().and_then(|by| by.author.clone());
+            new.info.author.0 = vec![by.unwrap_or_else(|| "Author".to_owned())];
+        }
         new.props.lang = self
             .props
             .lang

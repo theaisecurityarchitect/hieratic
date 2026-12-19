@@ -1658,7 +1658,7 @@ what is in the way. Use `replace` to exchange only the words.
 | `bookmark`, `text` | Puts the text between the two ends of the bookmark, in place of what stands there. The bookmark stays, so the place can be changed again. Its two ends must lie in one paragraph. An empty bookmark gets the look of the text beside it. |
 | `control`, `text` | Puts the text into every content control that has this tag, or, if none has, this title. A control with a list of choices takes one of them, named by what is shown or by what is stored; a list that also takes other text takes any. If it held several paragraphs, one is left, which looks like the first. The words that ask for input go, and the text looks as text put in by a reader. |
 | `control`, `checked` | Ticks a checkbox, or takes the tick away. |
-| `table`, `row`, `cells` | Gives the cells of the row new texts, in their order; `null` leaves a cell as it is, and cells behind the last text are left alone. Cells that are joined count as one. |
+| `table`, `row`, `cells` | Gives the cells of the row new texts, in their order; `null` leaves a cell as it is, and cells behind the last text are left alone. Cells that are joined count as one; downwards only the first of them takes a text. |
 | `table`, `row`, `cell`, `text` | The same for one cell, named by its number. With `content` it takes [new content](#new-content). |
 | `table`, `row`, `remove` | Takes the row out. A table keeps at least one row; cells that were joined with a cell of the row downwards stay joined, and keep its text. |
 | `table`, `add`, `after_row` | New rows, each a list of texts. They go behind row `after_row`, at the start with 0, and at the end without it, and look like the row they follow; behind a heading row, like the row below it. Rows added behind the same row stand in the order of the changes. Where cells are joined downwards over the place, they are joined over the new row too, and its text for them is `null`. |
@@ -1714,8 +1714,14 @@ A picture of the file shows another file and keeps its place, its frame, its
 border and its effects. `image` says which one: by its number, counted in the
 text or, with `in`, in a header or a footer, or by its alternative text, its
 title or its name; every picture that is called so is exchanged, wherever it
-stands. `hieratic inspect` lists them. `src` and `fallback` are those of an
-[picture](#pictures) in a new document.
+stands. `hieratic inspect` lists them. A picture in a
+note has no number and is called by its texts. `src` and `fallback` are those
+of a [picture](#pictures) in a new document. A picture written by an old
+program shows an SVG only with a `fallback`.
+
+A picture in a text box is exchanged in both copies Word keeps of it. One in a
+picture control that is locked is left alone with an error; if the control
+takes its picture from data stored in the file, it lets go of that data.
 
 `fit` says what happens if the new picture has another shape: `contain` (the
 default) shows all of it, as large as fits into the old frame; `cover` fills the
@@ -1849,7 +1855,8 @@ Some things are not shown as tracked:
 - a tracked change somebody else made stays theirs. Text of theirs that the
   request takes out is marked as deleted inside it;
 - the look of the paragraph sign at the very end of a text, as Word cannot
-  settle a change of it: it stays as it was;
+  settle a change of it: it stays as it was, also where a new table at the end
+  would get a small one behind it;
 - the day behind a date control: after rejecting a new text the old one is
   back, and the control opens its calendar on today.
 
@@ -1858,6 +1865,13 @@ marked, which shows and does the same.
 
 A field that goes on from one paragraph into the next cannot be taken out
 as a tracked change.
+
+A row whose cells start a join downwards and that is taken out leaves a copy of
+their text in the row below, as without tracking. Bookmarks, comments and the
+changes of others stay in the old row, and go with it when that is accepted.
+
+Changes that the new content of the request brings along (`inserted`,
+`deleted`) are signed like the rest if they name nobody.
 
 ### Accepting and rejecting
 
@@ -1869,7 +1883,7 @@ of the look. Two more properties choose among them:
 | Property | Meaning |
 | --- | --- |
 | `author` | Only the changes of this person, named as `inspect` shows it; `""` for changes that do not say who made them. An unknown name is an error that lists those there are. |
-| `block` | Only the changes in this block, and the one at its end. Text that was moved is settled at both of its places. |
+| `block` | Only the changes in this block, and the one at its end. That a control around whole blocks was added or taken out belongs to no block; `inspect` lists it without a number. Text that was moved is settled at both of its places. |
 
 Notes, comments, pictures and charts whose place in the text goes with a
 change go too, here as with every other change, so nothing of them is left in

@@ -813,8 +813,17 @@ impl<'d> Filler<'d> {
                                     name: name.to_owned(),
                                     ..tag.clone()
                                 };
-                                let found = self.value_text(&tag);
-                                file = Some(found.trim().to_owned());
+                                let found = self.value_text(&tag).trim().to_owned();
+                                if file.as_ref().is_some_and(|f| *f != found) {
+                                    self.trouble(Trouble::hint(
+                                        format!(
+                                            "the alternative text of a picture asks for two pictures{}",
+                                            self.place
+                                        ),
+                                        "leave one placeholder for a picture in it, in Word",
+                                    ));
+                                }
+                                file = Some(found);
                             }
                             None => value.push_str(&self.value_text(&tag)),
                         }
@@ -1491,8 +1500,10 @@ impl<'d> Filler<'d> {
         };
         match e.name.as_str() {
             "w:r" => Node::Element(self.run(e)),
-            "w:hyperlink" | "w:ins" | "w:del" | "w:smartTag" | "w:fldSimple" | "w:sdtContent"
-            | "w:customXml" | "w:dir" | "w:bdo" | "w:moveFrom" | "w:moveTo" => {
+            // What somebody took out stays as it was.
+            "w:del" | "w:moveFrom" => Node::Element(e),
+            "w:hyperlink" | "w:ins" | "w:smartTag" | "w:fldSimple" | "w:sdtContent"
+            | "w:customXml" | "w:dir" | "w:bdo" | "w:moveTo" => {
                 let children = std::mem::take(&mut e.children);
                 e.children = self.inline(children);
                 Node::Element(e)
@@ -1642,11 +1653,33 @@ impl<'d> Filler<'d> {
         if e.children.iter().any(goes) {
             if matches!(
                 e.name.as_str(),
-                "w:drawing" | "w:pict" | "mc:AlternateContent" | "mc:Choice"
+                "w:drawing"
+                    | "w:pict"
+                    | "mc:AlternateContent"
+                    | "mc:Choice"
+                    | "wp:inline"
+                    | "wp:anchor"
+                    | "a:graphic"
+                    | "a:graphicData"
             ) {
                 e.name = NONE.into();
             }
             e.children.retain(|n| !goes(n));
+            // A group goes with the last thing in it.
+            if matches!(e.name.as_str(), "wpg:wgp" | "wpg:grpSp" | "v:group")
+                && !e.elements().any(|c| {
+                    matches!(
+                        c.name.as_str(),
+                        "pic:pic"
+                            | "wps:wsp"
+                            | "wpg:grpSp"
+                            | "wpg:graphicFrame"
+                            | "wp14:contentPart"
+                    ) || c.name.starts_with("v:")
+                })
+            {
+                e.name = NONE.into();
+            }
         }
         e
     }
@@ -3823,7 +3856,9 @@ pub fn edit(
     if job.steps.iter().any(|(step, _)| step.settles()) {
         places.prompts = crate::revision::Prompts::of(&stories, &styles);
     }
+    places.tracked = job.track.is_some();
     let signs = signs_of(&stories[..live]);
+    let notes = notes_of(&stories, &changed, &files);
     let links = links_of(&stories[..live]);
     let bound = crate::bound::Bound::read(&stories[..live], &files);
     let counts = job.steps.iter().any(|(step, _)| step.counts());
@@ -3957,7 +3992,7 @@ pub fn edit(
     // New content gets its styles, lists, pictures and notes before it is
     // put in its place.
     let mut captions = BTreeSet::new();
-    let mut brings_marks = false;
+    let mut brought_marks: BTreeSet<String> = BTreeSet::new();
     if job.steps.iter().any(|(step, _)| step.moves())
         && let Some(document) = stories.first_mut()
     {
@@ -3986,10 +4021,13 @@ pub fn edit(
         })?;
         work = std::mem::take(&mut graft.work);
         places.targets = targets;
-        brings_marks = taken.pieces.iter().flatten().any(|n| {
-            matches!(n, Node::Element(e) if !e.descendants("w:ins").is_empty()
-                || !e.descendants("w:del").is_empty())
-        });
+        for node in taken.pieces.iter().flatten() {
+            if let Node::Element(e) = node {
+                let marks = e.descendants("w:ins").into_iter();
+                let marks = marks.chain(e.descendants("w:del"));
+                brought_marks.extend(marks.filter_map(|m| m.attr("w:id")).map(str::to_owned));
+            }
+        }
         places.pieces = taken.pieces;
         captions.extend(taken.captions);
     }
@@ -4080,7 +4118,7 @@ pub fn edit(
     for document in stories
         .iter_mut()
         .enumerate()
-        .filter(|(i, _)| brings_marks && into.contains(i))
+        .filter(|(i, _)| !brought_marks.is_empty() && into.contains(i))
         .map(|(_, story)| story)
     {
         let used: BTreeSet<u32> = {
@@ -4093,7 +4131,9 @@ pub fn edit(
             used
         };
         let mut last = 0;
-        crate::revision::steady_ends(&mut document.root, &|_| true, &mut || {
+        // Only marks that came with it: those of others stay where they are.
+        let ours = |m: &Element| m.attr("w:id").is_some_and(|id| brought_marks.contains(id));
+        crate::revision::steady_ends(&mut document.root, &ours, &mut || {
             last += 1;
             while used.contains(&last) {
                 last += 1;
@@ -4113,17 +4153,23 @@ pub fn edit(
     {
         let mut pen =
             crate::revision::Pen::new(author, date.as_deref(), &stories, &before, bounds.deadline);
-        for (story, mut old) in stories.iter_mut().zip(before) {
+        let mut before = before;
+        for (story, old) in stories.iter_mut().zip(&mut before) {
             if story.touched {
-                crate::places::unmark(&mut old);
-                pen.story(&old, &mut story.root).map_err(one)?;
+                crate::places::unmark(old);
+                pen.story(old, &mut story.root).map_err(one)?;
             }
             crate::revision::unname(&mut story.root);
         }
+        let shown = before.len();
+        crate::revision::own_numbers(&mut stories[..shown], &before);
     }
     let lost: BTreeSet<(&str, String)> = {
         let left = signs_of(&stories[..live]);
-        signs.difference(&left).cloned().collect()
+        // Those the file had, and those that came and went again.
+        let came = notes_of(&stories, &changed, &files);
+        let all = signs.iter().chain(came.difference(&notes));
+        all.filter(|s| !left.contains(s)).cloned().collect()
     };
     let mut lost_links = BTreeSet::new();
     if !lost.is_empty() {
@@ -4143,7 +4189,11 @@ pub fn edit(
     }
     lost_links.extend({
         let left = links_of(&stories[..live]);
-        links.difference(&left).cloned().collect::<Vec<_>>()
+        let came = links_brought(&stories[..live], &files, &changed).map_err(one)?;
+        let all = links.union(&came);
+        all.filter(|l| !left.contains(l))
+            .cloned()
+            .collect::<Vec<_>>()
     });
     for story in stories.into_iter().take(live) {
         if story.touched {
@@ -4188,6 +4238,90 @@ fn signs_of(stories: &[Story]) -> BTreeSet<(&'static str, String)> {
         }
     }
     out
+}
+
+/// The notes and comments that are there, whether a sign in the text leads
+/// to them or not.
+fn notes_of(
+    stories: &[Story],
+    changed: &BTreeMap<String, Vec<u8>>,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> BTreeSet<(&'static str, String)> {
+    fn read(root: &Element, out: &mut BTreeSet<(&'static str, String)>) {
+        for e in root.elements() {
+            let kind = match e.name.as_str() {
+                "w:footnote" => "w:footnote",
+                "w:endnote" => "w:endnote",
+                "w:comment" => "w:comment",
+                _ => continue,
+            };
+            if e.attr("w:type").is_none_or(|t| t == "normal")
+                && let Some(id) = e.attr("w:id")
+            {
+                out.insert((kind, id.trim().to_owned()));
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    for story in stories {
+        match story.root.name.as_str() {
+            "w:footnotes" | "w:endnotes" => read(&story.root, &mut out),
+            // New comments are written at once.
+            "w:comments" => {
+                let data = changed.get(&story.name).or_else(|| files.get(&story.name));
+                if let Some(root) = data.and_then(|d| xml::parse_bytes(d, limits()).ok()) {
+                    read(&root, &mut out);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The relationships that were added to the texts and that only a sign in
+/// the text can use: pictures, charts and links.
+fn links_brought(
+    stories: &[Story],
+    files: &BTreeMap<String, Vec<u8>>,
+    changed: &BTreeMap<String, Vec<u8>>,
+) -> Result<BTreeSet<(String, String)>, Trouble> {
+    let mut out = BTreeSet::new();
+    for story in stories {
+        let rels = rels_name(&story.name);
+        let Some(now) = changed.get(&rels) else {
+            continue;
+        };
+        let read = |data: &[u8]| {
+            xml::parse_bytes(data, limits())
+                .map_err(|_| Trouble::new("the relationships of the file cannot be read"))
+        };
+        let had = files.get(&rels).map(|data| read(data)).transpose()?;
+        let had: BTreeSet<&str> = had
+            .iter()
+            .flat_map(Element::elements)
+            .filter_map(|e| e.attr("Id"))
+            .collect();
+        for e in read(now)?.elements() {
+            let kind = e.attr("Type").and_then(|t| t.rsplit('/').next());
+            if let Some(id) = e.attr("Id").filter(|id| !had.contains(id))
+                && matches!(kind, Some("image" | "hyperlink" | "chart" | "chartEx"))
+            {
+                out.insert((story.name.clone(), id.to_owned()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The name of the part with the relationships of a part.
+fn rels_name(part: &str) -> String {
+    let (folder, file) = part.rsplit_once('/').unwrap_or(("", part));
+    if folder.is_empty() {
+        format!("_rels/{file}.rels")
+    } else {
+        format!("{folder}/_rels/{file}.rels")
+    }
 }
 
 /// The relationships the texts use, by the name of the part.
@@ -4239,6 +4373,36 @@ fn plain_name(name: &str) -> String {
     String::from_utf8_lossy(&out).to_lowercase()
 }
 
+/// The names of the parts, to be found by how others write them.
+struct Names {
+    /// As they are, but for the case.
+    exact: BTreeMap<String, String>,
+    /// With the signs that are written as numbers.
+    plain: BTreeMap<String, String>,
+}
+
+impl Names {
+    fn of<'n>(names: impl Iterator<Item = &'n String> + Clone) -> Self {
+        Self {
+            exact: names
+                .clone()
+                .map(|n| (n.replace('\\', "/").to_lowercase(), n.clone()))
+                .collect(),
+            plain: names.map(|n| (plain_name(n), n.clone())).collect(),
+        }
+    }
+
+    /// The part somebody calls so: the one with this very name comes first.
+    fn find(&self, name: &str) -> Option<&str> {
+        let plain = plain_name(name);
+        self.exact
+            .get(&name.replace('\\', "/").to_lowercase())
+            .or_else(|| self.exact.get(&plain))
+            .or_else(|| self.plain.get(&plain))
+            .map(String::as_str)
+    }
+}
+
 /// Takes out the relationships no text uses any more, and gives the names
 /// of the parts that nothing points at then: the pictures and charts of
 /// what was removed. Word would not show them, but they would still be in
@@ -4253,14 +4417,7 @@ fn leave_no_parts(
         return Ok(gone);
     }
     let failed = |_| Trouble::new("the relationships of the file cannot be read");
-    let rels_name = |part: &str| {
-        let (folder, file) = part.rsplit_once('/').unwrap_or(("", part));
-        if folder.is_empty() {
-            format!("_rels/{file}.rels")
-        } else {
-            format!("{folder}/_rels/{file}.rels")
-        }
-    };
+    let names = Names::of(files.keys().chain(changed.keys()));
     // Every part that has relationships, with where they lead.
     let mut all: BTreeMap<String, Element> = BTreeMap::new();
     for name in files.keys().chain(changed.keys()) {
@@ -4279,7 +4436,8 @@ fn leave_no_parts(
         // Those of the package itself belong to no part.
         let target = e.attr("Target")?;
         let from = source_of(rels).unwrap_or_default();
-        resolve(&plain_name(&from), &plain_name(target))
+        let target = resolve(&from.replace('\\', "/"), &target.replace('\\', "/"))?;
+        Some(names.find(&target).map_or(target, str::to_owned))
     };
     let mut users: BTreeMap<String, usize> = BTreeMap::new();
     for (rels, root) in &all {
@@ -4317,15 +4475,10 @@ fn leave_no_parts(
             _ => true,
         });
     }
-    let names: BTreeMap<String, String> = files
-        .keys()
-        .chain(changed.keys())
-        .map(|n| (plain_name(n), n.clone()))
-        .collect();
-    while let Some(part) = left.pop() {
-        let Some(name) = names.get(&part).cloned() else {
+    while let Some(name) = left.pop() {
+        if !files.contains_key(&name) && !changed.contains_key(&name) {
             continue;
-        };
+        }
         let rels = rels_name(&name);
         if let Some(root) = all.remove(&rels) {
             for target in root.elements().filter_map(|e| leads(&rels, e)) {
@@ -4348,11 +4501,11 @@ fn leave_no_parts(
         && let Some(data) = changed.get(TYPES).or_else(|| files.get(TYPES))
     {
         let mut root = xml::parse_bytes(data, limits()).map_err(failed)?;
-        let gone: BTreeSet<String> = gone.iter().map(|g| plain_name(g)).collect();
         root.children.retain(|n| match n {
             Node::Element(e) => !e
                 .attr("PartName")
-                .is_some_and(|p| gone.contains(plain_name(p.trim()).trim_start_matches('/'))),
+                .and_then(|p| names.find(p.trim().trim_start_matches(['/', '\\'])))
+                .is_some_and(|name| gone.contains(name)),
             Node::Text(_) => true,
         });
         let mut text = String::from(xml::DECLARATION);

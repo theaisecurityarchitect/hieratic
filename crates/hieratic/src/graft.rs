@@ -220,7 +220,7 @@ impl Graft<'_> {
             .map(Vec::as_slice)
     }
 
-    fn in_time(&self) -> Result<(), Trouble> {
+    pub fn in_time(&self) -> Result<(), Trouble> {
         match self.deadline {
             Some(d) if std::time::Instant::now() >= d => {
                 Err(Trouble::new("changing the file takes too long"))
@@ -386,6 +386,18 @@ impl Graft<'_> {
                 target: said(e, "Target"),
                 external: said(e, "TargetMode").eq_ignore_ascii_case("external"),
             })
+            .collect())
+    }
+
+    /// The parts that the relationships of one of the parts with text lead
+    /// to.
+    pub fn targets(&mut self, story: usize) -> Result<BTreeMap<String, String>, Trouble> {
+        let Some(part) = self.stories.get(story).map(|s| s.name.clone()) else {
+            return Ok(BTreeMap::new());
+        };
+        let all = self.leads(&part)?.into_iter().filter(|r| !r.external);
+        Ok(all
+            .filter_map(|r| Some((r.id, resolve(&part, &r.target)?)))
             .collect())
     }
 

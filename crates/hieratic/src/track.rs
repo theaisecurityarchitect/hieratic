@@ -248,6 +248,25 @@ impl Mark<'_> {
     }
 }
 
+impl Mark<'_> {
+    /// The two ends of a range that says that the edge of a control in it
+    /// was added or taken out.
+    fn around_control(&self, id: u32) -> [Node; 2] {
+        let kind = if self.deleted { "Del" } else { "Ins" };
+        let one = |end: &str, attrs| {
+            Node::Element(Element {
+                name: format!("w:customXml{kind}Range{end}"),
+                attrs,
+                children: Vec::new(),
+            })
+        };
+        [
+            one("Start", signature(id, self.author, self.date)),
+            one("End", vec![("w:id".to_owned(), id.to_string())]),
+        ]
+    }
+}
+
 /// The attributes of a tracked change.
 pub fn signature(id: u32, author: &str, date: Option<&str>) -> Vec<(String, String)> {
     let mut attrs = vec![
@@ -457,7 +476,31 @@ pub(crate) fn runs(children: Vec<Node>, mark: &Mark, id: &mut impl FnMut() -> u3
             // Added is added, whoever says so.
             "w:ins" | "w:moveTo" if !mark.deleted => {}
             // What somebody has added can be taken out again.
-            "w:hyperlink" | "w:sdt" | "w:sdtContent" | "w:smartTag" | "w:customXml" | "w:ins"
+            // A control is added and taken out by ranges around its
+            // beginning and its end; without them only its text is.
+            "w:sdt" => {
+                if !open.is_empty() {
+                    out.push(Node::Element(mark.element(id(), std::mem::take(&mut open))));
+                }
+                let [first, behind_first] = mark.around_control(id());
+                let [last, behind_last] = mark.around_control(id());
+                for content in e.children.iter_mut() {
+                    if let Node::Element(content) = content
+                        && content.name == "w:sdtContent"
+                    {
+                        let inner = std::mem::take(&mut content.children);
+                        content.children.push(behind_first.clone());
+                        content.children.extend(runs(inner, mark, id));
+                        content.children.push(last.clone());
+                    }
+                }
+                let whole = e.child("w:sdtContent").is_some();
+                out.extend(whole.then_some(first));
+                out.push(Node::Element(e));
+                out.extend(whole.then_some(behind_last));
+                continue;
+            }
+            "w:hyperlink" | "w:sdtContent" | "w:smartTag" | "w:customXml" | "w:ins"
             | "w:moveTo" | "w:dir" | "w:bdo" => {
                 let inner = std::mem::take(&mut e.children);
                 e.children = runs(inner, mark, id);

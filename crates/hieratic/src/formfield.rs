@@ -30,19 +30,42 @@ fn on(e: &Element) -> bool {
     !matches!(e.attr("w:val"), Some("0" | "false" | "off"))
 }
 
-/// The names of the form fields below an element, each once.
-pub(crate) fn names(root: &Element, out: &mut Vec<String>) {
-    for mark in root.descendants("w:fldChar") {
-        if let Some(name) = data(mark).and_then(name_of)
-            && !out.iter().any(|n| n == name)
-        {
-            out.push(name.to_owned());
+/// Whether an element holds what somebody took out with a tracked change.
+fn deleted(e: &Element) -> bool {
+    matches!(e.name.as_str(), "w:del" | "w:moveFrom")
+}
+
+/// The beginnings of the fields below an element that were not deleted, in
+/// their order.
+fn begins(root: &Element) -> Vec<&Element> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        if e.name == "w:fldChar" {
+            out.push(e);
+        }
+        if !deleted(e) {
+            let inner: Vec<&Element> = e.elements().collect();
+            stack.extend(inner.into_iter().rev());
         }
     }
+    out
+}
+
+/// The names of the form fields below an element.
+pub(crate) fn names(root: &Element) -> Vec<&str> {
+    let all = begins(root).into_iter();
+    all.filter_map(|mark| data(mark).and_then(name_of))
+        .collect()
 }
 
 /// Whether a form field below an element has this name.
 pub(crate) fn has(root: &Element, name: &str) -> bool {
+    names(root).contains(&name)
+}
+
+/// Whether one has it that somebody took out with a tracked change.
+pub(crate) fn had(root: &Element, name: &str) -> bool {
     root.descendants("w:fldChar")
         .into_iter()
         .any(|mark| data(mark).and_then(name_of) == Some(name))
@@ -61,6 +84,9 @@ pub(crate) fn ways(root: &Element, name: &str) -> Vec<Vec<usize>> {
                 && out.last() != Some(path)
             {
                 out.push(path.clone());
+            }
+            if deleted(child) {
+                continue;
             }
             path.push(i);
             walk(child, name, path, out);
@@ -301,16 +327,28 @@ fn set_one(
         ));
     }
     let Some(place) = place(list, begin) else {
+        // Its end may stand in a link or another piece of the line.
+        let more = list[begin..].iter().filter_map(el).any(|e| {
+            e.name != "w:r"
+                && e.descendants("w:fldChar")
+                    .iter()
+                    .any(|m| m.attr("w:fldCharType") == Some("end"))
+        });
         return Err(Trouble::hint(
-            format!("{shown} goes over several paragraphs"),
+            if more {
+                format!("{shown} ends inside of something else in its line")
+            } else {
+                format!("{shown} goes over several paragraphs, or has no end")
+            },
             "fill it in in Word, or use a content control",
         ));
     };
     let look = list[place.begin..place.end]
         .iter()
         .filter_map(el)
-        .find(|r| r.name == "w:r" && r.child("w:rPr").is_some())
-        .and_then(run_look);
+        .filter(|r| r.name == "w:r")
+        .find_map(|r| r.child("w:rPr"))
+        .map(crate::places::look);
     let start = match place.separate {
         Some(i) => i + 1,
         None => {
@@ -364,7 +402,7 @@ fn about_mut<'a>(run: &'a mut Node, name: &str) -> Option<&'a mut Element> {
 /// What `inspect` says of the form fields that begin in a list of runs.
 pub(crate) fn describe(parent: &Element, part: &str, out: &mut Vec<Value>, most: usize) {
     let begins = |n: &Node| mark_of(n).and_then(data).is_some();
-    if !parent.children.iter().any(begins) {
+    if deleted(parent) || !parent.children.iter().any(begins) {
         return;
     }
     let mut list = parent.children.clone();

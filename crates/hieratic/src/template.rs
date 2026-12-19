@@ -1111,6 +1111,9 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
         deleted: bool,
         done: bool,
         place: usize,
+        /// Whether the field makes up the name of the one around it, unless
+        /// it was deleted as a whole.
+        names: bool,
     }
     fn close(open: Open) -> FieldCode {
         let mut field = open.field;
@@ -1125,17 +1128,19 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
     let mut out = Vec::new();
     let mut open: Vec<Open> = Vec::new();
     // Each element with the number of the surroundings it stands in.
-    let mut order: Vec<(&Element, usize)> = Vec::new();
-    let mut stack = vec![(root, 0)];
-    while let Some((e, place)) = stack.pop() {
-        order.push((e, place));
+    // and whether it was deleted.
+    let mut order: Vec<(&Element, usize, bool)> = Vec::new();
+    let mut stack = vec![(root, 0, false)];
+    while let Some((e, place, deleted)) = stack.pop() {
+        order.push((e, place, deleted));
+        let deleted = deleted || e.name == "w:del";
         let inner = if plain_surroundings(&e.name) {
             place
         } else {
             order.len()
         };
         let kids: Vec<&Element> = e.elements().collect();
-        stack.extend(kids.into_iter().rev().map(|k| (k, inner)));
+        stack.extend(kids.into_iter().rev().map(|k| (k, inner, deleted)));
     }
     let add =
         |open: &mut Vec<Open>, text: &str, deleted: bool, place: usize| -> Result<(), FieldFault> {
@@ -1156,7 +1161,15 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
             }
             Ok(())
         };
-    for (e, place) in order {
+    for (e, place, deleted) in order {
+        // Its marks were not deleted together with its beginning.
+        if e.name == "w:fldChar"
+            && !deleted
+            && matches!(e.attr("w:fldCharType"), Some("separate" | "end"))
+            && open.last().is_some_and(|top| top.names)
+        {
+            return Err(FieldFault::MadeUpName);
+        }
         match e.name.as_str() {
             "w:fldSimple" => out.push(FieldCode {
                 code: e.attr("w:instr").unwrap_or_default().to_owned(),
@@ -1167,11 +1180,13 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
                     if open.len() >= MAX_FIELD_DEPTH {
                         return Err(FieldFault::Deep);
                     }
+                    let mut names = false;
                     if let Some(top) = open.last_mut().filter(|o| !o.done) {
                         // A field that makes up the name of the field
                         // around it, or the rest of it, could name
                         // anything.
-                        if !named(&top.field.code) || !named(&top.kept) {
+                        names = !named(&top.kept);
+                        if !named(&top.field.code) || names && !deleted {
                             return Err(FieldFault::MadeUpName);
                         }
                         top.field.holds_field = true;
@@ -1182,6 +1197,7 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
                         deleted: false,
                         done: false,
                         place,
+                        names,
                     });
                 }
                 Some("separate") => {
@@ -1218,6 +1234,9 @@ pub(crate) fn field_codes(root: &Element) -> Result<Vec<FieldCode>, FieldFault> 
             }
             _ => {}
         }
+    }
+    if open.iter().any(|o| o.names) {
+        return Err(FieldFault::MadeUpName);
     }
     out.extend(open.into_iter().map(close));
     Ok(out)
