@@ -516,3 +516,26 @@ fn a_damaged_file_is_named_and_the_terminal_is_left_alone() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn messages_add_no_lines_and_hide_nothing() {
+    let bad = "{\"hieratic\": 1, \"x\\nok\\u202e\\u009b31m\": 1, \"content\": [{\"type\": \"image\", \"src\": \"a\\nok\\u202e\\u200b\"}]}";
+    let hidden = |s: &str| s.contains(['\u{202e}', '\u{9b}', '\u{200b}', '\u{1b}']);
+    let (code, out, err) = run(&["check", "-"], bad.as_bytes());
+    assert_eq!((code, out.len()), (1, 0));
+    assert!(!hidden(&err) && err.lines().count() == 2, "{err}");
+    let (_, out, _) = run(&["check", "-", "--json"], bad.as_bytes());
+    let out = String::from_utf8(out).unwrap();
+    assert!(!hidden(&out), "{out}");
+    let (code, _, err) = run(&["check", "no\nok\u{202e}.json"], b"");
+    assert_eq!(code, 2);
+    assert!(!hidden(&err) && err.lines().count() == 2, "{err}");
+    // What a file holds is printed as JSON, with such signs escaped.
+    let text = "{\"hieratic\": 1, \"content\": [\"a\\u202eb\"]}";
+    let (code, file, err) = run(&["render", "-", "-o", "-"], text.as_bytes());
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(&["inspect", "-"], &file);
+    assert_eq!(code, 0, "{err}");
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("a\\u202eb") && !hidden(&out), "{out}");
+}

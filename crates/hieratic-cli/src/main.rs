@@ -381,18 +381,35 @@ fn print(text: &str) -> Result<(), String> {
 }
 
 /// Writes a line to standard error. Nothing can be done if that fails. What
-/// a file says must not steer the terminal, so signs that could are shown as
-/// what they are.
+/// a file or its name says must not steer the terminal or look like another
+/// line, so signs that could are shown as what they are.
 fn complain(text: &str) {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_control() && c != '\n' && c != '\t' {
-            shown.extend(c.escape_default());
+        if hieratic::decode::steers(c) {
+            shown.extend(c.escape_unicode());
         } else {
             shown.push(c);
         }
     }
     let _ = writeln!(std::io::stderr().lock(), "{shown}");
+}
+
+/// JSON in which signs that could steer a terminal are escaped, also those
+/// that JSON itself allows.
+fn plain_json(value: &serde_json::Value) -> String {
+    let text = format!("{value:#}");
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c != '\n' && hieratic::decode::steers(c) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Reports the problems: as JSON on standard output, or on standard error
@@ -412,9 +429,9 @@ fn report(problems: &[Problem], json: bool, to_stderr: bool) -> Result<(), Strin
             .collect();
         let out = serde_json::json!({ "ok": problems.is_empty(), "problems": list });
         if to_stderr {
-            complain(&format!("{out:#}"));
+            let _ = writeln!(std::io::stderr().lock(), "{}", plain_json(&out));
         } else {
-            print(&format!("{out:#}\n"))?;
+            print(&format!("{}\n", plain_json(&out)))?;
         }
     } else {
         for p in problems {
@@ -570,7 +587,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             };
             match found {
                 Ok(found) => {
-                    print(&format!("{found:#}\n"))?;
+                    print(&format!("{}\n", plain_json(&found)))?;
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(e) => {

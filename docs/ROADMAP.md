@@ -11,6 +11,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Library API and command line program: `render`, `check`, `schema`
 - [x] Limits for input size, depth, counts, output size and time; tests with hostile and randomly damaged input
 - [x] Limits for pictures: bytes, pixels along a side, how many, and their share of the size of the document
+- [x] A threat model: who is trusted, what could happen, what stands against it and which test shows it (`docs/THREAT-MODEL.md`)
 - [ ] Coverage-guided fuzzing
 - [x] The same input gives the same bytes
 - [x] Files open without a repair message in Word (checked with the six examples)

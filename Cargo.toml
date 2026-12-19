@@ -12,3 +12,7 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# A number that does not fit ends the program instead of going on wrong.
+[profile.release]
+overflow-checks = true

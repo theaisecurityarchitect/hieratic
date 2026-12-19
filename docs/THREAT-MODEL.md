@@ -1,0 +1,75 @@
+# Threat model
+
+Hieratic writes Word documents from JSON, and changes Word files. The JSON is
+often written by an AI agent, and the agent may have been talked into
+something by a web page or a mail it read. The Word files may come from
+anybody. So both are assumed to come from an attacker who knows this code. The
+worst they may reach is an ugly document or an error.
+
+## What is to be protected
+
+- The machine and the process Hieratic runs in: memory, time, files, network.
+- Whoever opens the document in Word.
+- Whoever reads the messages: a person at a terminal, a log, an agent.
+- What the author did not mean to give away, such as the place of a photo.
+- The content of a file that is changed: nothing gets lost without a word.
+
+## Who is trusted
+
+| Party | Trust |
+|---|---|
+| Author of the JSON | **None.** |
+| Data for the placeholders, tables in CSV | **None**, and less than the JSON: they bring values, never parts of a document. |
+| Files handed over: pictures, templates, files to change, styles for citations | **None.** |
+| Caller of the library, or whoever types the command | Full trust: chooses the files, the limits, the password and the output. |
+| Crates Hieratic is built from | Trusted once checked, see T16. |
+| Word and other programs that open the result | Not under our control. They get nothing that runs or loads by itself. |
+
+## The ways in and out
+
+- **In:** the JSON; its data; files under the names the caller gave them;
+  `data:` addresses in the JSON. The library opens no file and no address. The
+  program opens the files on its command line.
+- **Out:** one Word file; messages; for `inspect` and `accessibility` a JSON
+  list of what a file holds.
+
+## Threats
+
+✅ controlled and tested, ◐ partly, ☐ open.
+
+| ID | Threat | Control | Tests | Status |
+|---|---|---|---|---|
+| T1 | **The document runs something** when it is opened: macros, controls, embedded programs | Nothing in the JSON becomes a program. Files and templates with macros, ActiveX or embedded objects are refused, by what they say they are and not by their names; a workbook in a chart may hold nothing but cells | `macros_are_found_by_what_the_file_says_they_are`, `a_part_with_another_ending_is_looked_at_all_the_same`, `a_workbook_that_is_more_than_numbers_is_refused` | ✅ |
+| T2 | **The document loads something** from the network or the disk when it is opened: pictures, templates, fields such as `INCLUDETEXT`, `DDE` | Pictures are always inside the file. Files that reach outside by anything but a link to click on are refused, and so are fields that load, run or ask, also when their name is put together by other fields | `files_that_reach_outside_are_refused`, `files_that_take_in_other_files_or_objects_are_refused`, `fields_that_load_or_run_are_refused`, `nothing_reaches_outside_the_file` | ✅ |
+| T3 | Script or foreign parts in an SVG | Only elements and properties that draw are let through, and no address but a picture inside the SVG | `svg_lets_only_drawing_through`, `the_fourth_review_of_svg` | ✅ |
+| T4 | A link leads the reader to a trap | Only `http`, `https`, `mailto` and `tel`, with a host in plain letters. The text of a link is the author's | `addresses_of_links`, `web_addresses_name_a_host_in_ascii`, `links_are_checked` | ◐ the author decides where a link leads and what it is called |
+| T5 | The JSON reads a file it should not: `"src": "/etc/passwd"` | A name finds only what the caller handed over under it. The library has no access to files at all | `a_web_address_is_no_picture`, `pictures_are_handed_over_by_name` | ✅ |
+| T6 | **Data slips parts into the document**, or is read as a placeholder | A value with a `type` is an error where an element could stand. What comes from the data is never searched for placeholders and is plain text in formulas | `tests/data_hostile.rs`, `data_brings_sources_but_no_elements`, `data_is_plain_in_formulas` | ✅ |
+| T7 | Using up memory or time: size, number, nesting, parts repeated by data, expressions, styles that call themselves | [Limits](FORMAT.md#limits) on all of them, counted while reading, before compression and for every copy; one clock for reading and writing | `limit_*` in `tests/errors.rs`, `tests/hostile.rs`, `rounds_without_content_are_work_as_well`, `macros_that_grow_without_end_stop` | ✅ each review has found slow corners so far; they are kept as tests |
+| T8 | A small file that unpacks to a huge one, or claims sizes it does not have | The sizes in a ZIP are checked while unpacking, for each part and in all; a picture is never decoded, and the sides it claims are limited | `the_size_before_compression_is_limited`, `pictures_have_limits`, `workbooks_share_one_limit` | ✅ |
+| T9 | A crash: stack, overflow, damaged input | Depth is bounded before anything goes down; expressions fit a stack of 2 MiB; no `unsafe`; overflow ends the program in release builds too | `mutated_documents`, `damaged_bytes`, `every_nasty_value_everywhere`, `long_and_deep_expressions_fit_a_small_stack`, `a_deep_style_is_an_error_and_no_crash` | ◐ random damage, not yet fuzzing that follows the code |
+| T10 | **A picture gives away where, when and with what it was taken** | The notes of cameras and programs are left out of PNG, JPEG and GIF, with small copies and whatever stands behind the end. Only which way up it is stays | `a_photo_loses_its_place_and_keeps_its_look`, `a_png_and_a_gif_lose_their_words` | ◐ an SVG, and pictures that a template or a file holds already, stay as they are |
+| T11 | A damaged picture attacks the program that shows it | Formats are told by their content; a picture that is cut off is refused | `bitmaps_need_their_end`, `damaged_pictures_stay_as_they_are` | ◐ the data of a picture is passed on, so Word's decoder sees it |
+| T12 | Messages that steer a terminal, add a line or hide something | Words of others are cut short and shown without control signs, signs that turn the direction and signs that cannot be seen; in JSON they are escaped | `messages_add_no_lines_and_hide_nothing`, `a_damaged_file_is_named_and_the_terminal_is_left_alone`, `messages_name_the_template_and_show_no_hidden_signs` | ✅ |
+| T13 | Changing a file loses or bends its content, or touches what is locked | What is not understood is kept as it is, or the change is refused. Locked controls are left alone. Changes can be tracked, and rejecting them gives the old text back | `tests/edit.rs`, `tests/track.rs`, `tests/revision.rs`, the reviews | ◐ the documented exceptions in [FORMAT.md](FORMAT.md#changing-a-file) |
+| T14 | A password gets known | It is read from a file, never from the command line or the JSON, and stands in no message. Encryption is that of current Office, by `office-lock` | `a_password_encrypts_and_opens` | ◐ it is not wiped from memory. `protect` without a password only stops accidents, as in Word |
+| T15 | Text meant for an agent that reads the document, or text that only looks harmless: hidden, tiny, in the colour of the paper, turned around | Not the job of this layer: it is text the author wrote. `accessibility` names letters that are hard to see | | ☐ who lets an agent read documents must treat them as data |
+| T16 | A malicious or faulty crate | Few of them, all in Rust, a lock file, sources pinned to commits; `cargo deny` for advisories, sources and licences, run by hand | `only_known_sources`, `cargo deny check` | ◐ some of them hold `unsafe` code |
+| T17 | Different documents from the same input, so that what was checked is not what is opened | The same input gives the same bytes; the clock and the machine are never asked | `the_same_input_gives_the_same_bytes`, `the_same_input_gives_the_same_file` | ✅ except encrypted files, which need chance |
+| T18 | The program overwrites or half-writes a file | The output is written beside its place and moved there when whole; it is never an input | `the_input_is_never_overwritten_and_files_are_whole` | ✅ |
+
+## Assumptions
+
+- **The caller sets limits that fit.** The defaults allow a document of
+  128 MiB and 30 seconds. Who works for many people at once bounds how many
+  run at a time.
+- **Whoever names files may read them.** A service must not pass on paths
+  that come from a document.
+- A process that works for strangers stands in a sandbox all the same. This
+  document names what is known.
+
+## Still to be done
+
+- Fuzzing that follows the code, for the readers of ZIP, XML, JSON, pictures,
+  formulas and styles for citations (it needs tools that are not installed).
+- A look at `metadata` and pictures inside an SVG (T10).

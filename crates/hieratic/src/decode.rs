@@ -226,7 +226,7 @@ impl Cx {
                         match c {
                             '~' => out.push_str("~0"),
                             '/' => out.push_str("~1"),
-                            c if c.is_control() => out.push('?'),
+                            c if steers(c) => out.push('?'),
                             c => out.push(c),
                         }
                     }
@@ -506,12 +506,29 @@ pub fn describe(v: &Value) -> String {
     }
 }
 
+/// Whether a sign could steer a terminal, begin a new line, turn the
+/// direction of the text around or hide in it. Messages show none of them.
+pub fn steers(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{61C}'
+                | '\u{200B}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 /// At most 40 printable characters of `s`, for quoting in a message.
 pub fn shorten(s: &str) -> String {
     let mut out: String = s
         .chars()
         .take(40)
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| if steers(c) { ' ' } else { c })
         .collect();
     if s.chars().nth(40).is_some() {
         out.push('…');
