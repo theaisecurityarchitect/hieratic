@@ -4,12 +4,14 @@
 use std::collections::BTreeMap;
 
 use crate::docx::lists::{Abstract, DEFAULT_BULLETS, Level, Marker, Numbering};
+use crate::docx::math::Formulas;
 use crate::docx::props::{ParExtra, RunExtra, border, ppr, rpr, shading};
 use crate::docx::styles::{HEADING_NUM_ID, Styles};
 use crate::docx::{Rels, rel};
 use crate::model::{
-    Block, Case, Cell, Code, Divider, Document, Figure, Heading, Highlight, Inl, Inline, Link,
-    PageSetup, Par, ParProps, Quote, Row, Script, Slot, Space, Table, TextProps, Toc, Watermark,
+    Block, Case, Cell, Code, Divider, Document, Equation, Figure, Heading, Highlight, Inl, Inline,
+    Link, PageSetup, Par, ParProps, Quote, Row, Script, Slot, Space, Table, TextProps, Toc,
+    Watermark,
 };
 use crate::numbering::Pattern;
 use crate::values::{
@@ -71,6 +73,8 @@ enum Target {
     Heading(Option<String>, String),
     /// A figure: its name and number, such as "Figure 3".
     Figure(String),
+    /// An equation: the word before its number, and the number.
+    Equation(String, String),
     /// A figure without a number: the text of its caption.
     Caption(String),
     /// A paragraph, with its text.
@@ -183,6 +187,8 @@ pub struct Body<'a> {
     toc: Vec<TocEntry>,
     targets: BTreeMap<String, Target>,
     figure_info: BTreeMap<*const Figure, FigureInfo>,
+    /// The numbers of the equations, and how their fields write them.
+    equations: BTreeMap<*const Equation, (String, &'static str)>,
     figures: Vec<FigureEntry>,
     heading_marks: BTreeMap<*const Heading, String>,
     heading_pattern: Option<Pattern>,
@@ -364,6 +370,7 @@ impl<'a> Body<'a> {
         let mut counters = [0u32; 9];
         let mut targets = BTreeMap::new();
         let mut figure_info = BTreeMap::new();
+        let mut equations = BTreeMap::new();
         let mut figures: Vec<FigureEntry> = Vec::new();
         let mut figure_counts: BTreeMap<String, u32> = BTreeMap::new();
         let lang = doc.props.lang.as_ref().map(|l| l.0.as_str());
@@ -373,6 +380,7 @@ impl<'a> Body<'a> {
                 Block::Heading(h) => h.label.as_ref(),
                 Block::Table(t) => t.label.as_ref(),
                 Block::Figure(g) => g.label.as_ref(),
+                Block::Equation(e, _) => e.label.as_ref(),
                 _ => None,
             };
             // This pass is work as well: it looks at the clock.
@@ -402,14 +410,14 @@ impl<'a> Body<'a> {
                     use crate::numbering::Counter as C;
                     let n = figure_counts.entry(seq.clone()).or_insert(0);
                     *n += 1;
-                    let (counter, switch) = match format {
-                        P::Decimal => (C::Decimal, "ARABIC"),
-                        P::LowerRoman => (C::LowerRoman, "roman"),
-                        P::UpperRoman => (C::UpperRoman, "ROMAN"),
-                        P::LowerLetter => (C::LowerLetter, "alphabetic"),
-                        P::UpperLetter => (C::UpperLetter, "ALPHABETIC"),
+                    let counter = match format {
+                        P::Decimal => C::Decimal,
+                        P::LowerRoman => C::LowerRoman,
+                        P::UpperRoman => C::UpperRoman,
+                        P::LowerLetter => C::LowerLetter,
+                        P::UpperLetter => C::UpperLetter,
                     };
-                    (counter.format(*n), switch)
+                    (counter.format(*n), counter.switch())
                 });
                 let name = match &number {
                     Some((n, _)) => format!("{supplement} {n}"),
@@ -446,6 +454,25 @@ impl<'a> Body<'a> {
                         number,
                         bookmark,
                     },
+                );
+            }
+            if let Block::Equation(e, _) = block
+                && let Some(pattern) = e.pattern().and_then(|p| Pattern::parse(p).ok())
+            {
+                let seq = crate::model::sequence_name("equation", lang);
+                let n = figure_counts.entry(seq).or_insert(0);
+                *n += 1;
+                let counter = pattern.counter(0);
+                let number = counter.format(*n);
+                if let Some(label) = &e.label {
+                    targets.insert(
+                        label.0.clone(),
+                        Target::Equation(e.supplement(lang), number.clone()),
+                    );
+                }
+                equations.insert(
+                    std::ptr::from_ref::<Equation>(e),
+                    (number, counter.switch()),
                 );
             }
             if let Block::Heading(h) = block {
@@ -494,6 +521,7 @@ impl<'a> Body<'a> {
             toc,
             targets,
             figure_info,
+            equations,
             figures,
             heading_marks,
             heading_pattern,
@@ -1122,6 +1150,11 @@ impl<'a> Body<'a> {
                     // A figure may end in a table.
                     continue;
                 }
+                Block::Equation(e, formula) => {
+                    if self.equation(x, e, formula, cx) {
+                        continue;
+                    }
+                }
             }
             self.after_table = None;
         }
@@ -1262,6 +1295,7 @@ impl<'a> Body<'a> {
             .and_then(|l| self.bookmarks.get(&l.0).cloned());
         let id = mark.map(|name| self.bookmark_start(x, &name));
         self.inline(x, rels, &p.text.0, &text, None);
+        keep_in_line(x, &p.text.0);
         if let Some(id) = id {
             Self::bookmark_end(x, id);
         }
@@ -1559,6 +1593,7 @@ impl<'a> Body<'a> {
                         .and_then(|l| self.bookmarks.get(&l.0).cloned());
                     let id = mark.map(|name| self.bookmark_start(x, &name));
                     self.inline(x, rels, &p.text.0, &text, None);
+                    keep_in_line(x, &p.text.0);
                     if let Some(id) = id {
                         Self::bookmark_end(x, id);
                     }
@@ -1673,6 +1708,10 @@ impl<'a> Body<'a> {
                 Inl::Ref(r) => self.reference(x, r, base, extra),
                 Inl::Image(p) => self.picture(x, rels, p),
                 Inl::Chart(c) => self.chart(x, rels, c),
+                Inl::Math(m, formula) => {
+                    let props = formula_props(base, m.size, m.color);
+                    Formulas::new(x, &props, m.font.as_ref(), false, theme).write(&formula.body);
+                }
                 Inl::Footnote(n) => self.note(x, n, "footnote"),
                 Inl::Endnote(n) => self.note(x, n, "endnote"),
                 Inl::Comment(c) => self.comment(x, rels, c, base, style),
@@ -2276,6 +2315,125 @@ impl<'a> Body<'a> {
         x.close("w:drawing").close("w:r");
     }
 
+    /// Writes an equation. Returns whether it ends in a table: an equation
+    /// with a number stands in one without lines, the number at its right.
+    fn equation(
+        &mut self,
+        x: &mut Xml,
+        e: &Equation,
+        formula: &crate::math::Formula,
+        cx: &BlockCx,
+    ) -> bool {
+        let props = formula_props(&cx.text, e.size, e.color);
+        let mark = e
+            .label
+            .as_ref()
+            .and_then(|l| self.bookmarks.get(&l.0).cloned());
+        let number = self.equations.get(&std::ptr::from_ref(e)).cloned();
+        let pattern = e.pattern().and_then(|p| Pattern::parse(p).ok());
+        let usual = Size(Length::pt(6.0));
+        let par = ParProps {
+            above: Some(e.above.unwrap_or(usual)),
+            below: Some(e.below.unwrap_or(usual)),
+            ..ParProps::default()
+        };
+        let theme = &self.doc.theme;
+        let write = |x: &mut Xml| {
+            x.open("m:oMathPara", &[]).open("m:oMathParaPr", &[]);
+            x.empty("m:jc", &[("m:val", "center")]);
+            x.close("m:oMathParaPr");
+            Formulas::new(x, &props, e.font.as_ref(), true, theme).write(&formula.body);
+            x.close("m:oMathPara");
+        };
+        let (Some((number, switch)), Some(pattern)) = (number, pattern) else {
+            let style = cx.style.clone();
+            self.open_par(x, style.as_deref(), &cx.text, &par, cx, None, None);
+            if let Some(name) = mark {
+                let id = self.bookmark_start(x, &name);
+                Self::bookmark_end(x, id);
+            }
+            write(x);
+            x.close("w:p");
+            return false;
+        };
+        self.flush_breaks(x);
+        self.after_table = None;
+        let (before, after) = pattern.around();
+        // The place for the number, and as much on the other side, so that
+        // the formula stands in the middle.
+        let signs = before.chars().count() + number.chars().count() + after.chars().count();
+        let size = cx.text.size.map_or(11.0, |s| s.0.0);
+        let wanted = ((signs as f64 * 0.62 + 1.0) * size * 20.0).round() as i32;
+        let total = cx.avail.max(60);
+        let side = wanted.clamp(1, (total / 4).max(1));
+        let widths = [side, total - 2 * side, side];
+        x.open("w:tbl", &[]).open("w:tblPr", &[]);
+        x.empty("w:tblW", &[("w:w", &total.to_string()), ("w:type", "dxa")]);
+        if cx.indent != 0 {
+            x.empty(
+                "w:tblInd",
+                &[("w:w", &cx.indent.to_string()), ("w:type", "dxa")],
+            );
+        }
+        x.val("w:tblLayout", "fixed");
+        x.open("w:tblCellMar", &[]);
+        for side in ["w:left", "w:right"] {
+            x.empty(side, &[("w:w", "0"), ("w:type", "dxa")]);
+        }
+        x.close("w:tblCellMar");
+        x.empty("w:tblLook", &[("w:val", "0000")]);
+        x.close("w:tblPr").open("w:tblGrid", &[]);
+        for w in widths {
+            x.empty("w:gridCol", &[("w:w", &w.to_string())]);
+        }
+        x.close("w:tblGrid").open("w:tr", &[]);
+        x.open("w:trPr", &[])
+            .empty("w:cantSplit", &[])
+            .close("w:trPr");
+        let text = cx.text.clone();
+        for (i, w) in widths.into_iter().enumerate() {
+            let inner = BlockCx {
+                style: cx.style.clone(),
+                text: text.clone(),
+                avail: w,
+                sticky: cx.sticky,
+                note_size: cx.note_size,
+                ..BlockCx::default()
+            };
+            x.open("w:tc", &[]).open("w:tcPr", &[]);
+            x.empty("w:tcW", &[("w:w", &w.to_string()), ("w:type", "dxa")]);
+            x.val("w:vAlign", "center").close("w:tcPr");
+            let par = ParProps {
+                align: (i == 2).then_some(HAlign::End),
+                ..par.clone()
+            };
+            let style = cx.style.clone();
+            self.open_par(x, style.as_deref(), &text, &par, &inner, None, None);
+            match i {
+                1 => write(x),
+                2 => {
+                    run_text(x, before, &text, RunExtra::default(), theme);
+                    // The label covers the number alone; the reference says
+                    // the word before it.
+                    let id = mark.as_ref().map(|name| self.bookmark_start(x, name));
+                    let lang = self.doc.props.lang.as_ref().map(|l| l.0.as_str());
+                    let seq = crate::model::sequence_name("equation", lang);
+                    let code = format!("SEQ {seq} \\* {switch}");
+                    field(x, &code, &number, false, &text, RunExtra::default(), theme);
+                    if let Some(id) = id {
+                        Self::bookmark_end(x, id);
+                    }
+                    run_text(x, after, &text, RunExtra::default(), theme);
+                }
+                _ => {}
+            }
+            x.close("w:p").close("w:tc");
+        }
+        x.close("w:tr").close("w:tbl");
+        self.after_table = Some(0.0);
+        true
+    }
+
     /// Writes a reference to a labelled element as a field.
     fn reference(&mut self, x: &mut Xml, r: &crate::model::Ref, base: &TextProps, extra: RunExtra) {
         use crate::model::RefForm as S;
@@ -2296,6 +2454,13 @@ impl<'a> Body<'a> {
                 Some(Target::Figure(text) | Target::Caption(text)),
             )
             | (S::Text, Some(Target::Text(text))) => (format!("REF {mark} \\h"), text.clone()),
+            (S::Normal | S::Number | S::Text, Some(Target::Equation(word, number))) => {
+                if r.form != S::Number {
+                    let word = format!("{word}\u{a0}");
+                    run_text(x, &word, &props, extra, &self.doc.theme);
+                }
+                (format!("REF {mark} \\h"), number.clone())
+            }
             // What has no text of its own, such as a table, is named by
             // its page.
             _ => (format!("PAGEREF {mark} \\h"), String::new()),
@@ -2851,6 +3016,7 @@ fn ends_without_paragraph(blocks: &[Block]) -> bool {
             .is_none_or(|i| !i.0.is_empty() && ends_without_paragraph(&i.0)),
         Some(Block::Quote(q)) => q.attribution.is_none() && ends_without_paragraph(&q.content.0),
         Some(Block::Section(s)) => ends_without_paragraph(&s.content.0),
+        Some(Block::Equation(e, _)) => e.pattern().is_some(),
         Some(Block::Figure(g)) => !caption_below(g) && ends_without_paragraph(&g.content.0),
         Some(_) => false,
     }
@@ -2861,25 +3027,64 @@ fn caption_below(g: &Figure) -> bool {
     (g.caption.is_some() || g.number_format().is_some()) && !g.caption_above()
 }
 
+/// Word takes a formula that is alone in its paragraph for one on a line of
+/// its own, and sets it large and in the middle. A sign without room beside
+/// it keeps it what it is: text.
+fn keep_in_line(x: &mut Xml, items: &[Inl]) {
+    /// Whether there is a formula, or `None` if there is something else.
+    fn alone(items: &[Inl]) -> Option<bool> {
+        items.iter().try_fold(false, |found, item| match item {
+            Inl::Math(..) => Some(true),
+            Inl::Text(t) if t.trim().is_empty() => Some(found),
+            Inl::Span(s) => alone(&s.text.0).map(|f| found || f),
+            _ => None,
+        })
+    }
+    if alone(items) == Some(true) {
+        x.open("w:r", &[]);
+        x.leaf("w:t", &[], "\u{200b}").close("w:r");
+    }
+}
+
+/// The look of a formula: that of the text around, and what it says itself.
+fn formula_props(base: &TextProps, size: Option<Size>, color: Option<Color>) -> TextProps {
+    base.merged(&TextProps {
+        size,
+        color,
+        ..TextProps::default()
+    })
+}
+
 /// Whether what a block writes first is a table.
 fn starts_with_table(block: &Block) -> bool {
     match block {
         Block::Table(_) => true,
+        Block::Equation(e, _) => e.pattern().is_some(),
         Block::Figure(g) => {
             let above = (g.caption.is_some() || g.number_format().is_some()) && g.caption_above();
             !above && g.content.0.first().is_some_and(starts_with_table)
         }
         Block::Section(s) => s.content.0.first().is_some_and(starts_with_table),
+        Block::Quote(q) => q.content.0.first().is_some_and(starts_with_table),
         _ => false,
     }
 }
 
 /// Whether what a block writes last is a table.
 fn ends_with_table(block: &Block) -> bool {
+    let ends_in = |items: &[crate::model::Item]| {
+        items
+            .last()
+            .and_then(|i| i.0.last())
+            .is_some_and(ends_with_table)
+    };
     match block {
         Block::Table(_) => true,
+        Block::Equation(e, _) => e.pattern().is_some(),
         Block::Figure(g) => !caption_below(g) && g.content.0.last().is_some_and(ends_with_table),
         Block::Section(s) => s.content.0.last().is_some_and(ends_with_table),
+        Block::List(l) => ends_in(&l.items),
+        Block::Enum(e) => ends_in(&e.items),
         Block::Quote(q) => {
             q.attribution.is_none() && q.content.0.last().is_some_and(ends_with_table)
         }

@@ -19,7 +19,8 @@ fn assets() -> hieratic::Files {
     files
 }
 
-const EXAMPLES: [&str; 13] = [
+const EXAMPLES: [&str; 14] = [
+    "formulas",
     "charts",
     "letter",
     "contract",

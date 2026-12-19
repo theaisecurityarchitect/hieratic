@@ -494,3 +494,17 @@ fn a_table_keeps_its_distance() {
     assert_eq!(after(2), Some("400"));
     assert_eq!(after(3), Some("160"));
 }
+
+/// Word joins two tables that touch. A list may end in one, and a quotation
+/// may start with one.
+#[test]
+fn tables_in_lists_and_quotations_stay_apart() {
+    // The package checks that no two tables stand in a row.
+    render_content(
+        r#"[{"type": "list", "items": [["a", {"type": "table", "rows": [["1"]]}]]},
+            {"type": "table", "rows": [["2"]]},
+            {"type": "quote", "content": [{"type": "table", "rows": [["3"]]}]},
+            {"type": "enum", "items": [["a", {"type": "table", "rows": [["4"]]}]]},
+            {"type": "quote", "content": [{"type": "table", "rows": [["5"]]}]}]"#,
+    );
+}

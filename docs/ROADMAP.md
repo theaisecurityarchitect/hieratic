@@ -53,7 +53,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Table of contents: filled in when written, and updated by Word
 - [x] Lists of figures and tables
 - [ ] Index
-- [ ] Formulas as editable Office math
+- [x] Formulas in the notation of LaTeX, as formulas that can be changed in Word; in the line and on a line of their own, aligned, numbered and referred to
 - [ ] Citations and bibliography
 
 ## 5. Working together

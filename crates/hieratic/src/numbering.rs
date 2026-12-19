@@ -39,6 +39,17 @@ impl Counter {
         }
     }
 
+    /// The name of the format in a field, after `\\*`.
+    pub fn switch(self) -> &'static str {
+        match self {
+            Self::Decimal => "ARABIC",
+            Self::LowerLetter => "alphabetic",
+            Self::UpperLetter => "ALPHABETIC",
+            Self::LowerRoman => "roman",
+            Self::UpperRoman => "ROMAN",
+        }
+    }
+
     /// Writes `n` in this format, as Word would show it.
     pub fn format(self, n: u32) -> String {
         match self {
@@ -130,6 +141,19 @@ impl Pattern {
             pieces,
             suffix: text,
         })
+    }
+
+    /// How many counting signs the pattern has.
+    pub fn signs(&self) -> usize {
+        self.pieces.len()
+    }
+
+    /// The text before the first number, and the text after the last one.
+    pub fn around(&self) -> (&str, &str) {
+        (
+            self.pieces.first().map_or("", |(text, _)| text),
+            &self.suffix,
+        )
     }
 
     /// The text before the number of `level` (from 0) and its format. Levels

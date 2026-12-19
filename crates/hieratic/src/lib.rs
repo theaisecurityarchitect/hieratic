@@ -25,6 +25,7 @@ pub mod decode;
 pub mod docx;
 pub mod edit;
 pub mod format;
+pub mod math;
 pub mod model;
 pub mod numbering;
 pub mod picture;

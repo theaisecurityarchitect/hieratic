@@ -1,0 +1,39 @@
+{
+  "hieratic": 1,
+  "lang": "en-GB",
+  "info": { "title": "Formulas" },
+  "content": [
+    { "type": "heading", "level": 1, "text": ["Formulas, such as ", { "type": "math", "tex": "E = mc^2" }] },
+    ["A formula in the text, such as ", { "type": "math", "tex": "a^2 + b^2 = c^2" },
+     ", has the size of the text around it, and its sums stay low: ",
+     { "type": "math", "tex": "\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}" },
+     ". In Word it is a formula, not a picture: click on it and change it."],
+    { "type": "heading", "level": 2, "text": "On a line of its own" },
+    "The rate of a loan is",
+    { "type": "equation", "label": "annuity",
+      "tex": "R = K \\cdot \\frac{q^n\\,(q - 1)}{q^n - 1}, \\qquad q = 1 + \\frac{p}{100}" },
+    ["where ", { "type": "math", "tex": "K" }, " is the sum, ", { "type": "math", "tex": "p" },
+     " the interest in per cent and ", { "type": "math", "tex": "n" },
+     " the number of payments. ", { "type": "ref", "to": "annuity" },
+     " gets its number from Word, and so does this reference."],
+    { "type": "equation", "label": "normal",
+      "tex": "f(x) = \\frac{1}{\\sigma\\sqrt{2\\pi}}\\, \\exp\\left(-\\frac{(x-\\mu)^2}{2\\sigma^2}\\right), \\qquad \\int_{-\\infty}^{\\infty} f(x)\\,dx = 1" },
+    { "type": "heading", "level": 2, "text": "Several lines" },
+    { "type": "equation",
+      "tex": "(a+b)^2 &= a^2 + 2ab + b^2 \\\\ &\\ge 4ab && \\text{since } (a-b)^2 \\ge 0" },
+    { "type": "equation", "numbering": "(1)",
+      "tex": "\\nabla\\cdot\\mathbf{E} &= \\frac{\\rho}{\\varepsilon_0} & \\nabla\\cdot\\mathbf{B} &= 0 \\\\ \\nabla\\times\\mathbf{E} &= -\\frac{\\partial\\mathbf{B}}{\\partial t} & \\nabla\\times\\mathbf{B} &= \\mu_0\\mathbf{J} + \\mu_0\\varepsilon_0\\frac{\\partial\\mathbf{E}}{\\partial t}" },
+    { "type": "heading", "level": 2, "text": "Cases, matrices, limits" },
+    { "type": "equation",
+      "tex": "|x| = \\begin{cases} x & \\text{if } x \\ge 0 \\\\ -x & \\text{otherwise} \\end{cases} \\qquad \\begin{pmatrix} \\cos\\varphi & -\\sin\\varphi \\\\ \\sin\\varphi & \\cos\\varphi \\end{pmatrix}" },
+    { "type": "equation",
+      "tex": "\\lim_{n\\to\\infty} \\left(1 + \\frac{1}{n}\\right)^n = e, \\qquad \\underbrace{1 + 1 + \\dots + 1}_{n \\text{ times}} = n" },
+    { "type": "equation", "color": "accent1",
+      "tex": "\\left[\\begin{array}{cc|c} 1 & 2 & 3 \\\\ 4 & 5 & 6 \\end{array}\\right] \\qquad \\mathrm{Zn} + 2\\,\\mathrm{HCl} \\xrightarrow{\\Delta} \\mathrm{ZnCl_2} + \\mathrm{H_2}" },
+    { "type": "table", "columns": ["1fr", "2fr"], "header": [["Name", "Formula"]],
+      "rows": [
+        ["Circle", { "type": "math", "tex": "A = \\pi r^2" }],
+        ["Binomial", { "type": "math", "tex": "\\binom{n}{k} = \\frac{n!}{k!\\,(n-k)!}" }]
+      ] }
+  ]
+}

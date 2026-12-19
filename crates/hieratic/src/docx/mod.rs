@@ -5,6 +5,7 @@
 
 pub mod body;
 pub mod lists;
+pub mod math;
 pub mod props;
 pub mod styles;
 
@@ -27,6 +28,7 @@ pub const NAMESPACES: &[(&str, &str)] = &[
         "xmlns:wp",
         "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
     ),
+    ("xmlns:m", math::NS),
     // The older drawing language, which Word still uses for watermarks.
     ("xmlns:v", "urn:schemas-microsoft-com:vml"),
     ("xmlns:o", "urn:schemas-microsoft-com:office:office"),

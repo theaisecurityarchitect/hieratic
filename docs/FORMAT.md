@@ -154,6 +154,7 @@ code blocks.
 | `figure` | | see [Figures and captions](#figures-and-captions) |
 | `image` | `img`, `picture` | see [Pictures](#pictures); also an inline element |
 | `chart` | | see [Charts](#charts); also an inline element |
+| `equation` | `formula`, `display_math` | see [Formulas](#formulas) |
 | `divider` | `hr`, `rule` | `stroke`, `above`, `below` |
 | `space` | `vspace`, `v` | `amount` |
 | `pagebreak` | `page_break` | |
@@ -394,6 +395,66 @@ Word has no charts in notes, so they are refused there, and so they are in
 headers and footers. A chart holds up to 255 series, 4000 labels and 20 000
 values; each value counts as an element of the document.
 
+### Formulas
+
+Formulas are written in the notation of LaTeX, as in Medu. `math` is a
+formula in a line of text, `equation` one on a line of its own. In Word they
+are formulas, not pictures: a click on one, and it can be changed.
+
+```json
+{
+  "hieratic": 1,
+  "content": [
+    ["The area is ", { "type": "math", "tex": "A = \\pi r^2" }, ", see ",
+     { "type": "ref", "to": "gauss" }, "."],
+    { "type": "equation", "label": "gauss",
+      "tex": "\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}" },
+    { "type": "equation",
+      "tex": "(a+b)^2 &= a^2 + 2ab + b^2 \\\\ &\\ge 4ab" }
+  ]
+}
+```
+
+In JSON every backslash is written twice, so that `\\` at the end of a line of
+a formula becomes four. `{{` begins a [placeholder](#data); write `{ {` where
+two braces are meant.
+
+| Property | Meaning |
+| --- | --- |
+| `tex` | The formula. `&` aligns several lines at a sign, also in more than one pair of columns. |
+| `font`, `size`, `color` | The font is "Cambria Math", which every Word brings; another one must be a font for formulas. Size and colour are those of the text around. |
+| `numbering` | Only `equation`: a pattern with one counting sign such as `"(1)"` or `"[a]"`. Word counts the equations. One with a `label` has a number anyway, unless this is `"none"`. |
+| `label` | Only `equation`: a name for references. A `ref` shows "Equation 1" in the language of the document. |
+| `supplement` | Only `equation`: another word for "Equation" in references. |
+| `above`, `below` | Only `equation`: the space around it, 6pt by default. |
+
+What is known: fractions and binomials (`\frac`, `\dfrac`, `\tfrac`, `\cfrac`,
+`\binom`), roots, `\left … \middle … \right` and `\big` to `\Bigg`, accents,
+lines, braces and arrows above and below, `\overset`, `\underset`, `\substack`,
+`\limits`, the alphabets `\mathbf`, `\mathbb`, `\mathcal`, `\mathfrak`,
+`\mathsf`, `\mathtt`, `\mathrm` and `\boldsymbol`, `\text`, `\operatorname`,
+`\textcolor`, `\cancel`, `\boxed`, `\phantom`, the environments `matrix` and
+its kinds, `cases`, `array`, `aligned`, `gathered` and `split`, and the usual
+signs and functions. A name that is not known is an error with a suggestion.
+
+Word sets formulas in its own way, and some things are left to it:
+
+- How large a part is (`\displaystyle`, `\dfrac`, `\Big`), and the extra room
+  of `\\\\[2mm]`. A pair such as `\bigl( … \bigr)` grows with what it holds.
+- `\mathcal` and `\mathscr` are the same letters.
+- A sum and a function hold what they apply to. Hieratic takes what follows,
+  up to the next sign such as `+` or `=`; this only matters when the formula
+  is changed in Word.
+- An `array` may have lines between its columns. Word has none between rows:
+  `\hline` is an error.
+- More than six growing brackets inside one another: the inner ones keep the
+  size of the text.
+
+An equation with a number stands in a table without lines, the number in its
+last column, because only so every program shows it at the margin; `inspect`
+lists it as a table. In a header or footer an equation has no number. A
+formula in an existing file is not changed.
+
 ## Inline elements
 
 | Element | Other spellings | Meaning |
@@ -414,6 +475,7 @@ values; each value counts as an element of the document.
 | `ref` | `reference` | `to`, `form`, and text properties. See [References](#references). |
 | `image` | `img`, `picture` | A picture in the line. See [Pictures](#pictures). |
 | `chart` | | A small chart in the line. See [Charts](#charts). |
+| `math` | `inline_math` | A formula in the line. See [Formulas](#formulas). |
 | `comment` | | Text with a comment in the margin. See [Comments and tracked changes](#comments-and-tracked-changes). |
 | `inserted`, `deleted` | | Text marked as a tracked change. |
 | `control` | | A place the reader fills in. See [Places to fill in](#places-to-fill-in). |
@@ -557,8 +619,8 @@ except by its page.
 
 | `form` | Shows |
 | --- | --- |
-| `"normal"` (default) | The number of a numbered heading ("2.1"), the text of a heading without a number, the name and number of a figure ("Table 1"), the caption of a figure without a number, and the page for anything else. |
-| `"number"` | The number of a heading; otherwise as `"normal"`. |
+| `"normal"` (default) | The number of a numbered heading ("2.1"), the text of a heading without a number, the name and number of a figure or an equation ("Table 1"), the caption of a figure without a number, and the page for anything else. |
+| `"number"` | The number of a heading or an equation; otherwise as `"normal"`. |
 | `"text"` | The text of the heading or the paragraph, or what `"normal"` shows for a figure. For an element without text of its own, such as a table, the page. |
 | `"page"` | The page the element is on. |
 
@@ -1171,6 +1233,8 @@ quotes and spaces may differ. A part nothing changes stays byte for byte.
 | Size of one picture | 32 MiB |
 | Pixels along one side of a picture | 20 000 |
 | Pictures placed | 5 000 |
+| Length of a formula; depth of its parts | 100 000 bytes; 40 |
+| Columns of a matrix in a formula | 64 |
 | Files handed over | 1 000 |
 | Sections | 1000 |
 | Tables of contents | 16 |
@@ -1243,6 +1307,9 @@ Word document is:
 - A `chart` says the same in both. Only here are `"bubble"` and `"radar"`,
   forms combined in one chart, a second axis, trend lines, and the axis may
   begin elsewhere than at zero (`min`) also for columns.
+- Formulas have the same notation in both. Here they take no `alt`, since
+  Word reads a formula aloud itself, no `within`, and of the text properties
+  only `font`, `size` and `color`.
 - A `quote` is always a block.
 - A `footnote` is in both. Here it also takes `text` for a note of one
   paragraph, and its numbering is set once for the document in `footnotes`.

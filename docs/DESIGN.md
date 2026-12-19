@@ -16,4 +16,6 @@ Decisions that hold until there is a good reason to change them.
    there changes nothing here until the commit is moved on purpose. Once
    Kheru has an address of its own, that address takes the place of the
    folder in `Cargo.toml` and in `deny.toml`.
+   The notation of formulas (`src/math`) is taken over from Medu, so that a
+   formula reads the same in both; what becomes of it in Word is our own.
 5. **Never execute or write macros.**

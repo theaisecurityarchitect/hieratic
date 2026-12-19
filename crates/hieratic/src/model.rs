@@ -716,6 +716,8 @@ pub enum Inl {
     Image(Box<Picture>),
     /// A chart.
     Chart(Box<crate::chart::Chart>),
+    /// A formula, and what was read from its notation.
+    Math(Box<InlineMath>, Box<crate::math::Formula>),
     /// Text with a comment in the margin.
     Comment(Box<Comment>),
     /// Text marked as added or as taken out, for the reader to accept or
@@ -746,6 +748,7 @@ impl Inline {
                     Inl::Change(c) if c.deleted => {}
                     Inl::Change(c) => walk(&c.text.0, out),
                     Inl::Control(c) => out.push_str(&c.shown()),
+                    Inl::Math(_, formula) => out.push_str(&formula.words),
                     Inl::Linebreak | Inl::Tab => out.push(' '),
                     Inl::PageNumber
                     | Inl::PageCount
@@ -2204,6 +2207,7 @@ const INLINE_ALIASES: &[(&str, &str)] = &[
     ("reference", "ref"),
     ("img", "image"),
     ("picture", "image"),
+    ("inline_math", "math"),
 ];
 
 const INLINE_ONLY: &[(&str, &str)] = &[
@@ -2225,6 +2229,7 @@ const INLINE_ONLY: &[(&str, &str)] = &[
     ("ref", "A reference to a labelled element."),
     ("image", "A picture."),
     ("chart", "A chart that stays a chart in Word."),
+    ("math", "A formula in a line of text."),
     ("comment", "Text with a comment in the margin."),
     (
         "inserted",
@@ -2257,6 +2262,7 @@ const BLOCK_ELEMENTS: &[(&str, &str)] = &[
     ("figure", "Content with a numbered caption."),
     ("image", "A picture."),
     ("chart", "A chart that stays a chart in Word."),
+    ("equation", "A formula on a line of its own."),
 ];
 
 const BLOCK_ALIASES: &[(&str, &str)] = &[
@@ -2281,6 +2287,8 @@ const BLOCK_ALIASES: &[(&str, &str)] = &[
     ("rule", "divider"),
     ("vspace", "space"),
     ("v", "space"),
+    ("formula", "equation"),
+    ("display_math", "equation"),
 ];
 
 fn normal_tag(s: &str) -> String {
@@ -2401,6 +2409,12 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
         }
         "image" => decode_image(map, cx, false).map(|(p, _)| Inl::Image(Box::new(p))),
         "chart" => crate::chart::decode_chart(map, cx, false).map(|(c, _)| Inl::Chart(Box::new(c))),
+        "math" => {
+            let skip = formula_keys(map, &["alt"], cx);
+            let m: InlineMath = decode_map(map, cx, &skip);
+            let formula = read_formula(&m.tex, map, cx)?;
+            Some(Inl::Math(Box::new(m), Box::new(formula)))
+        }
         "comment" => decode_comment(map, cx).map(|c| Inl::Comment(Box::new(c))),
         "inserted" | "deleted" => {
             let mut change: Change = decode_map(map, cx, &["type"]);
@@ -2574,6 +2588,7 @@ impl Decode for Inline {
                     "ref" => Ref::schema(defs),
                     "image" => Image::schema(defs),
                     "chart" => crate::chart::Chart::schema(defs),
+                    "math" => InlineMath::schema(defs),
                     "comment" => Comment::schema(defs),
                     "inserted" | "deleted" => Change::schema(defs),
                     "control" => Control::schema(defs),
@@ -2641,6 +2656,8 @@ pub enum Block {
     Space(Space),
     /// Content with a numbered caption.
     Figure(Box<Figure>),
+    /// A formula on a line of its own, and what was read from its notation.
+    Equation(Box<Equation>, Box<crate::math::Formula>),
 }
 
 /// A sequence of blocks.
@@ -2784,6 +2801,140 @@ object! {
     required(content)
 }
 
+object! {
+    /// A formula in a line of text. Word keeps it as a formula, which can be
+    /// changed there.
+    pub struct InlineMath {
+        /// The formula in the notation of LaTeX, such as "\\frac{a}{b}".
+        pub tex: String,
+        /// Another font for formulas. "Cambria Math" by default.
+        pub font: Option<FontName>,
+        /// The size of the formula. By default that of the text around.
+        pub size: Option<Size>,
+        /// The colour of the formula. By default that of the text around.
+        pub color: Option<Color>,
+    }
+    required(tex)
+}
+
+object! {
+    /// A formula on a line of its own, with a number if it has one.
+    pub struct Equation {
+        /// The formula in the notation of LaTeX. "&" aligns several lines, "\\\\" ends a line.
+        pub tex: String,
+        /// The numbering pattern, such as "(1)". An equation with a label is numbered unless this is "none".
+        pub numbering: Option<String>,
+        /// A name by which the equation can be referred to.
+        pub label: Option<Label>,
+        /// The word in front of the number in references, such as "Equation". By default it follows from the language.
+        pub supplement: Option<String>,
+        /// Another font for formulas. "Cambria Math" by default.
+        pub font: Option<FontName>,
+        /// The size of the formula.
+        pub size: Option<Size>,
+        /// The colour of the formula.
+        pub color: Option<Color>,
+        /// The space above.
+        pub above: Option<Size>,
+        /// The space below.
+        pub below: Option<Size>,
+    }
+    required(tex)
+}
+
+/// Keys that Medu knows for formulas and Word has no place for. They are
+/// reported here, with the reason, and passed over afterwards.
+fn formula_keys(
+    map: &Map<String, Value>,
+    names: &[&'static str],
+    cx: &mut Cx,
+) -> Vec<&'static str> {
+    let mut skip = vec!["type"];
+    for name in names {
+        if map.contains_key(*name) {
+            cx.key(name, |cx| match *name {
+                "alt" => cx.error_hint(
+                    "a formula in Word takes no description",
+                    "leave it out: Word reads the formula itself aloud",
+                ),
+                _ => cx.error_hint(
+                    "equations are counted through the whole document",
+                    "leave it out",
+                ),
+            });
+            skip.push(name);
+        }
+    }
+    skip
+}
+
+/// Reads the formula of an element.
+fn read_formula(tex: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option<crate::math::Formula> {
+    // A formula that is missing or no text was reported already.
+    if !matches!(map.get("tex"), Some(Value::String(_) | Value::Number(_))) {
+        return None;
+    }
+    match crate::math::parse(tex) {
+        Ok(formula) => match crate::docx::math::unsupported(&formula.body) {
+            None => Some(formula),
+            Some((message, hint)) => {
+                cx.key("tex", |cx| cx.error_hint(message, hint));
+                None
+            }
+        },
+        Err((message, hint)) => {
+            cx.key("tex", |cx| cx.error(message, hint));
+            None
+        }
+    }
+}
+
+impl Equation {
+    /// The pattern of the number, or `None` for an equation without one.
+    pub fn pattern(&self) -> Option<&str> {
+        match self.numbering.as_deref().map(str::trim) {
+            Some(p) if p.eq_ignore_ascii_case("none") => None,
+            Some(p) => Some(p),
+            None => self.label.as_ref().map(|_| "(1)"),
+        }
+    }
+
+    /// The word before the number in references, for a document in the
+    /// language `lang`.
+    pub fn supplement(&self, lang: Option<&str>) -> String {
+        self.supplement
+            .clone()
+            .unwrap_or_else(|| default_supplement("equation", lang))
+    }
+
+    fn check(&self, cx: &mut Cx) {
+        if let Some(pattern) = self.pattern() {
+            let problem = match crate::numbering::Pattern::parse(pattern) {
+                Err(problem) => Some(problem),
+                Ok(p) if p.signs() != 1 => {
+                    Some("the number of an equation has one counting sign".to_owned())
+                }
+                Ok(_) => None,
+            };
+            if let Some(problem) = problem {
+                cx.key("numbering", |cx| {
+                    cx.error_hint(
+                        problem,
+                        "write \"(1)\", \"[1]\", \"(a)\", or \"none\" for no number",
+                    );
+                });
+            }
+            if in_margin(cx) {
+                cx.error_hint(
+                    "an equation in a header or a footer has no number",
+                    "leave out \"numbering\" and \"label\"",
+                );
+            }
+        }
+        check_supplement(self.supplement.as_deref(), "Equation", cx);
+    }
+}
+
 /// How a figure is numbered; `None` inside means not at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FigureNumbering(pub Option<PageNumbering>);
@@ -2813,18 +2964,19 @@ impl Decode for FigureNumbering {
     }
 }
 
-/// The words for figures and tables in the languages Hieratic knows.
-const SUPPLEMENTS: &[(&str, &str, &str)] = &[
-    ("en", "Figure", "Table"),
-    ("de", "Abbildung", "Tabelle"),
-    ("fr", "Figure", "Tableau"),
-    ("es", "Figura", "Tabla"),
-    ("it", "Figura", "Tabella"),
-    ("pt", "Figura", "Tabela"),
-    ("nl", "Figuur", "Tabel"),
-    ("pl", "Rysunek", "Tabela"),
-    ("sv", "Figur", "Tabell"),
-    ("da", "Figur", "Tabel"),
+/// The words for figures, tables and equations in the languages Hieratic
+/// knows.
+const SUPPLEMENTS: &[(&str, &str, &str, &str)] = &[
+    ("en", "Figure", "Table", "Equation"),
+    ("de", "Abbildung", "Tabelle", "Gleichung"),
+    ("fr", "Figure", "Tableau", "Équation"),
+    ("es", "Figura", "Tabla", "Ecuación"),
+    ("it", "Figura", "Tabella", "Equazione"),
+    ("pt", "Figura", "Tabela", "Equação"),
+    ("nl", "Figuur", "Tabel", "Vergelijking"),
+    ("pl", "Rysunek", "Tabela", "Równanie"),
+    ("sv", "Figur", "Tabell", "Ekvation"),
+    ("da", "Figur", "Tabel", "Ligning"),
 ];
 
 /// The word for a kind of figure in the language `lang`: "Figure",
@@ -2840,6 +2992,7 @@ fn default_supplement(kind: &str, lang: Option<&str>) -> String {
     match kind {
         "figure" => words.1.to_owned(),
         "table" => words.2.to_owned(),
+        "equation" => words.3.to_owned(),
         other => {
             let mut c = other.chars();
             c.next().map_or_else(String::new, |f| {
@@ -2936,25 +3089,7 @@ impl Figure {
                 );
             });
         }
-        if let Some(s) = &self.supplement {
-            let problem = if s.trim().is_empty() {
-                Some("the word before the number is empty")
-            } else if s.chars().count() > 40 {
-                Some("the word before the number has at most 40 characters")
-            } else if s.chars().any(char::is_control) {
-                Some("the word before the number stands in one line, without tabs or line breaks")
-            } else {
-                None
-            };
-            if let Some(problem) = problem {
-                cx.key("supplement", |cx| {
-                    cx.error_hint(
-                        problem,
-                        "write a word such as \"Figure\", or leave it out for the usual word; \"numbering\": \"none\" leaves out word and number",
-                    );
-                });
-            }
-        }
+        check_supplement(self.supplement.as_deref(), "Figure", cx);
         // A reference inside the caption it points at would refer to
         // itself.
         if let (Some(label), Some(caption)) = (&self.label, &self.caption)
@@ -2963,6 +3098,28 @@ impl Figure {
             cx.key("caption", own_reference);
         }
     }
+}
+
+/// Checks the word before a number.
+fn check_supplement(word: Option<&str>, usual: &str, cx: &mut Cx) {
+    let Some(s) = word else { return };
+    let problem = if s.trim().is_empty() {
+        "the word before the number is empty"
+    } else if s.chars().count() > 40 {
+        "the word before the number has at most 40 characters"
+    } else if s.chars().any(char::is_control) {
+        "the word before the number stands in one line, without tabs or line breaks"
+    } else {
+        return;
+    };
+    cx.key("supplement", |cx| {
+        cx.error_hint(
+            problem,
+            &format!(
+                "write a word such as \"{usual}\", or leave it out for the usual word; \"numbering\": \"none\" leaves out word and number"
+            ),
+        );
+    });
 }
 
 /// Whether a line of text holds a reference to `label`.
@@ -4364,6 +4521,13 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                 ..Par::default()
             })
         }
+        "equation" => {
+            let skip = formula_keys(map, &["alt", "within"], cx);
+            let e: Equation = decode_map(map, cx, &skip);
+            let formula = read_formula(&e.tex, map, cx)?;
+            e.check(cx);
+            Block::Equation(Box::new(e), Box::new(formula))
+        }
         _ => return None,
     })
 }
@@ -4492,7 +4656,8 @@ fn block_schema(defs: &mut Defs) -> Value {
                 "space" => Space::schema(defs),
                 "figure" => Figure::schema(defs),
                 "image" => Image::schema(defs),
-                    "chart" => crate::chart::Chart::schema(defs),
+                "equation" => Equation::schema(defs),
+                "chart" => crate::chart::Chart::schema(defs),
                 _ => Empty::schema(defs),
             };
             options.push(element_schema(tag, doc, body));

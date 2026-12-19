@@ -55,8 +55,9 @@ on run argv
     set box to item 1 of argv
     tell application "Microsoft Word"
         set ours to true
-        repeat with d in (get documents)
-            if (full name of d as text) does not contain "hieratic-check" then set ours to false
+        -- By number: the list of all documents is not always given.
+        repeat with i from 1 to (count of documents)
+            if (full name of document i as text) does not contain "hieratic-check" then set ours to false
         end repeat
         if ours then
             quit saving no
