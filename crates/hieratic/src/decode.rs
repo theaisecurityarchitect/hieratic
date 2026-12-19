@@ -532,6 +532,11 @@ pub fn steers(c: char) -> bool {
         )
 }
 
+/// The text with a space for each sign that messages do not show.
+pub fn readable(s: &str) -> String {
+    s.chars().map(|c| if steers(c) { ' ' } else { c }).collect()
+}
+
 /// At most 40 printable characters of `s`, for quoting in a message.
 pub fn shorten(s: &str) -> String {
     let mut out: String = s

@@ -12,7 +12,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Limits for input size, depth, counts, output size and time; tests with hostile and randomly damaged input
 - [x] Limits for pictures: bytes, pixels along a side, how many, and their share of the size of the document
 - [x] A threat model: who is trusted, what could happen, what stands against it and which test shows it (`docs/THREAT-MODEL.md`)
-- [ ] Coverage-guided fuzzing
+- [x] Coverage-guided fuzzing: eight targets in `fuzz/`, see [THREAT-MODEL.md](THREAT-MODEL.md#fuzzing)
 - [x] The same input gives the same bytes
 - [x] Files open without a repair message in Word (checked with the six examples)
 - [x] An independent critical review of the stage, every finding fixed and kept as a test (done for the foundation, for notes, fields, references and figures, and for pictures; due again for each later stage)

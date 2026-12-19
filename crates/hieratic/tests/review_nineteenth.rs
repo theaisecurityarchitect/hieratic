@@ -362,3 +362,22 @@ fn the_ground_of_coloured_text_stands_at_the_cell_as_well() {
     let column = format!(r##"{white}, "first_column": {{"color": "#ffffff", "fill": "#778899"}}"##);
     assert_eq!(fills(&column, "", ""), "112233 112233 778899 - 778899 -");
 }
+
+// Found by fuzzing: messages that quoted the input as it is
+#[test]
+fn no_message_can_steer_a_terminal() {
+    let esc = "\\u001b[31m";
+    for json in [
+        format!(r#""content": [["a", {{"type": "math", "tex": "\\p{esc}"}}]]"#),
+        format!(r#""data": {{"a": 1}}, "content": "{{{{ a{esc} }}}}""#),
+        format!(r#""content": [{{"type": "bibliography", "sources": "@book{{a, {esc} }}"}}]"#),
+    ] {
+        let json = format!("{{\"hieratic\": 1, {json}}}");
+        let problems = hieratic::check(json.as_bytes(), &hieratic::Limits::default());
+        assert!(!problems.is_empty(), "{json}");
+        for p in problems {
+            let text = p.to_string();
+            assert!(!text.contains(hieratic::decode::steers), "{text:?}");
+        }
+    }
+}

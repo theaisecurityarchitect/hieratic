@@ -1,0 +1,82 @@
+# Fuzzing that follows the code, for people who work on Hieratic. It stands
+# apart from the workspace: nothing of it is part of the library or the
+# program, and libFuzzer (C++, licence NCSA) comes only with this.
+[package]
+name = "hieratic-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+hieratic = { path = "../crates/hieratic" }
+serde_json = "1"
+
+[lib]
+path = "lib.rs"
+
+[profile.release]
+debug = 1
+overflow-checks = true
+
+[[bin]]
+name = "document"
+path = "fuzz_targets/document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "package"
+path = "fuzz_targets/package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "part"
+path = "fuzz_targets/part.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "picture"
+path = "fuzz_targets/picture.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "formula"
+path = "fuzz_targets/formula.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "data"
+path = "fuzz_targets/data.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "font"
+path = "fuzz_targets/font.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bibliography"
+path = "fuzz_targets/bibliography.rs"
+test = false
+doc = false
+bench = false

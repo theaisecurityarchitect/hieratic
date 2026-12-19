@@ -221,7 +221,7 @@ pub fn read_json(json: &[u8], limits: &Limits) -> Result<serde_json::Value, Erro
         message: {
             // serde_json appends the position; it is reported separately.
             let m = e.to_string();
-            m.split(" at line ").next().unwrap_or(&m).to_owned()
+            decode::readable(m.split(" at line ").next().unwrap_or(&m))
         },
     })
 }
@@ -239,6 +239,21 @@ pub fn expand(
     Ok(filled(read_json(json, limits)?, data, limits, deadline(limits))?.0)
 }
 
+/// What is wrong, in words that cannot steer a terminal: some quote what the
+/// document or a file says.
+fn invalid(mut problems: Vec<Problem>) -> Error {
+    for p in &mut problems {
+        for text in [Some(&mut p.path), Some(&mut p.message), p.hint.as_mut()] {
+            if let Some(text) = text
+                && text.contains(decode::steers)
+            {
+                *text = decode::readable(text);
+            }
+        }
+    }
+    Error::Invalid(problems)
+}
+
 /// The document with its data filled in, and the data.
 fn filled(
     value: serde_json::Value,
@@ -247,8 +262,7 @@ fn filled(
     deadline: Option<std::time::Instant>,
 ) -> Result<(serde_json::Value, Option<serde_json::Value>), Error> {
     if value.is_object() && (data::uses_data(&value) || data.is_some()) {
-        let (doc, data) =
-            data::expand(&value, data, limits.data, deadline).map_err(Error::Invalid)?;
+        let (doc, data) = data::expand(&value, data, limits.data, deadline).map_err(invalid)?;
         return Ok((doc, Some(data)));
     }
     Ok((value, None))
@@ -284,7 +298,7 @@ fn parse_until(
             doc.derived.warnings = warnings::of(&doc, &value);
             Ok(doc)
         }
-        _ => Err(Error::Invalid(problems)),
+        _ => Err(invalid(problems)),
     }
 }
 
@@ -403,7 +417,7 @@ fn looked_at(
     found: Result<serde_json::Value, Vec<edit::Trouble>>,
 ) -> Result<serde_json::Value, Error> {
     found.map_err(|troubles| {
-        Error::Invalid(
+        invalid(
             troubles
                 .into_iter()
                 .map(|t| Problem {

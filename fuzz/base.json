@@ -1,0 +1,17 @@
+{"hieratic": 1, "lang": "en",
+ "info": {"title": "T", "author": "A", "custom": {"Offer": "1"}},
+ "page": {"header": "H {{ a }}", "numbering": "1"},
+ "data": {"a": "x"},
+ "styles": {"heading": {"numbering": "1.1"}, "S": {"bold": true}},
+ "content": [
+  {"type": "toc"},
+  {"type": "heading", "text": "One", "label": "one"},
+  ["a ", {"type": "strong", "text": "b"}, {"type": "footnote", "text": "n"}, " ", {"type": "link", "to": "#one", "text": "l"}],
+  ["c ", {"type": "inserted", "text": "i", "author": "B"}, {"type": "deleted", "text": "d", "author": "B"}],
+  {"type": "list", "items": ["a", ["b", {"type": "enum", "items": ["c"]}]]},
+  {"type": "table", "header": [["a", "b"]], "rows": [["1", "2"], [{"content": "c", "colspan": 2}]]},
+  {"type": "image", "src": "logo.png", "alt": "a"},
+  {"type": "chart", "kind": "column", "categories": ["a", "b"], "series": [{"name": "s", "values": [1, 2]}], "alt": "c"},
+  {"type": "equation", "tex": "\\frac{a}{b}"},
+  {"type": "section", "page": {"landscape": true}, "content": ["z"]}
+ ]}

@@ -47,10 +47,10 @@ worst they may reach is an ugly document or an error.
 | T6 | **Data slips parts into the document**, or is read as a placeholder | A value with a `type` is an error where an element could stand. What comes from the data is never searched for placeholders and is plain text in formulas | `tests/data_hostile.rs`, `data_brings_sources_but_no_elements`, `data_is_plain_in_formulas` | ✅ |
 | T7 | Using up memory or time: size, number, nesting, parts repeated by data, expressions, styles that call themselves | [Limits](FORMAT.md#limits) on all of them, counted while reading, before compression and for every copy; one clock for reading and writing, which the layout of diagrams shares | `limit_*` in `tests/errors.rs`, `hostile_sources_end_in_an_answer`, `tests/hostile.rs`, `rounds_without_content_are_work_as_well`, `macros_that_grow_without_end_stop` | ✅ each review has found slow corners so far; they are kept as tests |
 | T8 | A small file that unpacks to a huge one, or claims sizes it does not have | The sizes in a ZIP are checked while unpacking, for each part and in all; a picture is never decoded, and the sides it claims are limited | `the_size_before_compression_is_limited`, `pictures_have_limits`, `workbooks_share_one_limit` | ✅ |
-| T9 | A crash: stack, overflow, damaged input | Depth is bounded before anything goes down; expressions fit a stack of 2 MiB; no `unsafe`; overflow ends the program in release builds too | `mutated_documents`, `damaged_bytes`, `every_nasty_value_everywhere`, `long_and_deep_expressions_fit_a_small_stack`, `a_deep_style_is_an_error_and_no_crash` | ◐ random damage, not yet fuzzing that follows the code |
+| T9 | A crash: stack, overflow, damaged input | Depth is bounded before anything goes down; expressions fit a stack of 2 MiB; no `unsafe`; overflow ends the program in release builds too | `mutated_documents`, `damaged_bytes`, `every_nasty_value_everywhere`, `long_and_deep_expressions_fit_a_small_stack`, `a_deep_style_is_an_error_and_no_crash` | ✅ random damage in the tests, and [fuzzing](#fuzzing) with an address sanitizer |
 | T10 | **A picture gives away where, when and with what it was taken** | The notes of cameras and programs are left out of PNG, JPEG and GIF, with small copies and whatever stands behind the end. Only which way up it is stays. An SVG loses comments, `metadata`, titles, descriptions, what drawing programs add, and the notes of its bitmaps. Pictures of a template are cleaned too | `a_photo_loses_its_place_and_keeps_its_look`, `a_png_and_a_gif_lose_their_words`, `an_svg_loses_its_words_and_keeps_its_look`, `notes_do_not_hide_behind_small_faults` | ◐ names of parts, style sheets, stray text and unknown attributes in an SVG, EMF and WMF, and pictures that a changed file holds already stay as they are |
 | T11 | A damaged picture or font attacks the program that shows it | Formats are told by their content; a picture that is cut off is refused. Of a font the tables that name and describe it are read, and what stands behind the last one is cut away | `bitmaps_need_their_end`, `damaged_pictures_stay_as_they_are`, `damaged_fonts_are_no_danger` | ◐ the data of a picture or a font is passed on, so Word's decoder sees it |
-| T12 | Messages that steer a terminal, add a line or hide something | Words of others are cut short and shown without control signs, signs that turn the direction and signs that cannot be seen; in JSON they are escaped | `messages_add_no_lines_and_hide_nothing`, `a_damaged_file_is_named_and_the_terminal_is_left_alone`, `messages_name_the_template_and_show_no_hidden_signs` | ✅ |
+| T12 | Messages that steer a terminal, add a line or hide something | Words of others are cut short and shown without control signs, signs that turn the direction and signs that cannot be seen; in JSON they are escaped | `messages_add_no_lines_and_hide_nothing`, `a_damaged_file_is_named_and_the_terminal_is_left_alone`, `messages_name_the_template_and_show_no_hidden_signs`, `no_message_can_steer_a_terminal`, fuzzing | ✅ |
 | T13 | Changing a file loses or bends its content, or touches what is locked | What is not understood is kept as it is, or the change is refused. Locked controls are left alone. Changes can be tracked, and rejecting them gives the old text back | `tests/edit.rs`, `tests/track.rs`, `tests/revision.rs`, the reviews | ◐ the documented exceptions in [FORMAT.md](FORMAT.md#changing-a-file) |
 | T14 | A password gets known | It is read from a file, never from the command line or the JSON, and stands in no message. Encryption is that of current Office, by `office-lock` | `a_password_encrypts_and_opens` | ◐ it is not wiped from memory. `protect` without a password only stops accidents, as in Word |
 | T15 | Text meant for an agent that reads the document, or text that only looks harmless: hidden, tiny, in the colour of the paper, turned around | Not the job of this layer: it is text the author wrote. `accessibility` names letters that are hard to see | | ☐ who lets an agent read documents must treat them as data |
@@ -68,7 +68,32 @@ worst they may reach is an ugly document or an error.
 - A process that works for strangers stands in a sandbox all the same. This
   document names what is known.
 
+## Fuzzing
+
+`fuzz/` holds targets for [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz),
+which needs a nightly Rust. They stand apart from the workspace: libFuzzer
+(C++, licence NCSA) is no part of the library or the program.
+
+| Target | Input | What must hold |
+| --- | --- | --- |
+| `document` | A document as JSON | The file passes the checks of the tests, `inspect` reads it, and it is the same when written twice |
+| `package`, `part` | A Word file, or one part of a sound one | `inspect`, `accessibility`, changes and the use as a template end with a file or an error |
+| `picture`, `font`, `bibliography` | A file that a document names | The file that comes out passes the checks |
+| `formula`, `data` | A formula, and text with placeholders | The same |
+
+For all of them: no crash, no more than 20 seconds and 3 GB, and no message
+with signs that steer a terminal.
+
+```sh
+cargo build && python3 -I fuzz/seeds.py target/debug/hieratic
+cd fuzz && cargo +nightly fuzz run document corpus/document -- \
+  -dict=corpus/words.dict -max_len=65536 -timeout=20 -rss_limit_mb=3000
+```
+
+On 19 December 2026 each ran for twelve minutes without a fault, after a first
+short run had found messages that quoted control signs as they are. `part` is
+slow (some 14 runs a second), so that its run says least.
+
 ## Still to be done
 
-- Fuzzing that follows the code, for the readers of ZIP, XML, JSON, pictures,
-  formulas and styles for citations (it needs tools that are not installed).
+- Longer fuzzing, above all of `part`.
