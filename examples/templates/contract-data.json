@@ -1,0 +1,23 @@
+{
+  "contract": {
+    "number": "NS-2027-003", "title": "Wartungsvertrag", "subtitle": "über die Betreuung des Kassensystems",
+    "start": "2027-02-01", "months": 24, "notice_months": 3, "fee": 189, "tax_rate": 0.19, "response_hours": 4,
+    "site": "Mühlenweg 7, 34117 Kassel", "court": "Hamburg"
+  },
+  "client": {"name": "Bäckerei Sonnenschein KG", "address": "Mühlenweg 7, 34117 Kassel", "signer": "Marlene Überbacher", "role": "Auftraggeberin"},
+  "provider": {"name": "Nordlicht Software GmbH", "address": "Hafenstraße 12, 20457 Hamburg", "signer": "Jonas Petersen", "role": "Auftragnehmerin"},
+  "services": [
+    "Überwachung der Kassen während der Öffnungszeiten,",
+    "Einspielen von Aktualisierungen außerhalb der Öffnungszeiten,",
+    "Beseitigung von Störungen aus der Ferne oder vor Ort,",
+    "Auskunft am Telefon an Werktagen von 8 bis 17 Uhr."
+  ],
+  "extra_clauses": [
+    {"title": "Datenschutz", "points": ["Beide Seiten behandeln personenbezogene Daten nach den gesetzlichen Vorschriften.", "Die Einzelheiten regelt eine gesonderte Vereinbarung zur Auftragsverarbeitung."]}
+  ],
+  "devices": [
+    {"name": "Kassenplatz 1", "serial": "KS-10481", "place": "Verkaufsraum"},
+    {"name": "Kassenplatz 2", "serial": "KS-10482", "place": "Verkaufsraum"},
+    {"name": "Bondrucker", "serial": "BD-2207", "place": "Backstube"}
+  ]
+}

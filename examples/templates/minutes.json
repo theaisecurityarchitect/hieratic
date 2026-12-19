@@ -1,0 +1,56 @@
+{
+  "hieratic": 1,
+  "lang": "de-DE",
+  "size": "10.5pt",
+  "below": "6pt",
+  "info": {"title": "Protokoll: {{meeting.title}}", "author": "{{meeting.writer}}"},
+  "page": {
+    "margin": "2.5cm",
+    "footer": [["Protokoll vom {{meeting.date | date}}", {"type": "tab"}, {"type": "tab"}, "Seite ", {"type": "page_number"}, " von ", {"type": "page_count"}]]
+  },
+  "styles": {
+    "footer": {"size": "8.5pt", "color": "#666666"},
+    "title": {"size": "22pt", "color": "#22543d", "below": "2pt"},
+    "subtitle": {"size": "12pt", "color": "#555555", "below": "12pt"},
+    "heading": {"color": "#22543d", "numbering": "1."},
+    "heading1": {"size": "13pt", "above": "14pt", "below": "4pt"},
+    "decision": {"fill": "#edf7f1", "stroke": {"left": "2.25pt #22543d"}, "inset": {"left": "8pt", "rest": "4pt"}, "indent": "4mm", "indent_end": "4pt", "above": "6pt", "below": "8pt"}
+  },
+  "content": [
+    {"type": "paragraph", "style": "title", "text": "Protokoll"},
+    {"type": "paragraph", "style": "subtitle", "text": "{{meeting.title}}"},
+    {"type": "table", "grid": true, "columns": ["34mm", "1fr"], "inset": {"x": "0pt", "y": "2.5pt"},
+      "stroke": {"rows": "0.3pt #cccccc", "top": "0.8pt #22543d", "bottom": "0.8pt #22543d"},
+      "rows": [
+        [{"bold": true, "content": "Datum"}, "{{meeting.date | date:full}}, {{meeting.from}} bis {{meeting.to}} Uhr"],
+        [{"bold": true, "content": "Ort"}, "{{meeting.place}}"],
+        [{"bold": true, "content": "Leitung"}, "{{meeting.chair}}"],
+        [{"bold": true, "content": "Protokoll"}, "{{meeting.writer}}"],
+        [{"bold": true, "content": "Anwesend"}, "{{join(present, ', ')}}"],
+        {"type": "if", "test": "excused", "content": [[{"bold": true, "content": "Entschuldigt"}, "{{join(excused, ', ')}}"]]}
+      ]},
+    {"type": "each", "in": "topics", "as": "t", "content": [
+      {"type": "heading", "text": "{{t.title}}"},
+      {"type": "if", "test": "t.notes", "content": [
+        {"type": "list", "items": [{"type": "each", "in": "t.notes", "as": "n", "content": ["{{n}}"]}]}
+      ]},
+      {"type": "if", "test": "t.decision", "content": [
+        {"type": "paragraph", "style": "decision", "breakable": false, "text": [{"type": "strong", "text": "Beschluss: "}, "{{t.decision}}"]}
+      ]}
+    ]},
+    {"type": "if", "test": "tasks", "content": [
+      {"type": "heading", "text": "Aufgaben"},
+      {"type": "table", "columns": ["1fr", "38mm", "28mm", "18mm"], "column_align": ["left", "left", "right", "center"],
+        "inset": {"x": "6pt", "y": "3.5pt"}, "fill": {"header": "#edf7f1"},
+        "stroke": {"outer": "none", "columns": "none", "rows": "0.3pt #cccccc", "top": "0.8pt #22543d", "header": "0.5pt #22543d", "bottom": "0.8pt #22543d"},
+        "header": [["Aufgabe", "Wer", "Bis", "Erledigt"]],
+        "rows": [{"type": "each", "in": "tasks", "as": "a", "content": [{"breakable": false, "cells": [
+          "{{a.text}}", "{{a.who}}", "{{a.due | date:short}}",
+          [[{"type": "control", "kind": "checkbox", "title": "Erledigt", "checked": "{{not not a.done}}"}]]
+        ]}]}]}
+    ]},
+    {"type": "if", "test": "meeting.next", "content": [
+      {"type": "paragraph", "above": "12pt", "text": ["Nächste Sitzung: ", {"type": "strong", "text": "{{meeting.next | date:full}}"}]}
+    ]}
+  ]
+}

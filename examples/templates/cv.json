@@ -1,0 +1,56 @@
+{
+  "hieratic": 1,
+  "lang": "de-DE",
+  "size": "10.5pt",
+  "below": "4pt",
+  "info": {"title": "Lebenslauf {{person.name}}", "author": "{{person.name}}"},
+  "theme": {"accent1": "#7a3b2e"},
+  "page": {
+    "margin": {"x": "22mm", "y": "20mm"},
+    "first_footer": [],
+    "footer": [["{{person.name}}", {"type": "tab"}, {"type": "tab"}, "Seite ", {"type": "page_number"}]]
+  },
+  "styles": {
+    "footer": {"size": "8.5pt", "color": "#666666"},
+    "title": {"size": "26pt", "bold": true, "color": "accent1", "below": "0pt"},
+    "subtitle": {"size": "13pt", "color": "#555555", "below": "6pt"},
+    "heading1": {"size": "13pt", "bold": true, "color": "accent1", "above": "16pt", "below": "6pt", "stroke": {"bottom": "0.75pt accent1"}},
+    "entry": {"bold": true, "below": "0pt", "sticky": true},
+    "where": {"color": "#555555", "below": "2pt"}
+  },
+  "components": {
+    "entry": {
+      "params": {"e": {}},
+      "content": [
+        {"type": "table", "grid": true, "breakable": false, "columns": ["34mm", "1fr"], "inset": {"left": "0pt", "right": "6pt", "y": "3pt"},
+          "rows": [[
+            {"color": "#555555", "content": [["{{e.from}}", {"type": "if", "test": "e.to", "content": [" – {{e.to}}"]}]]},
+            [
+              {"type": "paragraph", "style": "entry", "text": "{{e.title}}"},
+              {"type": "paragraph", "style": "where", "text": "{{e.where}}"},
+              {"type": "if", "test": "e.points", "content": [
+                {"type": "list", "indent": "0pt", "body_indent": "12pt", "items": [{"type": "each", "in": "e.points", "as": "p", "content": ["{{p}}"]}]}
+              ]}
+            ]
+          ]]}
+      ]
+    }
+  },
+  "content": [
+    {"type": "paragraph", "style": "title", "text": "{{person.name}}"},
+    {"type": "paragraph", "style": "subtitle", "text": "{{person.role}}"},
+    {"type": "paragraph", "size": "9.5pt", "color": "#555555", "text": "{{person.street}}, {{person.city}} · {{person.phone}} · {{person.email}}"},
+    {"type": "if", "test": "person.profile", "content": [
+      {"type": "heading", "text": "Profil"},
+      "{{person.profile}}"
+    ]},
+    {"type": "heading", "text": "Berufserfahrung"},
+    {"type": "each", "in": "jobs", "as": "j", "content": [{"type": "use", "component": "entry", "with": {"e": "{{j}}"}}]},
+    {"type": "heading", "text": "Ausbildung"},
+    {"type": "each", "in": "education", "as": "a", "content": [{"type": "use", "component": "entry", "with": {"e": "{{a}}"}}]},
+    {"type": "heading", "text": "Kenntnisse"},
+    {"type": "table", "grid": true, "columns": ["34mm", "1fr"], "inset": {"left": "0pt", "right": "6pt", "y": "2pt"},
+      "rows": [{"type": "each", "in": "skills", "as": "s", "content": [[{"color": "#555555", "content": "{{s.name}}"}, "{{s.text}}"]]}]},
+    {"type": "paragraph", "above": "20pt", "text": "{{place}}, {{date | date}}"}
+  ]
+}

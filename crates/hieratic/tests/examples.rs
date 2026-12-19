@@ -452,3 +452,78 @@ fn the_documents_in_the_description_work() {
         ]
     );
 }
+
+/// A template of `examples/templates`, filled with its sample data.
+fn filled(name: &str) -> Vec<u8> {
+    let dir = format!("{}/../../examples/templates", env!("CARGO_MANIFEST_DIR"));
+    let read = |file: String| std::fs::read(&file).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let options = hieratic::Options {
+        data: Some(serde_json::from_slice(&read(format!("{dir}/{name}-data.json"))).unwrap()),
+        ..hieratic::Options::default()
+    };
+    hieratic::render(&read(format!("{dir}/{name}.json")), &options)
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+#[test]
+fn the_templates_fit_their_data() {
+    let expected: [(&str, &[&str]); 7] = [
+        (
+            "letter",
+            &["Sehr geehrte Frau Überbacher,", "18. Januar 2027"],
+        ),
+        ("offer", &["7.561,26", "14. Februar 2027", "je Monat"]),
+        ("invoice", &["2.403,09", "8. Januar 2027", "6,5 Std."]),
+        ("contract", &["224,91", "1. Februar 2027", "BD-2207"]),
+        ("report", &["6.354,00", "Tabelle 1", "12. März 2027"]),
+        ("minutes", &["Mittwoch, 3. Februar 2027", "Sofie Lang"]),
+        ("cv", &["04/2021 – heute", "15. Januar 2027"]),
+    ];
+    for (name, pieces) in expected {
+        let p = Package::open(&filled(name));
+        p.assert_sound();
+        let text = p.text().replace('\u{a0}', " ");
+        assert!(!text.contains("{{"), "{name}");
+        for piece in pieces {
+            assert!(text.contains(piece), "{name}: {piece}");
+        }
+    }
+}
+
+#[test]
+fn the_spacing_of_the_text_stays_out_of_tables() {
+    let json = br#"{"hieratic": 1, "below": "9pt", "line_spacing": 2, "content": [
+        {"type": "table", "rows": [["a"]]}]}"#;
+    let p = Package::open(&hieratic::render(json, &hieratic::Options::default()).unwrap());
+    let styles = p.xml("word/styles.xml");
+    // Word lets a table style change what the defaults say, but not what
+    // the style of the paragraph says.
+    let defaults = styles.descendants("w:pPrDefault")[0].descendants("w:spacing")[0];
+    assert_eq!(defaults.attr("w:after"), Some("180"));
+    assert_eq!(defaults.attr("w:line"), Some("480"));
+    let style = |id: &str| {
+        styles
+            .descendants("w:style")
+            .into_iter()
+            .find(|s| s.attr("w:styleId") == Some(id))
+            .unwrap()
+    };
+    assert!(style("Normal").descendants("w:spacing").is_empty());
+    let table = style("TableGrid").descendants("w:spacing")[0];
+    assert_eq!(table.attr("w:after"), Some("0"));
+}
+
+#[test]
+fn a_background_reaches_as_far_as_its_inset() {
+    let json = br##"{"hieratic": 1, "content": [
+        {"type": "paragraph", "fill": "#eeeeee", "inset": "6pt", "stroke": {"left": "2pt navy"}, "text": "a"},
+        {"type": "paragraph", "fill": "#eeeeee", "text": "b"}]}"##;
+    let p = Package::open(&hieratic::render(json, &hieratic::Options::default()).unwrap());
+    let doc = p.document();
+    let found = doc.descendants("w:pBdr");
+    assert_eq!(found.len(), 1);
+    let top = found[0].child("w:top").unwrap();
+    assert_eq!(top.attr("w:space"), Some("6"));
+    assert_eq!(top.attr("w:color"), Some("EEEEEE"));
+    assert_eq!(found[0].child("w:left").unwrap().attr("w:sz"), Some("16"));
+}

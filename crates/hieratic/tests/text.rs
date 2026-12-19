@@ -234,15 +234,9 @@ fn styles_become_word_styles() {
     );
     assert_eq!(val(normal.child("w:rPr").unwrap(), "w:sz"), Some("24"));
     assert_eq!(val(normal.child("w:pPr").unwrap(), "w:jc"), Some("both"));
-    assert_eq!(
-        normal
-            .child("w:pPr")
-            .unwrap()
-            .child("w:spacing")
-            .unwrap()
-            .attr("w:after"),
-        Some("200")
-    );
+    // Its spacing lands in the defaults, where table styles can change it.
+    let defaults = styles.child("w:docDefaults").unwrap();
+    assert_eq!(first(defaults, "w:spacing").attr("w:after"), Some("200"));
     // "heading" changes every level, "heading2" only its own.
     let h1 = style("Heading1").child("w:rPr").unwrap();
     assert_eq!(val(h1, "w:color"), Some("000000"));

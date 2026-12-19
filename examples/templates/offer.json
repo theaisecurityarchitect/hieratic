@@ -1,0 +1,102 @@
+{
+  "hieratic": 1,
+  "lang": "de-DE",
+  "size": "10pt",
+  "below": "6pt",
+  "info": {"title": "Angebot {{offer.number}}", "subject": "{{offer.subject}}", "author": "{{company.legal}}"},
+  "page": {
+    "margin": {"x": "2.2cm", "top": "2.2cm", "bottom": "2.5cm"},
+    "footer": [
+      {"type": "table", "grid": true, "columns": ["1fr", "1fr", "22mm"], "size": "8pt", "color": "#555555",
+        "stroke": {"top": "0.4pt #999999"}, "inset": {"x": "0pt", "top": "5pt", "bottom": "0pt"},
+        "rows": [[
+          "{{company.legal}}\n{{company.street}} · {{company.city}}",
+          "IBAN {{company.iban}}\nBIC {{company.bic}} · USt-IdNr. {{company.vat_id}}",
+          {"align": "right", "content": [["Seite ", {"type": "page_number"}, " von ", {"type": "page_count"}]]}
+        ]]}
+    ]
+  },
+  "styles": {
+    "label": {"size": "8pt", "color": "#666666", "below": "0pt"},
+    "heading1": {"size": "16pt", "color": "#0b4f6c", "above": "0pt", "below": "8pt"},
+    "heading2": {"size": "11pt", "color": "#0b4f6c", "above": "12pt", "below": "4pt"}
+  },
+  "let": {
+    "net": "sum(round(items.*.qty * items.*.price, 2))",
+    "tax": "round(net * offer.tax_rate, 2)",
+    "total": "net + tax"
+  },
+  "content": [
+    {"type": "table", "grid": true, "columns": ["1fr", "60mm"], "inset": "0pt",
+      "rows": [[
+        [
+          {"type": "paragraph", "size": "20pt", "bold": true, "color": "#0b4f6c", "below": "0pt", "text": "{{company.name}}"},
+          {"type": "paragraph", "style": "label", "text": "{{company.tagline}}"}
+        ],
+        {"align": "right", "size": "9pt",
+          "content": "{{company.street}}\n{{company.city}}\nTelefon {{company.phone}}\n{{company.email}}"}
+      ]]},
+    {"type": "space", "amount": "0.4cm"},
+    {"type": "table", "grid": true, "columns": ["1fr", "30mm", "38mm"], "inset": {"x": "0pt", "y": "1pt"},
+      "rows": [
+        [{"rowspan": 3, "content": [
+            {"type": "paragraph", "style": "label", "below": "4pt", "text": "{{company.legal}} · {{company.street}} · {{company.city}}"},
+            "{{customer.name}}\n{{customer.contact}}\n{{customer.street}}\n{{customer.city}}"]},
+          {"type": "paragraph", "style": "label", "text": "Angebotsnummer"}, "{{offer.number}}"],
+        [{"type": "paragraph", "style": "label", "text": "Datum"}, "{{offer.date | date}}"],
+        [{"type": "paragraph", "style": "label", "text": "Gültig bis"}, "{{offer.valid_until | date}}"]
+      ]},
+    {"type": "space", "amount": "0.4cm"},
+    {"type": "heading", "text": "Angebot: {{offer.subject}}"},
+    "{{customer.salutation}}",
+    "{{offer.intro}}",
+    {"type": "table",
+      "columns": ["12mm", "1fr", "26mm", "26mm", "28mm"],
+      "column_align": ["left", "left", "right", "right", "right"],
+      "inset": {"x": "6pt", "y": "4pt"},
+      "stroke": {"outer": "none", "columns": "none", "top": "0.8pt", "header": "0.5pt", "rows": "0.3pt #cccccc", "bottom": "0.8pt"},
+      "fill": {"header": "#eef4f7"},
+      "header": [["Pos.", "Leistung", "Menge", "Einzelpreis", "Betrag"]],
+      "rows": [
+        {"type": "each", "in": "items", "as": "it", "index": "n",
+          "let": {"amount": "round(it.qty * it.price, 2)"},
+          "content": [{"breakable": false, "cells": [
+            "{{n}}",
+            [
+              "{{it.text}}",
+              {"type": "if", "test": "it.note", "content": [{"type": "paragraph", "style": "label", "text": "{{it.note}}"}]}
+            ],
+            [["{{it.qty | number}}", {"type": "if", "test": "it.unit", "content": [" {{it.unit}}"]}]],
+            "{{it.price | currency:EUR}}",
+            "{{amount | currency:EUR}}"
+          ]}]},
+        [{"colspan": 4, "align": "right", "stroke": {"top": "0.5pt"}, "content": "Summe netto"},
+          {"stroke": {"top": "0.5pt"}, "content": "{{net | currency:EUR}}"}],
+        [{"colspan": 4, "align": "right", "content": "Umsatzsteuer {{offer.tax_rate | percent}}"}, "{{tax | currency:EUR}}"],
+        [{"colspan": 4, "align": "right", "bold": true, "content": "Gesamtbetrag"},
+          {"bold": true, "content": "{{total | currency:EUR}}"}]
+      ]},
+    {"type": "if", "test": "options", "content": [
+      {"type": "heading", "level": 2, "text": "Wahlleistungen (netto)"},
+      {"type": "table", "grid": true, "columns": ["1fr", "50mm"], "column_align": ["left", "right"],
+        "inset": {"x": "6pt", "y": "3pt"}, "stroke": {"rows": "0.3pt #cccccc"},
+        "rows": [{"type": "each", "in": "options", "as": "o", "content": [[
+          "{{o.text}}",
+          [["{{o.price | currency:EUR}}", {"type": "if", "test": "o.per", "content": [" je {{o.per}}"]}]]
+        ]]}]}
+    ]},
+    {"type": "if", "test": "offer.terms", "content": [
+      {"type": "heading", "level": 2, "text": "Bedingungen"},
+      {"type": "list", "items": [{"type": "each", "in": "offer.terms", "as": "t", "content": ["{{t}}"]}]}
+    ]},
+    "Wir halten uns an dieses Angebot bis zum {{offer.valid_until | date}} gebunden und freuen uns auf Ihren Auftrag.",
+    {"type": "paragraph", "sticky": true, "text": "Mit freundlichen Grüßen"},
+    {"type": "paragraph", "above": "0.6cm", "text": "{{company.signer}}\n{{company.legal}}"},
+    {"type": "paragraph", "sticky": true, "above": "0.4cm", "below": "0.9cm", "bold": true, "text": "Auftrag erteilt:"},
+    {"type": "table", "grid": true, "columns": ["1fr", "1cm", "1fr"], "inset": {"x": "0pt", "y": "2pt"}, "size": "8pt", "color": "#666666",
+      "rows": [[
+        {"stroke": {"top": "0.5pt"}, "content": "Ort, Datum"}, "",
+        {"stroke": {"top": "0.5pt"}, "content": "Unterschrift {{customer.name}}"}
+      ]]}
+  ]
+}

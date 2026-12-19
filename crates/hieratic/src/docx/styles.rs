@@ -15,6 +15,7 @@ use crate::xml::Xml;
 pub const HEADING_NUM_ID: u32 = 1;
 
 /// One style, ready to be written.
+#[derive(Clone)]
 struct Def {
     id: String,
     name: String,
@@ -242,7 +243,17 @@ impl Styles {
             self.defaults(&mut x, doc);
         }
         for def in &self.defs {
-            if !has(&def.id) {
+            if has(&def.id) {
+                continue;
+            }
+            if def.default && template.is_none() {
+                // Its spacing stands in the defaults of the document.
+                let mut def = def.clone();
+                def.par.above = None;
+                def.par.below = None;
+                def.par.line_spacing = None;
+                write_def(&mut x, &def, doc, true);
+            } else {
                 write_def(&mut x, def, doc, default_of("paragraph").is_some());
             }
         }
@@ -334,14 +345,19 @@ impl Styles {
         );
         x.close("w:rPr").close("w:rPrDefault");
         x.open("w:pPrDefault", &[]).open("w:pPr", &[]);
-        x.empty(
-            "w:spacing",
-            &[
-                ("w:after", "160"),
-                ("w:line", "276"),
-                ("w:lineRule", "auto"),
-            ],
-        );
+        // The spacing of "normal" is written here and not into the style: what
+        // the style says wins over a table style, and the cells of every
+        // table would be spaced like the text.
+        let normal = self.defs.iter().find(|d| d.default).map(|d| &d.par);
+        let spacing = ParProps {
+            above: normal.and_then(|p| p.above),
+            below: normal.and_then(|p| p.below).or(Some(Size(Length(8.0)))),
+            line_spacing: normal
+                .and_then(|p| p.line_spacing)
+                .or(Some(LineSpacing::Multiple(1.15))),
+            ..ParProps::default()
+        };
+        par_props(x, &spacing, None, &ParExtra::default(), &doc.theme);
         x.close("w:pPr")
             .close("w:pPrDefault")
             .close("w:docDefaults");
@@ -455,7 +471,12 @@ fn write_def(x: &mut Xml, def: &Def, doc: &Document, may_be_default: bool) {
         x.open("w:pPr", &[]);
         x.empty(
             "w:spacing",
-            &[("w:after", "0"), ("w:line", "240"), ("w:lineRule", "auto")],
+            &[
+                ("w:before", "0"),
+                ("w:after", "0"),
+                ("w:line", "240"),
+                ("w:lineRule", "auto"),
+            ],
         );
         x.close("w:pPr");
     }

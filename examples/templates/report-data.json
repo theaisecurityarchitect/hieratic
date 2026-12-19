@@ -1,0 +1,24 @@
+{
+  "report": {
+    "title": "Einführung des Kassensystems", "subtitle": "Abschlussbericht", "client": "Bäckerei Sonnenschein KG",
+    "company": "Nordlicht Software GmbH", "authors": ["Jonas Petersen", "Aylin Demir"], "date": "2027-03-12",
+    "summary": "Alle drei Filialen arbeiten seit dem 15. Februar mit dem neuen Kassensystem. Das Vorhaben blieb im Kostenrahmen und endete eine Woche vor dem geplanten Termin."
+  },
+  "chapters": [
+    {"title": "Ausgangslage", "paragraphs": [
+      "Die alten Kassen waren zwischen acht und elf Jahre alt. Ersatzteile gab es nur noch gebraucht, und der Tagesabschluss musste in jeder Filiale von Hand übertragen werden.",
+      "Ziel war ein einheitliches System mit Kartenzahlung, einem gemeinsamen Artikelstamm und einem Abschluss, der ohne Abschreiben in der Buchhaltung ankommt."]},
+    {"title": "Vorgehen", "paragraphs": ["Die Filialen wurden nacheinander umgestellt, damit Erfahrungen aus der ersten in die beiden anderen einfließen konnten."],
+      "points": ["Geräte eingerichtet und Artikeldaten übernommen", "Mitarbeitende am Vortag geschult", "Umstellung vor der Öffnung, Begleitung am ersten Tag"],
+      "sections": [{"title": "Schulung", "paragraphs": ["An den drei Vormittagen nahmen insgesamt vierzehn Personen teil. Jede Filiale hat nun zwei Ansprechpersonen."]},
+                   {"title": "Datenübernahme", "paragraphs": ["Von 412 Artikeln wurden 398 ohne Nacharbeit übernommen. Bei den übrigen fehlten Angaben zum Steuersatz."]}]},
+    {"title": "Empfehlungen", "paragraphs": ["Für das laufende Jahr empfehlen wir drei Schritte:"],
+      "points": ["Online-Bestellschein an die Kassen anbinden", "Saisonartikel vor Ostern prüfen", "Notfallplan für einen Ausfall des Netzes üben"],
+      "note": "Der Notfallplan liegt in jeder Filiale neben der Kasse aus."}
+  ],
+  "costs": [
+    {"text": "Geräte", "planned": 4000, "actual": 3870},
+    {"text": "Einrichtung", "planned": 1500, "actual": 1344},
+    {"text": "Schulung", "planned": 1100, "actual": 1140}
+  ]
+}

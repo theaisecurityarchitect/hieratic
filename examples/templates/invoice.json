@@ -1,0 +1,91 @@
+{
+  "hieratic": 1,
+  "lang": "de-DE",
+  "size": "10pt",
+  "below": "6pt",
+  "info": {"title": "Rechnung {{invoice.number}}", "author": "{{company.legal}}"},
+  "page": {
+    "paper": "a4",
+    "margin": {"x": "2.2cm", "top": "2.2cm", "bottom": "2.8cm"},
+    "footer": [
+      {"type": "table", "grid": true, "columns": ["1fr", "1fr", "22mm"], "size": "8pt", "color": "#555555",
+        "stroke": {"top": "0.4pt #999999"}, "inset": {"x": "0pt", "top": "5pt", "bottom": "0pt"},
+        "rows": [[
+          "{{company.legal}}\n{{company.street}} · {{company.city}}",
+          "IBAN {{company.iban}}\nBIC {{company.bic}} · USt-IdNr. {{company.vat_id}}",
+          {"align": "right", "content": [["Seite ", {"type": "page_number"}, " von ", {"type": "page_count"}]]}
+        ]]}
+    ]
+  },
+  "styles": {
+    "label": {"size": "8pt", "color": "#666666", "below": "0pt"},
+    "heading1": {"size": "18pt", "color": "#0b4f6c", "above": "0pt", "below": "0pt"}
+  },
+  "let": {
+    "net": "sum(round(items.*.qty * items.*.price, 2))",
+    "tax": "round(net * invoice.tax_rate, 2)",
+    "total": "net + tax"
+  },
+  "content": [
+    {"type": "table", "grid": true, "columns": ["1fr", "60mm"], "inset": "0pt",
+      "rows": [[
+        [
+          {"type": "paragraph", "size": "20pt", "bold": true, "color": "#0b4f6c", "below": "0pt", "text": "{{company.name}}"},
+          {"type": "paragraph", "style": "label", "text": "{{company.tagline}}"}
+        ],
+        {"align": "right", "size": "9pt",
+          "content": "{{company.street}}\n{{company.city}}\nTelefon {{company.phone}}\n{{company.email}}"}
+      ]]},
+    {"type": "space", "amount": "1.4cm"},
+    {"type": "paragraph", "style": "label", "below": "4pt",
+      "text": "{{company.legal}} · {{company.street}} · {{company.city}}"},
+    "{{customer.name}}\n{{customer.contact}}\n{{customer.street}}\n{{customer.city}}",
+    {"type": "space", "amount": "1cm"},
+    {"type": "table", "grid": true, "columns": ["1fr", "36mm", "38mm"], "inset": {"x": "0pt", "y": "1pt"},
+      "rows": [
+        [{"rowspan": 3, "valign": "bottom", "content": {"type": "heading", "text": "Rechnung"}},
+          {"type": "paragraph", "style": "label", "text": "Rechnungsnummer"}, "{{invoice.number}}"],
+        [{"type": "paragraph", "style": "label", "text": "Rechnungsdatum"}, "{{invoice.date | date}}"],
+        [{"type": "paragraph", "style": "label", "text": "Leistungszeitraum"}, "{{invoice.period}}"]
+      ]},
+    {"type": "space", "amount": "0.4cm"},
+    "{{customer.salutation}}",
+    "für unsere Leistungen im Zeitraum {{invoice.period}} stellen wir Ihnen die folgenden Positionen in Rechnung:",
+    {"type": "table",
+      "columns": ["12mm", "1fr", "24mm", "26mm", "28mm"],
+      "column_align": ["left", "left", "right", "right", "right"],
+      "inset": {"x": "6pt", "y": "4pt"},
+      "stroke": {"outer": "none", "columns": "none", "top": "0.8pt", "header": "0.5pt", "rows": "0.3pt #cccccc", "bottom": "0.8pt"},
+      "fill": {"header": "#eef4f7"},
+      "header": [["Pos.", "Beschreibung", "Menge", "Einzelpreis", "Betrag"]],
+      "rows": [
+        {"type": "each", "in": "items", "as": "it", "index": "n",
+          "let": {"amount": "round(it.qty * it.price, 2)"},
+          "content": [[
+            "{{n}}",
+            [
+              {"type": "paragraph", "below": "0pt", "text": "{{it.text}}"},
+              {"type": "if", "test": "it.note", "content": [{"type": "paragraph", "style": "label", "text": "{{it.note}}"}]}
+            ],
+            [["{{it.qty | number}}", {"type": "if", "test": "it.unit", "content": [" {{it.unit}}"]}]],
+            "{{it.price | currency:EUR}}",
+            "{{amount | currency:EUR}}"
+          ]]},
+        [{"colspan": 4, "align": "right", "stroke": {"top": "0.5pt"}, "content": "Zwischensumme"},
+          {"stroke": {"top": "0.5pt"}, "content": "{{net | currency:EUR}}"}],
+        [{"colspan": 4, "align": "right", "stroke": {"top": "none"}, "content": "Umsatzsteuer {{invoice.tax_rate | percent}}"},
+          {"stroke": {"top": "none"}, "content": "{{tax | currency:EUR}}"}],
+        [{"colspan": 4, "align": "right", "bold": true, "content": "Rechnungsbetrag"},
+          {"bold": true, "content": "{{total | currency:EUR}}"}]
+      ]},
+    {"type": "space", "amount": "0.3cm"},
+    {"type": "paragraph", "fill": "#f6f6f6", "inset": "8pt", "indent": "8pt", "indent_end": "8pt", "stroke": {"left": "2pt #0b4f6c"},
+      "text": ["Bitte überweisen Sie den Betrag von ", {"type": "strong", "text": "{{total | currency:EUR}}"},
+        " bis zum ", {"type": "strong", "text": "{{invoice.due | date}}"},
+        " unter Angabe der Rechnungsnummer auf das unten genannte Konto."]},
+    "Vielen Dank für Ihr Vertrauen und die gute Zusammenarbeit.",
+    "Mit freundlichen Grüßen",
+    {"type": "space", "amount": "0.8cm"},
+    "{{company.signer}}\n{{company.legal}}"
+  ]
+}

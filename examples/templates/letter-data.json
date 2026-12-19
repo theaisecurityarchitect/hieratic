@@ -1,0 +1,23 @@
+{
+  "company": {
+    "name": "Nordlicht Software", "legal": "Nordlicht Software GmbH",
+    "street": "Hafenstraße 12", "city": "20457 Hamburg", "phone": "040 1234567", "email": "kontakt@nordlicht.example",
+    "register": "Amtsgericht Hamburg, HRB 123456", "management": "Geschäftsführung: Jonas Petersen",
+    "iban": "DE12 2005 0550 1234 5678 90", "bic": "HASPDEHHXXX", "vat_id": "DE123456789"
+  },
+  "customer": {
+    "name": "Bäckerei Sonnenschein KG", "contact": "Frau Marlene Überbacher", "salutation": "Sehr geehrte Frau Überbacher,",
+    "street": "Mühlenweg 7", "city": "34117 Kassel"
+  },
+  "letter": {
+    "place": "Hamburg", "date": "2027-01-18", "your_ref": "MÜ/12", "our_ref": "JP-0418",
+    "subject": "Umstellung Ihrer Kassen am 1. Februar 2027",
+    "paragraphs": [
+      "am Montag, dem 1. Februar, stellen wir die Kassen in Ihrer Filiale am Mühlenweg auf die neue Fassung um. Die Arbeiten beginnen um 6 Uhr und sind vor der Öffnung des Ladens beendet.",
+      "Bitte sorgen Sie dafür, dass unser Techniker Zugang zum Büro hat und dass der Tagesabschluss vom Samstag gebucht ist. Ihre Artikel und Preise bleiben unverändert.",
+      "Sollte der Termin nicht passen, genügt ein kurzer Anruf bis Mittwoch. Wir finden dann gemeinsam einen anderen Tag."
+    ],
+    "closing": "Mit freundlichen Grüßen", "signer": "Jonas Petersen", "role": "Geschäftsführer",
+    "enclosures": ["Ablaufplan der Umstellung", "Kurzanleitung für die Kasse"]
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "hieratic": 1,
+  "lang": "de-DE",
+  "size": "11pt",
+  "below": "8pt",
+  "info": {"title": "{{letter.subject}}", "author": "{{company.legal}}"},
+  "page": {
+    "margin": {"left": "25mm", "right": "20mm", "top": "27mm", "bottom": "32mm"},
+    "header_distance": "12mm",
+    "footer_distance": "10mm",
+    "first_header": [{"type": "paragraph", "align": "right", "size": "18pt", "bold": true, "color": "#0b4f6c", "text": "{{company.name}}"}],
+    "header": [["{{company.name}}", {"type": "tab"}, {"type": "tab"}, "Seite ", {"type": "page_number"}]],
+    "footer": [
+      {"type": "table", "grid": true, "columns": ["1fr", "1fr", "1fr"], "size": "7.5pt", "color": "#555555",
+        "stroke": {"top": "0.4pt #999999"}, "inset": {"left": "0pt", "right": "6pt", "top": "4pt", "bottom": "0pt"},
+        "rows": [[
+          "{{company.legal}}\n{{company.street}}\n{{company.city}}",
+          "{{company.register}}\n{{company.management}}\nUSt-IdNr. {{company.vat_id}}",
+          "IBAN {{company.iban}}\nBIC {{company.bic}}"
+        ]]}
+    ]
+  },
+  "styles": {
+    "label": {"size": "8pt", "color": "#666666", "below": "0pt"},
+    "subject": {"bold": true, "above": "4pt", "below": "14pt"}
+  },
+  "content": [
+    {"type": "space", "amount": "18mm"},
+    {"type": "table", "grid": true, "columns": ["85mm", "1fr", "20mm", "38mm"], "inset": {"x": "0pt", "y": "1pt"},
+      "rows": [
+        {"height": "40mm", "cells": [
+          [
+            {"type": "paragraph", "size": "7pt", "color": "#666666", "below": "6pt", "text": "{{company.legal}} · {{company.street}} · {{company.city}}"},
+            "{{customer.name}}\n{{customer.contact}}\n{{customer.street}}\n{{customer.city}}"
+          ],
+          "",
+          {"size": "9pt", "color": "#666666", "content": [
+            {"type": "if", "test": "letter.your_ref", "content": ["Ihr Zeichen"]},
+            {"type": "if", "test": "letter.our_ref", "content": ["Unser Zeichen"]},
+            "Telefon", "E-Mail", {"type": "paragraph", "above": "6pt", "text": "Datum"}]},
+          {"size": "9pt", "content": [
+            {"type": "if", "test": "letter.your_ref", "content": ["{{letter.your_ref}}"]},
+            {"type": "if", "test": "letter.our_ref", "content": ["{{letter.our_ref}}"]},
+            "{{company.phone}}", "{{company.email}}",
+            {"type": "paragraph", "above": "6pt", "text": "{{letter.date | date}}"}]}
+        ]}
+      ]},
+    {"type": "space", "amount": "8mm"},
+    {"type": "paragraph", "style": "subject", "text": "{{letter.subject}}"},
+    "{{customer.salutation}}",
+    {"type": "each", "in": "letter.paragraphs", "as": "p", "content": ["{{p}}"]},
+    {"type": "paragraph", "sticky": true, "text": "{{letter.closing}}"},
+    {"type": "paragraph", "above": "14mm", "below": "14pt", "text": ["{{letter.signer}}", {"type": "if", "test": "letter.role", "content": ["\n{{letter.role}}"]}]},
+    {"type": "if", "test": "letter.enclosures", "content": [
+      {"type": "paragraph", "size": "9pt", "bold": true, "below": "2pt", "sticky": true, "text": "Anlagen"},
+      {"type": "each", "in": "letter.enclosures", "as": "e", "content": [{"type": "paragraph", "size": "9pt", "below": "0pt", "text": "{{e}}"}]}
+    ]}
+  ]
+}

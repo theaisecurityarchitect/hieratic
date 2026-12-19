@@ -1,0 +1,18 @@
+{
+  "meeting": {
+    "title": "Einführung des Kassensystems", "date": "2027-01-20", "from": "10:00", "to": "11:15", "place": "Kassel, Besprechungsraum",
+    "chair": "Marlene Überbacher", "writer": "Jonas Petersen", "next": "2027-02-03"
+  },
+  "present": ["Marlene Überbacher", "Jonas Petersen", "Aylin Demir", "Karl Brandt"],
+  "excused": ["Sofie Lang"],
+  "topics": [
+    {"title": "Stand der Vorbereitung", "notes": ["Die Geräte für alle drei Filialen sind geliefert.", "Die Artikeldaten sind zu neun Zehnteln übernommen; es fehlen die Saisonartikel."]},
+    {"title": "Termin der Umstellung", "notes": ["Die Filiale am Mühlenweg beginnt, die beiden anderen folgen im Abstand von einer Woche."], "decision": "Die Umstellung beginnt am 1. Februar 2027."},
+    {"title": "Schulung", "notes": ["Aus jeder Filiale nehmen mindestens zwei Personen teil."], "decision": "Geschult wird vormittags, jeweils am Tag vor der Umstellung."}
+  ],
+  "tasks": [
+    {"text": "Saisonartikel nachliefern", "who": "Aylin Demir", "due": "2027-01-25"},
+    {"text": "Zugang zum Büro am Mühlenweg klären", "who": "Karl Brandt", "due": "2027-01-27"},
+    {"text": "Ablaufplan an alle Filialen schicken", "who": "Jonas Petersen", "due": "2027-01-28", "done": true}
+  ]
+}

@@ -127,10 +127,10 @@ code blocks.
 | `indent`, `indent_end` | The indent on the left and on the right. |
 | `first_line_indent` | An extra indent of the first line. |
 | `hanging_indent` | An indent of every line but the first. The first line stays at `indent`. |
-| `above`, `below` | The space before and after the paragraph. |
+| `above`, `below` | The space before and after the paragraph. Set at the document or in the style `normal`, they and `line_spacing` hold for the text and not for the cells of tables, which are set tight. |
 | `line_spacing` | A factor (`1.5`), an exact length (`"14pt"`), or `{"at_least": "16pt"}`. |
 | `tabs` | Tab stops: `{"at": "8cm", "align": "right", "leader": "dots"}`. Alignments: `left`, `center`, `right`, `decimal`, `bar`. Leaders: `dots`, `dashes`, `line`, `middle_dots`. |
-| `stroke`, `fill`, `inset` | Lines around the paragraph, a background, and the distance between the lines and the text. |
+| `stroke`, `fill`, `inset` | Lines around the paragraph, a background, and the distance between the lines and the text. With `fill` and `inset` the background reaches as far as the `inset` on sides without a line too. The box grows outwards; an equal `indent` and `indent_end` keep it inside the margins. |
 | `sticky` | Stays on the page of the next paragraph. |
 | `breakable` | `false` keeps the lines of the paragraph on one page. |
 | `widow_control` | Avoids single lines at the top or bottom of a page. On by default. |
@@ -815,6 +815,17 @@ that does not exist, an empty text, an empty list and zero count as false.
 
 A component sees its parameters and the data, not the loop variables of the
 place it is used in; hand those over with `with`.
+
+**Ready templates.** `examples/templates` holds a letter, an offer, an
+invoice, a contract, a report, minutes and a CV, in German, each with sample
+data beside it:
+
+```sh
+hieratic render examples/templates/invoice.json --data examples/templates/invoice-data.json -o invoice.docx
+```
+
+The data of the invoice has the shape of Medu's, so one file gives the PDF
+and the Word document.
 
 **Data from outside.** `--data values.json` on the command line (`data` in
 `Options` in the library) lays values over the document's own `data`, key

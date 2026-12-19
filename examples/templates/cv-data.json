@@ -1,0 +1,18 @@
+{
+  "person": {"name": "Aylin Demir", "role": "Softwareentwicklerin", "street": "Lindenweg 4", "city": "34119 Kassel", "phone": "0561 7654321", "email": "aylin.demir@post.example",
+    "profile": "Entwicklerin mit neun Jahren Erfahrung in Systemen für den Einzelhandel. Schwerpunkte sind Kassen, Schnittstellen zur Buchhaltung und die Arbeit mit den Menschen, die damit täglich umgehen."},
+  "jobs": [
+    {"from": "04/2021", "to": "heute", "title": "Leitende Entwicklerin", "where": "Nordlicht Software GmbH, Hamburg", "points": ["Verantwortung für das Kassensystem mit 140 betreuten Filialen", "Aufbau der automatischen Prüfung vor jeder Auslieferung", "Einarbeitung von vier neuen Kolleginnen und Kollegen"]},
+    {"from": "08/2017", "to": "03/2021", "title": "Entwicklerin", "where": "Feldmann Datentechnik, Kassel", "points": ["Schnittstelle zwischen Lager und Buchhaltung", "Betreuung von zwölf Kunden im Handwerk"]}
+  ],
+  "education": [
+    {"from": "2013", "to": "2017", "title": "Bachelor of Science, Informatik", "where": "Universität Kassel"},
+    {"from": "2013", "title": "Abitur", "where": "Gesamtschule am Park, Kassel"}
+  ],
+  "skills": [
+    {"name": "Programmieren", "text": "Rust, SQL, Python"},
+    {"name": "Arbeitsweise", "text": "Testen, Code-Durchsicht, Schulungen"},
+    {"name": "Sprachen", "text": "Deutsch und Türkisch (Muttersprachen), Englisch (fließend)"}
+  ],
+  "place": "Kassel", "date": "2027-01-15"
+}

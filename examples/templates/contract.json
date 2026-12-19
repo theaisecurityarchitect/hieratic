@@ -1,0 +1,80 @@
+{
+  "hieratic": 1,
+  "lang": "de-DE",
+  "size": "10.5pt",
+  "below": "6pt",
+  "justify": true,
+  "hyphenate": true,
+  "info": {"title": "{{contract.title}} {{contract.number}}", "author": "{{provider.name}}", "custom": {"Vertragsnummer": "{{contract.number}}"}},
+  "page": {
+    "margin": {"x": "28mm", "top": "25mm", "bottom": "28mm"},
+    "footer": [["{{contract.title}} {{contract.number}}", {"type": "tab"}, {"type": "tab"}, "Seite ", {"type": "page_number"}, " von ", {"type": "page_count"}]]
+  },
+  "styles": {
+    "footer": {"size": "8.5pt", "color": "#555555", "justify": false},
+    "title": {"align": "center", "size": "20pt", "bold": true, "color": "#1a1a1a", "below": "2pt"},
+    "subtitle": {"align": "center", "size": "11pt", "color": "#444444", "below": "14pt"},
+    "heading": {"numbering": "§ 1", "color": "#1a1a1a", "justify": false},
+    "heading1": {"size": "12pt", "above": "14pt", "below": "4pt"},
+    "party": {"indent": "10mm", "justify": false, "below": "2pt"},
+    "role": {"align": "right", "below": "6pt"}
+  },
+  "let": {
+    "fee_tax": "round(contract.fee * contract.tax_rate, 2)",
+    "fee_total": "contract.fee + fee_tax"
+  },
+  "content": [
+    {"type": "paragraph", "style": "title", "text": "{{contract.title}}"},
+    {"type": "paragraph", "style": "subtitle", "text": "{{contract.subtitle}}\nNr. {{contract.number}}"},
+    "Zwischen",
+    {"type": "paragraph", "style": "party", "text": [{"type": "strong", "text": "{{client.name}}"}, "\n{{client.address}}\nvertreten durch {{client.signer}}"]},
+    {"type": "paragraph", "style": "role", "text": ["– nachfolgend ", {"type": "strong", "text": "{{client.role}}"}, " –"]},
+    "und",
+    {"type": "paragraph", "style": "party", "text": [{"type": "strong", "text": "{{provider.name}}"}, "\n{{provider.address}}\nvertreten durch {{provider.signer}}"]},
+    {"type": "paragraph", "style": "role", "text": ["– nachfolgend ", {"type": "strong", "text": "{{provider.role}}"}, " –"]},
+    "wird Folgendes vereinbart:",
+    {"type": "heading", "text": "Gegenstand des Vertrags"},
+    {"type": "enum", "numbering": "(1)", "spacing": "4pt", "items": [
+      "Die {{provider.role}} betreut das Kassensystem der {{client.role}} am Standort {{contract.site}}.",
+      [["Zum Kassensystem gehören die Geräte, die in ", {"type": "link", "to": "#annex", "text": "Anlage 1"}, " aufgeführt sind."]]
+    ]},
+    {"type": "heading", "text": "Leistungen"},
+    {"type": "enum", "numbering": "(1)", "spacing": "4pt", "items": [
+      ["Die {{provider.role}} erbringt folgende Leistungen:",
+        {"type": "enum", "numbering": "a)", "items": [{"type": "each", "in": "services", "as": "s", "content": ["{{s}}"]}]}],
+      "Auf eine gemeldete Störung reagiert sie während der Öffnungszeiten innerhalb von {{contract.response_hours}} Stunden."
+    ]},
+    {"type": "heading", "text": "Vergütung", "label": "fee"},
+    {"type": "enum", "numbering": "(1)", "spacing": "4pt", "items": [
+      "Die Vergütung beträgt {{contract.fee | currency:EUR}} im Monat zuzüglich {{contract.tax_rate | percent}} Umsatzsteuer, zusammen {{fee_total | currency:EUR}}.",
+      "Sie ist bis zum dritten Werktag eines Monats im Voraus fällig."
+    ]},
+    {"type": "heading", "text": "Laufzeit und Kündigung"},
+    {"type": "enum", "numbering": "(1)", "spacing": "4pt", "items": [
+      "Der Vertrag beginnt am {{contract.start | date}} und läuft {{contract.months}} Monate.",
+      "Er kann mit einer Frist von {{contract.notice_months}} Monaten zum Ende der Laufzeit gekündigt werden. Die Kündigung bedarf der Textform.",
+      "Das Recht zur Kündigung aus wichtigem Grund bleibt unberührt."
+    ]},
+    {"type": "each", "in": "extra_clauses", "as": "c", "content": [
+      {"type": "heading", "text": "{{c.title}}"},
+      {"type": "enum", "numbering": "(1)", "spacing": "4pt", "items": [{"type": "each", "in": "c.points", "as": "p", "content": ["{{p}}"]}]}
+    ]},
+    {"type": "heading", "text": "Schlussbestimmungen"},
+    {"type": "enum", "numbering": "(1)", "spacing": "4pt", "items": [
+      "Änderungen dieses Vertrags bedürfen der Textform.",
+      "Ist eine Bestimmung unwirksam, bleibt der Vertrag im Übrigen wirksam.",
+      "Gerichtsstand ist, soweit zulässig, {{contract.court}}."
+    ]},
+    {"type": "paragraph", "above": "16pt", "below": "16mm", "sticky": true, "text": "Ort, Datum und Unterschriften:"},
+    {"type": "table", "grid": true, "breakable": false, "columns": ["1fr", "1cm", "1fr"], "inset": {"x": "0pt", "y": "2pt"}, "size": "9pt",
+      "rows": [[
+        {"stroke": {"top": "0.5pt"}, "content": "{{client.name}}\n{{client.signer}}"}, "",
+        {"stroke": {"top": "0.5pt"}, "content": "{{provider.name}}\n{{provider.signer}}"}
+      ]]},
+    {"type": "pagebreak"},
+    {"type": "heading", "numbered": false, "label": "annex", "text": "Anlage 1: Geräte"},
+    {"type": "table", "columns": ["12mm", "1fr", "40mm", "45mm"], "inset": {"x": "6pt", "y": "3.5pt"},
+      "header": [["Nr.", "Gerät", "Seriennummer", "Standort"]],
+      "rows": [{"type": "each", "in": "devices", "as": "d", "index": "n", "content": [["{{n}}", "{{d.name}}", "{{d.serial}}", "{{d.place}}"]]}]}
+  ]
+}

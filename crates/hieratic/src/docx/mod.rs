@@ -677,7 +677,12 @@ fn settings(
             }
         },
         None => {
-            x.open("w:compat", &[]).raw(&mode).close("w:compat");
+            // In justified text Word otherwise pulls the words of a line
+            // that ends with a line break apart.
+            x.open("w:compat", &[])
+                .empty("w:doNotExpandShiftReturn", &[])
+                .raw(&mode)
+                .close("w:compat");
         }
     }
     let lang = doc.props.lang.as_ref().map_or("en-US", |l| l.0.as_str());

@@ -258,36 +258,42 @@ pub fn par_props(x: &mut Xml, p: &ParProps, dir: Option<Dir>, extra: &ParExtra, 
         x.val("w:numId", num);
         x.close("w:numPr");
     }
-    if let Some(stroke) = &p.stroke {
+    if p.stroke.is_some() || (p.fill.is_some() && p.inset.is_some()) {
+        let unset = Sides::<Stroke>::default();
+        let stroke = p.stroke.as_ref().unwrap_or(&unset);
         let mut inner = Xml::fragment();
-        border(
-            &mut inner,
-            "w:top",
-            &stroke.top,
-            inset_pt(p.inset, |s| s.top, 1),
-            theme,
-        );
-        border(
-            &mut inner,
-            "w:left",
-            &stroke.left,
-            inset_pt(p.inset, |s| s.left, 4),
-            theme,
-        );
-        border(
-            &mut inner,
-            "w:bottom",
-            &stroke.bottom,
-            inset_pt(p.inset, |s| s.bottom, 1),
-            theme,
-        );
-        border(
-            &mut inner,
-            "w:right",
-            &stroke.right,
-            inset_pt(p.inset, |s| s.right, 4),
-            theme,
-        );
+        let sides: [(&str, &Stroke, i32); 4] = [
+            ("w:top", &stroke.top, inset_pt(p.inset, |s| s.top, 1)),
+            ("w:left", &stroke.left, inset_pt(p.inset, |s| s.left, 4)),
+            (
+                "w:bottom",
+                &stroke.bottom,
+                inset_pt(p.inset, |s| s.bottom, 1),
+            ),
+            ("w:right", &stroke.right, inset_pt(p.inset, |s| s.right, 4)),
+        ];
+        for (name, line, space) in sides {
+            match (line, p.fill) {
+                // Word lets the background reach as far as the lines. A
+                // side that has a distance but no line gets a hairline in
+                // the colour of the background, so the distance shows.
+                (Stroke::Unset | Stroke::None, Some(fill)) if p.inset.is_some() && space > 0 => {
+                    let (hex, theme_name) = color_attrs(fill, theme);
+                    let space = space.to_string();
+                    let mut attrs = vec![
+                        ("w:val", "single"),
+                        ("w:sz", "2"),
+                        ("w:space", space.as_str()),
+                        ("w:color", hex.as_str()),
+                    ];
+                    if let Some(t) = theme_name {
+                        attrs.push(("w:themeColor", t));
+                    }
+                    inner.empty(name, &attrs);
+                }
+                _ => border(&mut inner, name, line, space, theme),
+            }
+        }
         if !inner.is_empty() {
             x.open("w:pBdr", &[]).raw(&inner.finish()).close("w:pBdr");
         }

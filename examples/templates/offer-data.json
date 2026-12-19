@@ -1,0 +1,30 @@
+{
+  "company": {
+    "name": "Nordlicht Software", "legal": "Nordlicht Software GmbH", "tagline": "Software für den Mittelstand",
+    "street": "Hafenstraße 12", "city": "20457 Hamburg", "phone": "040 1234567", "email": "angebot@nordlicht.example",
+    "iban": "DE12 2005 0550 1234 5678 90", "bic": "HASPDEHHXXX", "vat_id": "DE123456789", "signer": "Jonas Petersen"
+  },
+  "customer": {
+    "name": "Bäckerei Sonnenschein KG", "contact": "Frau Marlene Überbacher", "salutation": "Sehr geehrte Frau Überbacher,",
+    "street": "Mühlenweg 7", "city": "34117 Kassel"
+  },
+  "offer": {
+    "number": "A-2027-014", "date": "2027-01-14", "valid_until": "2027-02-14", "tax_rate": 0.19,
+    "subject": "Neues Kassensystem für drei Filialen",
+    "intro": "vielen Dank für das freundliche Gespräch in Kassel. Gern bieten wir Ihnen die Einführung des Kassensystems in Ihren drei Filialen wie folgt an:",
+    "terms": [
+      "Die Einrichtung dauert etwa vier Wochen ab Ihrer Bestellung.",
+      "Die Zahlung ist 14 Tage nach Rechnungseingang ohne Abzug fällig.",
+      "Wahlleistungen berechnen wir nur, wenn Sie sie bestellen."
+    ]
+  },
+  "items": [
+    {"text": "Kassenplatz mit Kartenleser", "note": "Gerät, Halterung und Netzteil", "qty": 3, "unit": "Stück", "price": 1290},
+    {"text": "Einrichtung und Übernahme der Artikeldaten", "qty": 14, "unit": "Std.", "price": 96},
+    {"text": "Schulung der Mitarbeitenden vor Ort", "note": "je Filiale ein Vormittag", "qty": 3, "unit": "Termine", "price": 380}
+  ],
+  "options": [
+    {"text": "Wartungsvertrag mit Rufbereitschaft am Wochenende", "price": 189, "per": "Monat"},
+    {"text": "Anbindung an den Online-Bestellschein", "price": 1150}
+  ]
+}

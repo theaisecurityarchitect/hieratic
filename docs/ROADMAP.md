@@ -77,7 +77,7 @@ exported to PDF by Word, and the pages looked at.
 - [ ] Other pictures in the file; pictures as values; placeholders in the text of charts and diagrams
 - [ ] Changes that Word shows as tracked, with an author; accepting and rejecting the tracked changes of a file
 - [x] Reading a file: `inspect` lists its paragraphs and tables by number, the rows of its tables, its bookmarks, content controls and placeholders, so that changes can be written
-- [ ] Good own templates: letter, offer, contract, report, minutes, CV, invoice (today: examples for a letter, a contract and a report)
+- [x] Good own templates with sample data: letter, offer, contract, report, minutes, CV, invoice (`examples/templates`, in German)
 
 ## 7. Quality
 - [ ] Accessibility: headings, table headers, alternative text, language (headings, repeated table headers and language are there; a check that reports what is missing is not)
