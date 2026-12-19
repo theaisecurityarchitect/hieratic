@@ -19,7 +19,7 @@ exported to PDF by Word, and the pages looked at.
 - [ ] The same check in LibreOffice and Pages
 - [x] Validated against the published schemas (ECMA-376, transitional), with `tools/schema-check.py`: the files of all tests, about 900, and what Word saved. Two things are kept that the schemas do not know and Word writes: the version of the sources and their `DOI`. The tests themselves check parts, references and element order
 - [x] The common words for content are the same as in Medu where the meaning is the same; the differences are listed in the format reference (compared for everything built so far; to be repeated with pictures and drawing)
-- [ ] The package layer shared with Kheru (`kheru-ooxml`) in place of the own small one (its charts are used already, pinned to one commit)
+- [x] The ZIP layer and the charts shared with Kheru (`kheru-ooxml`, pinned to one commit). The XML reader and writer stay Hieratic's own: they know the namespaces and flags of Word, and everything here is built on them
 
 ## 2. Text and styles
 - [x] Paragraph, character and table styles as real Word styles; built-in styles changed by name; inheritance

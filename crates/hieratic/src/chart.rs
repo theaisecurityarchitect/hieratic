@@ -1652,6 +1652,7 @@ impl Chart {
                     Trend::Logarithmic => "log",
                     Trend::MovingAverage => "movingAvg",
                 }),
+                ..drawn::Series::default()
             };
             match plots
                 .iter_mut()
@@ -1766,6 +1767,8 @@ impl Chart {
             category_axis,
             value_axis: values_axis(self.values_on().0, ValueScale::Primary, true),
             secondary_axis: values_axis(self.y2_axis.as_ref(), ValueScale::Secondary, false),
+            source: Vec::new(),
+            plot_area: None,
             style,
         }
     }
