@@ -8832,6 +8832,29 @@ impl Document {
         found
     }
 
+    /// The backgrounds of the header, the last row, the first and the last
+    /// column of a table style, where it also gives their text a colour.
+    /// Pages knows the colour of the text, but not this background, and
+    /// would show white text on white.
+    pub fn grounds_of_text(&self, name: &str) -> [Option<Color>; 4] {
+        let mut found = [(None, None); 4];
+        let mut at = Some(name);
+        for _ in 0..=self.styles.len() {
+            let Some(name) = at else { break };
+            if let Some(t) = self.styles.get(name).and_then(|s| s.table.as_ref()) {
+                let parts = [&t.header, &t.last_row, &t.first_column, &t.last_column];
+                for ((fill, color), part) in found.iter_mut().zip(parts) {
+                    if let Some(part) = part {
+                        *fill = fill.or(part.fill);
+                        *color = color.or(part.props.color);
+                    }
+                }
+            }
+            at = self.base_of(name);
+        }
+        found.map(|(fill, color)| color.and(fill))
+    }
+
     fn check_sections(&self, cx: &mut Cx) {
         // The place of each section in the JSON, which is not always its
         // place among the blocks: entries that were refused are missing.

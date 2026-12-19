@@ -326,3 +326,39 @@ fn the_table_grid_of_a_template_stays_in_force() {
     assert!(has("Table Grid").is_some());
     assert!(has("T").unwrap().child("w:pPr").is_none());
 }
+
+// Apple Pages: white text of a style on a background it does not know
+#[test]
+fn the_ground_of_coloured_text_stands_at_the_cell_as_well() {
+    let fills = |look: &str, parts: &str, rest: &str| {
+        let json = format!(
+            r##"{{"hieratic": 1, "styles": {{"B": {{"kind": "table", "table": {{"header": {{"fill": "#112233"}}}}}}, "T": {{"kind": "table", "extends": "B", "table": {{{look}}}}}}},
+            "content": [{{"type": "table", "style": "T", "header": [["a", "b"]], "rows": [["c", "d"], ["e", "f"]]{parts}{rest}}}]}}"##
+        );
+        let p = common::render(&json);
+        let document = p.document();
+        let cells = document.descendants("w:tc");
+        let fill = |c: &&hieratic::xml::Element| {
+            let shade = c.child("w:tcPr").and_then(|p| p.child("w:shd"));
+            shade
+                .and_then(|s| s.attr("w:fill"))
+                .unwrap_or("-")
+                .to_owned()
+        };
+        cells.iter().map(fill).collect::<Vec<_>>().join(" ")
+    };
+    let white = r##""header": {"color": "#ffffff"}"##;
+    assert_eq!(fills(white, "", ""), "112233 112233 - - - -");
+    // Text of the usual colour can be read without it.
+    assert_eq!(fills(r#""header": {"bold": true}"#, "", ""), "- - - - - -");
+    assert_eq!(
+        fills(white, r#", "parts": {"header": false}"#, ""),
+        "- - - - - -"
+    );
+    assert_eq!(
+        fills(white, "", r##", "fill": {"header": "#445566"}"##),
+        "445566 445566 - - - -"
+    );
+    let column = format!(r##"{white}, "first_column": {{"color": "#ffffff", "fill": "#778899"}}"##);
+    assert_eq!(fills(&column, "", ""), "112233 112233 778899 - 778899 -");
+}

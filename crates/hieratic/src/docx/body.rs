@@ -3815,9 +3815,9 @@ impl<'a> Body<'a> {
             x.close("w:tblCellMar");
         }
         let parts = t.parts.clone().unwrap_or_default();
-        let there = self
-            .doc
-            .table_parts(t.style.as_ref().map_or("table", |s| &s.0));
+        let of_table = t.style.as_ref().map_or("table", |s| s.0.as_str());
+        let there = self.doc.table_parts(of_table);
+        let grounds = self.doc.grounds_of_text(of_table);
         let shown = [
             (
                 0x20,
@@ -3868,7 +3868,6 @@ impl<'a> Body<'a> {
             let between = |w: &Width| t.role.room > 0 && matches!(w, Width::Fixed(_));
             table_width.is_none() && given.all(|w| *w == Width::Auto || span > 1 && between(w))
         };
-        let of_table = t.style.as_ref().map_or("table", |s| s.0.as_str());
         // The cells that reach down into further rows, by column.
         let mut above: Vec<Option<&Cell>> = vec![None; ncols];
         let (across, down) = t.gutters();
@@ -4045,7 +4044,14 @@ impl<'a> Body<'a> {
                         t.fill.0.even
                     })
                     .or(t.fill.0.all);
-                if let Some(fill) = fill {
+                // In Word a row of the style goes before a column.
+                let of_style = || {
+                    let at = [r == 0, r + 1 == rows.len(), c == 0, c + span == ncols];
+                    (0..4)
+                        .find(|i| shown[*i].1 && at[*i])
+                        .and_then(|i| grounds[i])
+                };
+                if let Some(fill) = fill.or_else(of_style) {
                     shading(x, fill, theme);
                 }
                 let own_inset = room(cell, row, (r, c, span));

@@ -1791,7 +1791,10 @@ impl Chart {
         let size = (self.size.map_or(9.0, |s| s.0.0) * 100.0).round() as i32;
         style.text.size = Some(size);
         style.text.lang = lang.map(str::to_owned);
-        style.text.latin = self.font.as_ref().map(|f| f.0.clone());
+        // Word takes the font of the theme by itself; Pages would take
+        // Times, and then misjudge the room for the bars.
+        let font = self.font.as_ref().map_or("+mn-lt", |f| f.0.as_str());
+        style.text.latin = Some(font.to_owned());
         style.title.size = Some(size * 13 / 10);
         if let Some(c) = self.color.and_then(paint) {
             style.text.fill = Some(Fill::Solid(c));

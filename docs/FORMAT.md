@@ -2295,7 +2295,27 @@ same text on the same pages, but shows some things in another way:
   without an indent, tab stops or other tabs, and with one such place on a
   line.
 
-Apple Pages has not been tried.
+Apple Pages 15.4 opens all examples too, and 23 of 27 have as many pages as
+in Word. Some things are lost there or look different:
+
+- The rows of a table that people can add to in a form (a repeating section)
+  are missing. Do not send such a form to somebody who uses Pages.
+- Dates that update themselves and the page number in a reference ("on page
+  4") are empty, and a heading repeated in a header is always the first one.
+- A table right below a paragraph or heading that begins a page moves to the
+  next page. A line of text between the two prevents it.
+- Numbers of headings appear as "1." without a space, whatever their pattern:
+  "§ 1 Term" becomes "1.Term". The numbers of lists keep their brackets.
+- Entries of a list stand further apart, so that a full page can run over.
+- Tables in headers and footers become lines of text.
+- `valign`, line numbers, the line between columns and the frame around a page
+  are not shown, a watermark is smaller, and tables have no stripes.
+- The background that a table style gives a part of the table is not shown.
+  Where the style also gives the text of the header, the last row, or the
+  first or last column a colour, Hieratic writes the background at the cells
+  as well, so that the text can be read.
+- Charts choose the steps of their axes in another way, and a trend line is
+  not in the legend.
 
 ## Where the words differ from Medu
 

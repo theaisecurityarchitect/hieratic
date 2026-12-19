@@ -17,7 +17,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Files open without a repair message in Word (checked with the six examples)
 - [x] An independent critical review of the stage, every finding fixed and kept as a test (done for the foundation, for notes, fields, references and figures, and for pictures; due again for each later stage)
 - [x] The same look in LibreOffice (26.8): all examples open with the same pages; what it shows in another way stands in [FORMAT.md](FORMAT.md#other-programs-than-word)
-- [ ] The same check in Pages
+- [x] The same check in Pages (15.4): all examples open, and what is lost or looks different stands there too; white text in table headers and the charts were mended for it
 - [x] Validated against the published schemas (ECMA-376, transitional), with `tools/schema-check.py`: the files of all tests, about 900, and what Word saved. Two things are kept that the schemas do not know and Word writes: the version of the sources and their `DOI`. The tests themselves check parts, references and element order
 - [x] The common words for content are the same as in Medu where the meaning is the same; the differences are listed in the format reference (compared for everything built so far; to be repeated with pictures and drawing)
 - [x] The ZIP layer and the charts shared with Kheru (`kheru-ooxml`, pinned to one commit). The XML reader and writer stay Hieratic's own: they know the namespaces and flags of Word, and everything here is built on them
