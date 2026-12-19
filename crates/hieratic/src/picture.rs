@@ -437,18 +437,27 @@ fn svg_value(value: &str, sheet: bool, note: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether an address inside an SVG is a small bitmap carried along.
-fn svg_bitmap_address(value: &str) -> bool {
-    let lower = value
-        .trim_start_matches(|c: char| c.is_ascii_whitespace())
-        .to_ascii_lowercase();
-    [
-        "data:image/png;base64,",
-        "data:image/jpeg;base64,",
-        "data:image/gif;base64,",
+/// The bitmap carried along in an address inside an SVG, if it is one.
+pub(crate) fn svg_bitmap(value: &str) -> Option<Vec<u8>> {
+    let value = value.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let head = value.split_once(',')?.0.to_ascii_lowercase();
+    let named = [
+        "data:image/png;base64",
+        "data:image/jpeg;base64",
+        "data:image/gif;base64",
     ]
-    .iter()
-    .any(|p| lower.starts_with(p))
+    .contains(&head.as_str());
+    let data = named.then(|| data_address(value).ok())??;
+    // What it holds counts, not what it is called.
+    is_bitmap(&data).then_some(data)
+}
+
+/// Whether data starts as a PNG, JPEG or GIF.
+fn is_bitmap(data: &[u8]) -> bool {
+    data.starts_with(b"\x89PNG\r\n\x1a\n")
+        || data.starts_with(&[0xFF, 0xD8, 0xFF])
+        || data.starts_with(b"GIF87a")
+        || data.starts_with(b"GIF89a")
 }
 
 /// Reads the size of an SVG and refuses what could reach outside the
@@ -674,12 +683,14 @@ fn svg(data: &[u8]) -> Result<Info, String> {
             let address = value.trim_start_matches(|c: char| c.is_ascii_whitespace());
             if matches!(lower.as_str(), "href" | "src") && !address.starts_with('#') {
                 let carries = drawing && matches!(name.as_str(), "image" | "feImage");
-                if !(carries && svg_bitmap_address(value)) {
+                let Some(bitmap) = carries.then(|| svg_bitmap(value)).flatten() else {
                     return Err(
                         "the SVG points at an address outside itself; only \"#…\" is allowed, and in <image> a PNG, JPEG or GIF as a \"data:\" address"
                             .into(),
                     );
-                }
+                };
+                // A bitmap holds no SVG, so this goes one step down.
+                probe(&bitmap, 30_000).map_err(|e| format!("a bitmap in the SVG: {e}"))?;
                 continue;
             }
             // Names and descriptions are read by nobody as a style or as
@@ -857,6 +868,10 @@ pub fn probe(data: &[u8], max_side: u32) -> Result<Info, String> {
     };
     if info.width == 0 || info.height == 0 {
         return Err("the picture has no size".into());
+    }
+    // What cannot be walked through to its end would keep its notes.
+    if is_bitmap(data) && crate::notes::plain(data).is_none() {
+        return Err("the picture is damaged: it cannot be read to its end".into());
     }
     if info.width > max_side || info.height > max_side {
         return Err(format!(
@@ -1093,6 +1108,11 @@ mod tests {
             r##"<image href="data:image/svg+xml,%3Csvg%3E%3Cscript/%3E%3C/svg%3E"/>"##,
             r##"<use href="other.svg#a"/>"##,
             r##"<feImage href="//evil.example/a.png"/>"##,
+            // What is called a bitmap must be a whole one: an SVG, one
+            // behind a byte order mark, and the beginning of a PNG.
+            r##"<image href="data:image/png;base64,PHN2Zy8+"/>"##,
+            r##"<image href="data:image/png;base64,77u/PHN2Zy8+"/>"##,
+            r##"<image href="data:image/png;base64,iVBORw0KGgo="/>"##,
             r##"<SCRIPT/>"##,
         ];
         for body in refused {
@@ -1123,7 +1143,7 @@ mod tests {
         let accepted = [
             r##"<defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs><style>.a{fill:url(#g)} /* note */</style><rect class="a"/>"##,
             r##"<rect fill="url('#g')" style="stroke:url( #g )"/>"##,
-            r##"<image href="data:image/png;base64,iVBORw0KGgo="/>"##,
+            r##"<image href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="/>"##,
             r##"<text font-family="online, Arial">only one</text><title>on the web</title>"##,
             r##"<metadata><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></metadata>"##,
             r##"<sodipodi:namedview xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" onlyinkscape="1"/>"##,

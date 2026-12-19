@@ -469,7 +469,12 @@ impl<'a> Reader<'a> {
             if raw.contains('<') {
                 return self.err("\"<\" in the value of an attribute");
             }
-            let value = self.unescape(raw)?;
+            // White space that is not written out counts as a blank.
+            let value = if raw.contains(['\n', '\t']) {
+                self.unescape(&raw.replace(['\n', '\t'], " "))?
+            } else {
+                self.unescape(raw)?
+            };
             self.pos += end + 2;
             if attrs.iter().any(|(k, _)| *k == key) {
                 return self.err("an attribute is given twice");
@@ -585,6 +590,14 @@ pub fn parse(src: &str, limits: XmlLimits) -> Result<Element, String> {
     if let Some(at) = src.find(|c| !is_xml_char(c)) {
         return Err(format!("a character that XML does not allow at byte {at}"));
     }
+    // However lines end in the file, for XML they end with one sign.
+    let unified;
+    let src = if src.contains('\r') {
+        unified = src.replace("\r\n", "\n").replace('\r', "\n");
+        unified.as_str()
+    } else {
+        src
+    };
     Reader {
         src,
         pos: 0,

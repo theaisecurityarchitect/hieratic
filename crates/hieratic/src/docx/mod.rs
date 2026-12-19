@@ -905,7 +905,9 @@ fn fonts(doc: &Document) -> (String, String) {
     (heading.to_owned(), body.to_owned())
 }
 
-fn font_table(doc: &Document) -> crate::xml::Element {
+/// The table of fonts, with those the document goes by if nothing else is
+/// said.
+pub(crate) fn font_table(doc: &Document) -> crate::xml::Element {
     let (heading, body) = fonts(doc);
     let mut table = crate::xml::Element {
         name: "w:fonts".to_owned(),

@@ -7,24 +7,32 @@
 
 use std::fmt::Write as _;
 
-use crate::picture::{SVG_NS, data_address, is_note_namespace};
+use crate::picture::{SVG_NS, is_note_namespace, svg_bitmap};
 use crate::xml::{self, Element, Node, XmlLimits};
 
-/// The picture without such notes, or `None` if it has none or is not made
-/// as it should be; then it stays as it is.
+/// The picture without such notes, or `None` if it has none.
 pub fn without_notes(data: &[u8]) -> Option<Vec<u8>> {
-    let out = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+    let out = match plain(data) {
+        Some(out) => out,
+        None if data.starts_with(b"BM") => return None,
+        None => svg(data)?,
+    };
+    (out.len() != data.len() || out != data).then_some(out)
+}
+
+/// A PNG, JPEG or GIF without its notes, or `None` if it is something else
+/// or cannot be walked through. `probe` refuses those, so that no notes stay
+/// without a word.
+pub(crate) fn plain(data: &[u8]) -> Option<Vec<u8>> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
         png(data)
     } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
         jpeg(data)
     } else if data.starts_with(b"GIF8") {
         gif(data)
-    } else if data.starts_with(b"BM") {
-        None
     } else {
-        svg(data)
-    }?;
-    (out.len() != data.len() || out != data).then_some(out)
+        None
+    }
 }
 
 /// The SVG without its notes: what stands in `metadata`, `title` and `desc`,
@@ -57,6 +65,7 @@ fn svg(data: &[u8]) -> Option<Vec<u8>> {
         out: String::with_capacity(data.len()),
         styled: !sheets.trim().is_empty(),
         by_attribute: sheets.contains('['),
+        in_switch: false,
         changed: remark(b"<!--") || remark(b"<?xpacket"),
     };
     clean.element(&root, &mut Vec::new());
@@ -70,6 +79,8 @@ struct CleanSvg {
     styled: bool,
     /// Its style sheet may ask for any attribute.
     by_attribute: bool,
+    /// The element stands in a `switch`, of which one child is drawn.
+    in_switch: bool,
     changed: bool,
 }
 
@@ -130,20 +141,35 @@ impl CleanSvg {
                 scopes.truncate(before);
                 return;
             }
+            // Programs pass over what is not SVG when they choose.
+            let prefix = e.name.split_once(':').map_or("", |(p, _)| p);
+            let passed_over = self.in_switch && namespace(scopes, prefix) != SVG_NS;
             scopes.truncate(before);
-            // An empty one in its place, if a style sheet may count.
-            let mark = if namespace(scopes, "") == SVG_NS {
-                "<metadata/>".to_owned()
-            } else {
-                format!("<metadata xmlns=\"{SVG_NS}\"/>")
-            };
-            let is_mark = e.children.is_empty()
-                && e.name == "metadata"
-                && e.attrs.iter().all(|(k, v)| k == "xmlns" && v == SVG_NS);
-            self.changed |= !(self.styled && is_mark);
-            if self.styled {
-                self.out.push_str(&mark);
+            if !self.styled || passed_over {
+                self.changed = true;
+                return;
             }
+            // An empty one in its place: a style sheet may count, or go by
+            // its name, its class or its number.
+            let own = e.name.rsplit(':').next().unwrap_or_default();
+            let name = match own {
+                "title" | "desc" => own,
+                _ => "metadata",
+            };
+            let start = self.out.len();
+            let _ = write!(self.out, "<{name}");
+            if namespace(scopes, "") != SVG_NS {
+                let _ = write!(self.out, " xmlns=\"{SVG_NS}\"");
+            }
+            for key in ["class", "id"] {
+                if let Some(value) = e.attr(key) {
+                    let _ = write!(self.out, " {key}=\"{}\"", xml::escape(value));
+                }
+            }
+            self.out.push_str("/>");
+            let mut before = String::new();
+            e.write(&mut before);
+            self.changed |= before != self.out[start..];
             return;
         }
         self.out.push('<');
@@ -173,7 +199,9 @@ impl CleanSvg {
             self.out.push_str("/>");
         } else {
             self.out.push('>');
+            let chooses = e.name.rsplit(':').next() == Some("switch");
             for child in &e.children {
+                self.in_switch = chooses;
                 match child {
                     Node::Element(child) => self.element(child, scopes),
                     Node::Text(text) => {
@@ -182,7 +210,7 @@ impl CleanSvg {
                                 '&' => self.out.push_str("&amp;"),
                                 '<' => self.out.push_str("&lt;"),
                                 '>' => self.out.push_str("&gt;"),
-                                // Written out, or it would be read as "\n".
+                                // It was written out, and stays so.
                                 '\r' => self.out.push_str("&#13;"),
                                 c => self.out.push(c),
                             }
@@ -225,13 +253,9 @@ impl CleanSvg {
 
     /// The address of a bitmap carried along, without the notes in it.
     fn bitmap(&mut self, address: &str) -> Option<String> {
-        let address = address.trim_start();
-        let data = data_address(address).ok()?;
-        // Only bitmaps: an SVG in an SVG is refused.
-        if data.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<') {
-            return None;
-        }
-        let clean = without_notes(&data)?;
+        // Only bitmaps, so this goes one step down.
+        let data = svg_bitmap(address)?;
+        let clean = plain(&data).filter(|clean| *clean != data)?;
         self.changed = true;
         let (head, _) = address.split_once(',')?;
         Some(format!("{head},{}", crate::lock::base64(&clean)))
@@ -282,8 +306,9 @@ fn jpeg(data: &[u8]) -> Option<Vec<u8>> {
     let mut way = None;
     // Every step moves on by at least two bytes, so the loop ends.
     loop {
-        if *data.get(at)? != 0xFF {
-            return None;
+        // Between two pieces nothing stands; readers pass over what does.
+        while *data.get(at)? != 0xFF {
+            at += 1;
         }
         while *data.get(at + 1)? == 0xFF {
             at += 1;
@@ -313,7 +338,21 @@ fn jpeg(data: &[u8]) -> Option<Vec<u8>> {
             0xE1 | 0xE3..=0xED | 0xEF | 0xFE => false,
             _ => true,
         };
-        if keep {
+        // Behind what these say of the look there can be a small copy of the
+        // picture, or anything.
+        let told = match marker {
+            0xE0 => 12,
+            0xEE => 12,
+            _ => body.len(),
+        };
+        if keep && body.len() > told {
+            out.extend_from_slice(&[0xFF, marker]);
+            let room = if marker == 0xE0 { 14 } else { told };
+            out.extend_from_slice(&(room as u16 + 2).to_be_bytes());
+            out.extend_from_slice(&body[..told]);
+            // A copy of no size.
+            out.extend_from_slice(&[0; 2][..room - told]);
+        } else if keep {
             out.extend_from_slice(&data[at..next]);
         } else if marker == 0xE1
             && way.is_none()
@@ -334,7 +373,13 @@ fn jpeg(data: &[u8]) -> Option<Vec<u8>> {
             let rest = &data[at..];
             let end = rest
                 .windows(2)
-                .position(|w| w[0] == 0xFF && !matches!(w[1], 0 | 0xFF | 0xD0..=0xD7))?;
+                .position(|w| w[0] == 0xFF && !matches!(w[1], 0 | 0xFF | 0xD0..=0xD7));
+            let Some(end) = end else {
+                // The end is missing; readers show what is there.
+                out.extend_from_slice(rest);
+                out.extend_from_slice(&[0xFF, 0xD9]);
+                return Some(out);
+            };
             out.extend_from_slice(&rest[..end]);
             at += end;
         }
@@ -413,7 +458,16 @@ fn gif(data: &[u8]) -> Option<Vec<u8>> {
                 let keep = matches!(label, 0x01 | 0xF9) || (label == 0xFF && repeats);
                 (blocks(at + 2)?, keep)
             }
-            _ => return None,
+            // Some programs fill up with zeros.
+            0 => {
+                at += 1;
+                continue;
+            }
+            // Readers take anything else for the end.
+            _ => {
+                out.push(0x3B);
+                return Some(out);
+            }
         };
         if keep {
             out.extend_from_slice(data.get(at..next)?);
@@ -527,7 +581,7 @@ mod tests {
             assert!(probe(noted.as_bytes(), 100).is_ok());
             let clean = without_notes(noted.as_bytes()).unwrap();
             let text = String::from_utf8(clean.clone()).unwrap();
-            for gone in ["GPS", "inkscape", "sodipodi", "rdf", "<title", "<desc"] {
+            for gone in ["GPS", "inkscape", "sodipodi", "rdf"] {
                 assert!(!text.contains(gone), "{gone}: {text}");
             }
             for kept in [
@@ -562,6 +616,60 @@ mod tests {
         let clean = without_notes(odd).unwrap();
         assert!(!has(&clean, b"GPS") && has(&clean, b"data-a=\"1\""));
         assert!(probe(&clean, 100).is_ok() && without_notes(&clean).is_none());
+    }
+
+    #[test]
+    fn notes_do_not_hide_behind_small_faults() {
+        let whole = photo(1);
+        // The end is missing, but a small copy in the notes has one.
+        let end = whole.windows(2).rposition(|w| w == [0xFF, 0xD9]).unwrap();
+        let mut cut = vec![0xFF, 0xD8];
+        cut.extend(segment(0xE1, b"Exif\0\0GPS\xFF\xD9"));
+        cut.extend_from_slice(&whole[2..end]);
+        // A stray byte between two pieces.
+        let mut stray = whole.clone();
+        let scan = stray.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        stray.insert(scan, 0);
+        // A small copy and words behind what is kept.
+        let mut more = vec![0xFF, 0xD8];
+        more.extend(segment(0xE0, b"JFIF\0\x01\x02\x01\0\x48\0\x48\x01\x01GPS"));
+        more.extend(segment(0xEE, b"Adobe\0\x64\0\0\0\0\x01GPS"));
+        more.extend_from_slice(&whole[2..]);
+        for (name, data) in [("cut", cut), ("stray", stray), ("more", more)] {
+            assert!(probe(&data, 100).is_ok(), "{name}");
+            let clean = without_notes(&data).unwrap();
+            assert!(!has(&clean, b"GPS"), "{name}");
+            assert!(clean.ends_with(&[0xFF, 0xD9]), "{name}");
+            assert!(
+                probe(&clean, 100).is_ok() && without_notes(&clean).is_none(),
+                "{name}"
+            );
+        }
+        let gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xFF\xFF\xFF\x21\xFE\x03GPS\0\x2C\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0\0\0;";
+        assert!(probe(gif, 100).is_ok());
+        assert!(!has(&without_notes(gif).unwrap(), b"GPS"));
+        // What cannot be walked through at all is refused.
+        let mut torn = photo(1);
+        torn[4..6].copy_from_slice(&[0xFF, 0xFF]);
+        assert!(probe(&torn, 100).is_err());
+    }
+
+    #[test]
+    fn lines_that_end_as_on_windows_stay_lines() {
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\"\r\nheight=\"4\"><title>x</title><text style=\"a\r\nb\">c\r\nd</text></svg>";
+        let clean = String::from_utf8(without_notes(svg.as_bytes()).unwrap()).unwrap();
+        assert!(clean.contains("style=\"a b\">c\nd</text>"), "{clean}");
+    }
+
+    #[test]
+    fn a_style_sheet_still_finds_what_it_names() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:b="https://boxy-svg.com" width="4" height="4"><style>.n + rect{fill:red}</style><title class="n" id="t">GPS</title><rect/><switch><b:a>GPS</b:a><g/></switch></svg>"#;
+        let clean = String::from_utf8(without_notes(svg).unwrap()).unwrap();
+        assert!(
+            clean.contains(r#"<title class="n" id="t"/><rect/><switch><g/></switch>"#),
+            "{clean}"
+        );
+        assert!(without_notes(clean.as_bytes()).is_none());
     }
 
     #[test]

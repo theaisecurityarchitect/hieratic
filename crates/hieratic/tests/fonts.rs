@@ -266,3 +266,93 @@ fn a_file_that_is_changed_keeps_its_fonts() {
     p.assert_sound();
     assert_eq!(stored(&p).len(), 1);
 }
+
+/// A copy of an archive with some parts changed.
+fn changed(archive: &[u8], change: impl Fn(&str, Vec<u8>) -> Vec<u8>) -> Vec<u8> {
+    use hieratic::zip::{ZipLimits, ZipWriter, read};
+    let mut zip = ZipWriter::new();
+    for entry in read(archive, ZipLimits::default()).unwrap() {
+        let data = change(&entry.name, entry.data);
+        zip.add(&entry.name, &data).unwrap();
+    }
+    zip.finish().unwrap()
+}
+
+#[test]
+fn many_names_at_one_place_take_no_time() {
+    // Every entry points at the same long text, which no name may hold.
+    let count = 5400u16;
+    let mut names = Vec::new();
+    names.extend([0, count, 0].map(u16::to_be_bytes).concat());
+    for _ in 0..count {
+        names.extend([3, 1, 0x407, 1, 64000, 0].map(u16::to_be_bytes).concat());
+    }
+    let font = Made {
+        names: Some(names),
+        ..Made::new("Test Sans")
+    }
+    .font();
+    let start = std::time::Instant::now();
+    refused(font, "name of its family");
+    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_font_of_signs_is_one() {
+    let font = Made {
+        encoding: 0,
+        pages: 1 << 31,
+        ..Made::new("Test Signs")
+    }
+    .font();
+    let json = r#"{"hieratic": 1, "fonts": ["a.ttf"], "content": [{"type": "paragraph", "font": "Test Signs", "text": "x"}]}"#;
+    let p = Package::open(&with(&[("a.ttf", font)], json).unwrap());
+    let table = p.xml("word/fontTable.xml");
+    let entry = table.descendants("w:font");
+    let entry = entry
+        .iter()
+        .find(|e| e.attr("w:name") == Some("Test Signs"))
+        .unwrap();
+    assert_eq!(entry.child("w:charset").unwrap().attr("w:val"), Some("02"));
+}
+
+#[test]
+fn fonts_that_are_used_without_being_named_are_taken() {
+    for family in ["Calibri", "Courier New", "Cambria Math"] {
+        let json = r#"{"hieratic": 1, "fonts": ["a.ttf"], "content": ["x"]}"#;
+        let made = with(&[("a.ttf", Made::new(family).font())], json);
+        assert!(made.is_ok(), "{family}: {made:?}");
+    }
+}
+
+#[test]
+fn fonts_of_a_template_stay_where_they_stood() {
+    let base = with(&[("a.ttf", Made::new("Test Sans").font())], ONE).unwrap();
+    // The table gives the family another name, and the face another place;
+    // and it names the same font over and over.
+    let template = changed(&base, |name, data| match name {
+        "word/fontTable.xml" => {
+            let text = String::from_utf8(data).unwrap();
+            let text = text
+                .replace("Test Sans", "Тест")
+                .replace("w:embedRegular", "w:embedBold");
+            let at = text.find("<w:embedBold").unwrap();
+            let end = at + text[at..].find("/>").unwrap() + 2;
+            let face = text[at..end].to_owned();
+            text.replace(&face, &face.repeat(50_000)).into_bytes()
+        }
+        _ => data,
+    });
+    let json = r#"{"hieratic": 1, "template": "t.docx", "content": ["x"]}"#;
+    let start = std::time::Instant::now();
+    let p = Package::open(&with(&[("t.docx", template)], json).unwrap());
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    let names: Vec<String> = stored(&p).into_iter().map(|(name, ..)| name).collect();
+    assert_eq!(names, ["Тест w:embedBold"]);
+    // Damaged references to fonts cost the fonts and nothing else.
+    let damaged = changed(&base, |name, data| match name {
+        "word/_rels/fontTable.xml.rels" => b"<Relationships".to_vec(),
+        _ => data,
+    });
+    assert!(with(&[("t.docx", damaged)], json).is_ok());
+}

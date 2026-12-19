@@ -229,6 +229,22 @@ mod tests {
     }
 
     #[test]
+    fn values_in_a_formula_stay_one_part() {
+        for (tex, value, wanted) in [
+            (r"\frac{{a}}{{b}}", json!(1), r"\frac{1}{1}"),
+            (r"\sin{{a}}", json!("h"), r"\sin{h}"),
+            (r"x_{{a}} + y", json!(""), r"x_{} + y"),
+            (r"x^{{a}}", json!("ab"), r"x^{ab}"),
+        ] {
+            let doc = json!({"data": {"a": value, "b": value}, "content": [{"type": "math", "tex": tex}]});
+            let out = content(&doc).expect("filled");
+            let found = out[0]["tex"].as_str().unwrap_or_default();
+            assert!(crate::math::parse(found).is_ok(), "{found}");
+            assert_eq!(found, wanted);
+        }
+    }
+
+    #[test]
     fn data_brings_sources_but_no_elements() {
         let works = json!([{"id": "a", "type": "book", "title": "T"}]);
         let doc = |content: Value| json!({"data": {"w": works}, "content": content});

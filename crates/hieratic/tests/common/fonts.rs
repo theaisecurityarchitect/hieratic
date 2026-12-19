@@ -8,6 +8,12 @@ pub struct Made {
     pub rights: u16,
     pub leave_out: &'static str,
     pub more: Option<&'static [u8; 4]>,
+    /// The encoding of its name.
+    pub encoding: u16,
+    /// The first 32 code pages.
+    pub pages: u32,
+    /// The whole table of names, in place of one with the family.
+    pub names: Option<Vec<u8>>,
 }
 
 impl Made {
@@ -18,6 +24,9 @@ impl Made {
             rights: 0,
             leave_out: "",
             more: None,
+            encoding: 1,
+            pages: 1,
+            names: None,
         }
     }
 
@@ -31,14 +40,14 @@ impl Made {
         os2[32..42].copy_from_slice(&[2, 11, 6, 4, 2, 2, 2, 2, 2, 4]);
         os2[45] = 3;
         os2[62..64].copy_from_slice(&self.look.to_be_bytes());
-        os2[81] = 1;
+        os2[78..82].copy_from_slice(&self.pages.to_be_bytes());
         let text: Vec<u8> = self
             .family
             .encode_utf16()
             .flat_map(u16::to_be_bytes)
             .collect();
         let mut name = vec![0, 0, 0, 1, 0, 18];
-        for n in [3, 1, 0x409, 1, text.len() as u16, 0] {
+        for n in [3, self.encoding, 0x409, 1, text.len() as u16, 0] {
             name.extend(n.to_be_bytes());
         }
         name.extend(text);
@@ -51,7 +60,7 @@ impl Made {
             (b"hmtx", vec![0; 8]),
             (b"loca", vec![0; 8]),
             (b"maxp", vec![0; 32]),
-            (b"name", name),
+            (b"name", self.names.clone().unwrap_or(name)),
             (b"post", vec![0; 32]),
         ];
         tables.retain(|(t, _)| *t != self.leave_out.as_bytes());

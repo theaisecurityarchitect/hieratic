@@ -8029,13 +8029,24 @@ impl Document {
         doc.draw_diagrams(cx);
         // A template can name a font the document does not.
         if doc.template.is_none() {
+            // Some are used without being named: the usual ones of the text
+            // and of code, and that of formulas.
+            let table = crate::docx::font_table(&doc);
+            let usual: Vec<&str> = table
+                .elements()
+                .filter_map(|e| e.attr("w:name"))
+                .chain(["Cambria Math"])
+                .collect();
             for (path, family) in std::mem::take(&mut cx.brought_fonts) {
-                if !cx.named_fonts.contains(&family.to_lowercase()) {
+                if !cx.named_fonts.contains(&family.to_lowercase())
+                    && !usual.iter().any(|u| crate::font::same(u, &family))
+                {
                     cx.error_at(
                         path,
                         format!("no text uses the font \"{}\"", shorten(&family)),
                         Some(format!(
-                            "name it, for example \"theme\": {{\"body_font\": \"{family}\"}}, or leave it out"
+                            "name it, for example \"theme\": {{\"body_font\": {}}}, or leave it out",
+                            json!(family)
                         )),
                     );
                 }

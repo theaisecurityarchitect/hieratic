@@ -17,6 +17,16 @@ use crate::xml::{Element, Node};
 pub const MAX_FONTS: usize = 32;
 /// The most tables of one font.
 const MAX_TABLES: usize = 64;
+/// The most names in the table of names that are looked at.
+const MAX_NAMES: usize = 4096;
+/// The places of the four faces in the table of fonts, with whether each is
+/// bold and italic, in the order the format wants.
+pub(crate) const SLOTS: [(&str, bool, bool); 4] = [
+    ("w:embedRegular", false, false),
+    ("w:embedBold", true, false),
+    ("w:embedItalic", false, true),
+    ("w:embedBoldItalic", true, true),
+];
 /// The longest name of a family that Word finds again.
 const MAX_NAME: usize = 31;
 
@@ -174,6 +184,16 @@ impl Font {
         })
     }
 
+    /// The same font under the name and in the place a file gives it.
+    pub(crate) fn placed(&self, family: &str, bold: bool, italic: bool) -> Self {
+        Self {
+            family: family.to_owned(),
+            bold,
+            italic,
+            ..self.clone()
+        }
+    }
+
     /// The word for the face within its family.
     pub fn face(&self) -> &'static str {
         match (self.bold, self.italic) {
@@ -266,7 +286,7 @@ fn family(names: &Bytes) -> Option<String> {
     let count = usize::from(names.u16(2)?);
     let store = usize::from(names.u16(4)?);
     let mut best: Option<(u8, String)> = None;
-    for i in 0..count {
+    for i in 0..count.min(MAX_NAMES) {
         let at = 6 + i * 12;
         let (Some(platform), Some(encoding), Some(language), Some(kind)) = (
             names.u16(at),
@@ -280,8 +300,10 @@ fn family(names: &Bytes) -> Option<String> {
             continue;
         }
         let rank = match (platform, encoding, language) {
-            (3, 1 | 10, 0x0409) => 3,
-            (3, 1 | 10, _) => 2,
+            // Fonts of signs name themselves with encoding 0.
+            (3, 0 | 1 | 10, 0x0409) => 4,
+            (3, 0 | 1 | 10, _) => 3,
+            (0, _, _) => 2,
             (1, 0, 0) => 1,
             _ => continue,
         };
@@ -290,11 +312,13 @@ fn family(names: &Bytes) -> Option<String> {
         }
         let place = names.u16(at + 8).zip(names.u16(at + 10));
         let Some(raw) = place.and_then(|(len, offset)| {
-            names.part(store.checked_add(usize::from(offset))?, usize::from(len))
+            // A name this long is none, and many entries can point at it.
+            let len = usize::from(len).min(512);
+            names.part(store.checked_add(usize::from(offset))?, len)
         }) else {
             continue;
         };
-        let text = if platform == 3 {
+        let text = if platform != 1 {
             let units = raw.as_chunks().0.iter().map(|b| u16::from_be_bytes(*b));
             char::decode_utf16(units)
                 .collect::<Result<String, _>>()
@@ -397,12 +421,7 @@ pub(crate) fn embed<'a>(table: &mut Element, fonts: &[&'a Font]) -> Vec<(String,
     ));
     let mut parts = Vec::new();
     // The order of the faces within an entry is fixed.
-    for (tag, bold, italic) in [
-        ("w:embedRegular", false, false),
-        ("w:embedBold", true, false),
-        ("w:embedItalic", false, true),
-        ("w:embedBoldItalic", true, true),
-    ] {
+    for (tag, bold, italic) in SLOTS {
         for font in fonts
             .iter()
             .filter(|f| (f.bold, f.italic) == (bold, italic))
@@ -459,7 +478,15 @@ fn entry<'a>(table: &'a mut Element, font: &Font) -> &'a mut Element {
         let pitch = if font.fixed { "fixed" } else { "variable" };
         entry.children = [
             val("w:panose1", &panose),
-            val("w:charset", "00"),
+            // The code page of signs, such as Wingdings.
+            val(
+                "w:charset",
+                if font.covers[4] >> 31 == 1 {
+                    "02"
+                } else {
+                    "00"
+                },
+            ),
             val("w:family", "auto"),
             val("w:pitch", pitch),
             element("w:sig", &sig),

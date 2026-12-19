@@ -302,7 +302,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "medu-template"
 version = "0.0.1"
-source = "git+file://~/Projekte/medu?rev=774eb27e715dccd3b83380570be8771fc4071727#774eb27e715dccd3b83380570be8771fc4071727"
+source = "git+file://~/Projekte/medu?rev=db6932fe751d4d8476307e0f9d703b5dcf4434d6#db6932fe751d4d8476307e0f9d703b5dcf4434d6"
 dependencies = [
  "serde_json",
 ]

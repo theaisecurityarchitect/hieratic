@@ -17,7 +17,7 @@ serde_json = { version = "1", default-features = false, features = ["std"] }
 # Placeholders, calculating, formats and tables as text: the same words as in
 # the siblings. Pinned to one commit of Medu, taken from the copy on this
 # machine.
-medu-template = { version = "0.0.1", git = "file://~/Projekte/medu", rev = "774eb27e715dccd3b83380570be8771fc4071727" }
+medu-template = { version = "0.0.1", git = "file://~/Projekte/medu", rev = "db6932fe751d4d8476307e0f9d703b5dcf4434d6" }
 serde = { version = "1", default-features = false, features = ["std"] }
 # DEFLATE for the ZIP container, in pure Rust.
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }

@@ -967,3 +967,40 @@ fn sections_that_are_not_there_are_named() {
         "section 2 of the template cannot be used",
     );
 }
+
+#[test]
+fn lists_in_lists_keep_their_pictures_in_a_changed_file() {
+    let json = r#"{"hieratic": 1, "edit": "brief", "changes": [{"after": 1, "content": [
+        {"type": "list", "items": ["a", ["b", {"type": "list", "style": "Ticks", "items": ["c"]}]]}]}]}"#;
+    // The same number written another way.
+    let file = changed(&with_picture_bullets(), |name, text| {
+        Some(if name == "word/_rels/numbering.xml.rels" {
+            text.replace(
+                "https://example.org/spy.png\" TargetMode=\"External\"",
+                "media/tick.png\"",
+            )
+        } else if name == "word/numbering.xml" {
+            text.replace(
+                r#"<w:lvlPicBulletId w:val="4"/>"#,
+                r#"<w:lvlPicBulletId w:val="04"/>"#,
+            )
+        } else {
+            text.to_owned()
+        })
+    });
+    let before = |bytes: &[u8]| {
+        let numbering = Package::open(bytes).xml("word/numbering.xml");
+        numbering.descendants("w:lvlPicBulletId").len()
+    };
+    let count = before(&file);
+    let bytes =
+        hieratic::render(json.as_bytes(), &options(file.clone())).unwrap_or_else(|e| panic!("{e}"));
+    assert!(before(&bytes) > count, "{count}");
+    let p = render_on(
+        file,
+        r#""content": [{"type": "list", "style": "Ticks", "items": ["one"]}]"#,
+    );
+    let numbering = p.xml("word/numbering.xml");
+    let used = numbering.descendants("w:lvlPicBulletId");
+    assert!(used.iter().any(|e| e.attr("w:val") == Some("4")));
+}

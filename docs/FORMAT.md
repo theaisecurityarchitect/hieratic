@@ -112,7 +112,7 @@ break elsewhere. A font that travels inside the document is there everywhere:
 ```
 
 `fonts` names files that were handed over like a picture. The text goes on
-naming the family, as Word shows it. A font no text names is reported, with the
+naming the family, as Word shows it. A font no text uses is reported, with the
 name its family has.
 
 - Word takes TrueType fonts (`.ttf`). Fonts with PostScript outlines (most
@@ -496,7 +496,8 @@ touched. A BMP has no such notes. An SVG loses its comments, `metadata`,
 `title` and `desc`, the `data-` and `aria-` attributes (unless its style sheet
 asks for attributes), what drawing programs add for themselves, and the notes
 of the bitmaps inside it. The names of its parts (`id`, `class`) and its style
-sheets stay, because the drawing can hang on them. The pictures of a template
+sheets stay, because the drawing can hang on them. A picture that cannot be
+read to its end is refused, since its notes could not be found. The pictures of a template
 are treated the same way; EMF and WMF stay as they are. So do the pictures
 that a file holds already when it is changed.
 

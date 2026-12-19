@@ -545,6 +545,8 @@ pub struct Template {
     pub margins: Vec<Margin>,
     /// The pictures of headers, footers and theme.
     pub media: Vec<Media>,
+    /// How many of them came as bullets.
+    bullet_media: usize,
 }
 
 impl Eq for Template {}
@@ -574,45 +576,67 @@ pub struct ListStyle {
     pub levels: Vec<Element>,
 }
 
+/// The pictures that were looked at, by the names of their parts: the place
+/// of each, or why it was not taken.
+type Seen = BTreeMap<String, Result<usize, String>>;
+
 /// The fonts stored in a file. One that cannot be read, that may not stand
 /// in a new document or that holds only the letters of the old text is left
-/// out, and Word goes by its name as before.
+/// out, and Word goes by its name as before. Each part is read once, and no
+/// more than [`crate::font::MAX_FONTS`] of them.
 fn stored_fonts(
     files: &BTreeMap<String, Vec<u8>>,
     part: &str,
     table: &Element,
-) -> Result<Vec<crate::font::Font>, String> {
+) -> Vec<crate::font::Font> {
     let mut out: Vec<crate::font::Font> = Vec::new();
-    let rels = rels_of(files, part)?;
+    let mut read: BTreeMap<(String, &str), Option<crate::font::Font>> = BTreeMap::new();
+    let rels = rels_of(files, part).unwrap_or_default();
+    let off = |v: &str| matches!(v, "0" | "false" | "off");
     for entry in table.elements().filter(|e| e.name == "w:font") {
-        let faces = entry
-            .elements()
-            .filter(|e| e.name.starts_with("w:embed"))
-            .filter(|e| {
-                !e.attr("w:subsetted")
-                    .is_some_and(|v| v != "0" && v != "false")
-            });
-        for face in faces {
-            if out.len() >= crate::font::MAX_FONTS {
-                return Ok(out);
+        let Some(family) = entry.attr("w:name").filter(|n| !n.trim().is_empty()) else {
+            continue;
+        };
+        for (slot, bold, italic) in crate::font::SLOTS {
+            let Some(face) = entry.child(slot) else {
+                continue;
+            };
+            if !face.attr("w:subsetted").is_none_or(off) {
+                continue;
             }
-            let font = face.attr("r:id").zip(face.attr("w:fontKey"));
-            let font = font.and_then(|(id, key)| {
-                let rel = rels.iter().find(|r| r.id == id && !r.external)?;
-                let data = files.get(&resolve(part, &rel.target)?)?;
-                crate::font::Font::unscramble(data, key)
-            });
-            let Some(font) = font else { continue };
+            let Some((id, key)) = face.attr("r:id").zip(face.attr("w:fontKey")) else {
+                continue;
+            };
+            let name = rels
+                .iter()
+                .find(|r| r.id == id && !r.external)
+                .and_then(|rel| resolve(part, &rel.target));
+            let Some(name) = name else { continue };
+            let place = (name, key);
+            if !read.contains_key(&place) {
+                if read.len() >= crate::font::MAX_FONTS {
+                    return out;
+                }
+                let font = files
+                    .get(&place.0)
+                    .and_then(|data| crate::font::Font::unscramble(data, key));
+                read.insert(place.clone(), font);
+            }
+            let Some(Some(font)) = read.get(&place) else {
+                continue;
+            };
+            // It stays where it stood, whatever it calls itself: the styles
+            // go by the name in the table.
+            let font = font.placed(family, bold, italic);
             let there = out.iter().any(|f| {
-                crate::font::same(&f.family, &font.family)
-                    && (f.bold, f.italic) == (font.bold, font.italic)
+                crate::font::same(&f.family, family) && (f.bold, f.italic) == (bold, italic)
             });
             if !there {
                 out.push(font);
             }
         }
     }
-    Ok(out)
+    out
 }
 
 /// The most bullets drawn from pictures.
@@ -639,6 +663,11 @@ fn element(name: &str, attrs: &[(&str, &str)], children: Vec<Element>) -> Elemen
     }
 }
 
+/// The number of a bullet drawn from a picture.
+fn bullet_number(bullet: &Element) -> Option<u16> {
+    bullet.attr("w:numPicBulletId")?.trim().parse().ok()
+}
+
 /// The size of a bullet drawn from a picture, in points. Word fits it to the
 /// text all the same.
 fn bullet_size(bullet: &Element) -> (f64, f64) {
@@ -649,7 +678,21 @@ fn bullet_size(bullet: &Element) -> (f64, f64) {
             .split(';')
             .filter_map(|p| p.split_once(':'))
             .find(|(k, _)| k.trim() == name)
-            .and_then(|(_, v)| v.trim().strip_suffix("pt")?.trim().parse::<f64>().ok())
+            .and_then(|(_, v)| {
+                let v = v.trim();
+                let units = [
+                    ("pt", 1.0),
+                    ("in", 72.0),
+                    ("cm", 72.0 / 2.54),
+                    ("mm", 7.2 / 2.54),
+                    ("pc", 12.0),
+                    ("px", 0.75),
+                ];
+                let (number, unit) = units
+                    .iter()
+                    .find_map(|(name, size)| Some((v.strip_suffix(name)?, size)))?;
+                Some(number.trim().parse::<f64>().ok()? * unit)
+            })
     };
     let extent = bullet.descendants("wp:extent");
     let drawn = |name: &str| {
@@ -2162,7 +2205,7 @@ impl Template {
 
         let mut out = Self::default();
         // The pictures that were taken already, by the name of their part.
-        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+        let mut seen = Seen::new();
 
         // The styles: the built-in ones get the identifiers Hieratic
         // uses, whatever the language of the Word that wrote the file.
@@ -2360,15 +2403,33 @@ impl Template {
             // falls back to its sign, and in a file that is changed they are
             // there already.
             let bullets = if margins {
-                out.picture_bullets(&files, &name, &numbering, &mut seen)?
+                out.picture_bullets(&files, &name, &numbering, &mut seen)
             } else {
                 Vec::new()
             };
+            let known: BTreeSet<u16> = if margins {
+                bullets.iter().map(|(n, _)| *n).collect()
+            } else {
+                let all = numbering.descendants("w:numPicBullet");
+                all.into_iter().filter_map(bullet_number).collect()
+            };
             keep_looks(&mut numbering);
             each_mut(&mut numbering, &mut |e| {
+                for n in &mut e.children {
+                    if let Node::Element(c) = n
+                        && c.name == "w:lvlPicBulletId"
+                    {
+                        let number = c.attr("w:val").and_then(|v| v.trim().parse().ok());
+                        let number = number.filter(|n| known.contains(n));
+                        c.attrs = number
+                            .map(|n: u16| ("w:val".to_owned(), n.to_string()))
+                            .into_iter()
+                            .collect();
+                    }
+                }
                 e.children.retain(|n| {
                     !matches!(n, Node::Element(c) if c.name == "w:lvlPicBulletId"
-                        && !c.attr("w:val").is_some_and(|v| bullets.iter().any(|b| b.0 == v.trim())))
+                        && c.attrs.is_empty())
                 });
             });
             if !bullets.is_empty() {
@@ -2410,7 +2471,10 @@ impl Template {
             && let Some(mut fonts) = parse(&name)?
         {
             expect_root(&fonts, "w:fonts", "the fonts")?;
-            out.stored_fonts = stored_fonts(&files, &name, &fonts)?;
+            // A file that is changed keeps its own.
+            if margins {
+                out.stored_fonts = stored_fonts(&files, &name, &fonts);
+            }
             // They are written anew: without them the table points at
             // nothing.
             each_mut(&mut fonts, &mut |e| {
@@ -2662,7 +2726,7 @@ impl Template {
         mut root: Element,
         renames: &BTreeMap<String, String>,
         next_id: &mut u32,
-        seen: &mut BTreeMap<String, usize>,
+        seen: &mut Seen,
     ) -> Result<usize, String> {
         let what = if header { "a header" } else { "a footer" };
         expect_root(&root, if header { "w:hdr" } else { "w:ftr" }, what)?;
@@ -2712,19 +2776,16 @@ impl Template {
         files: &BTreeMap<String, Vec<u8>>,
         part: &str,
         numbering: &Element,
-        seen: &mut BTreeMap<String, usize>,
-    ) -> Result<Vec<(String, Element)>, String> {
-        let mut out: Vec<(String, Element)> = Vec::new();
-        let rels = rels_of(files, part)?;
+        seen: &mut Seen,
+    ) -> Vec<(u16, Element)> {
+        let mut out: Vec<(u16, Element)> = Vec::new();
+        let rels = rels_of(files, part).unwrap_or_default();
         let all = numbering
-            .elements()
-            .filter(|e| e.name == "w:numPicBullet")
+            .descendants("w:numPicBullet")
+            .into_iter()
             .take(MAX_PICTURE_BULLETS);
         for bullet in all {
-            let number = bullet
-                .attr("w:numPicBulletId")
-                .and_then(|n| n.trim().parse::<u16>().ok());
-            let Some(number) = number.map(|n| n.to_string()) else {
+            let Some(number) = bullet_number(bullet) else {
                 continue;
             };
             if out.iter().any(|(n, _)| *n == number) {
@@ -2742,9 +2803,15 @@ impl Template {
                 .and_then(|r| resolve(part, &r.target))
                 .filter(|name| files.contains_key(name));
             let Some(name) = name else { continue };
-            let Ok(index) = self.medium(files, &name, seen) else {
+            // They are counted apart from the other pictures.
+            let before = self.media.len();
+            let found = self.medium(files, &name, seen);
+            self.bullet_media += self.media.len() - before;
+            let Ok(index) = found else { continue };
+            // The drawings bullets are written in know no SVG.
+            if self.media[index].extension == "svg" {
                 continue;
-            };
+            }
             let (width, height) = bullet_size(bullet);
             let link = format!("rId{}", self.numbering_links.len() + 1);
             let image = element("v:imagedata", &[("r:id", &link), ("o:title", "")], vec![]);
@@ -2762,10 +2829,10 @@ impl Template {
             );
             let picture = element("w:pict", &[], vec![shape]);
             out.push((
-                number.clone(),
+                number,
                 element(
                     "w:numPicBullet",
-                    &[("w:numPicBulletId", &number)],
+                    &[("w:numPicBulletId", &number.to_string())],
                     vec![picture],
                 ),
             ));
@@ -2775,7 +2842,7 @@ impl Template {
                 target: Target::Media(index),
             });
         }
-        Ok(out)
+        out
     }
 
     /// Takes over a picture, once: its place among those that were.
@@ -2783,14 +2850,24 @@ impl Template {
         &mut self,
         files: &BTreeMap<String, Vec<u8>>,
         name: &str,
-        seen: &mut BTreeMap<String, usize>,
+        seen: &mut Seen,
     ) -> Result<usize, String> {
-        if let Some(index) = seen.get(name) {
-            return Ok(*index);
+        if let Some(found) = seen.get(name) {
+            return found.clone();
         }
+        let found = self.new_medium(files, name);
+        seen.insert(name.to_owned(), found.clone());
+        found
+    }
+
+    fn new_medium(
+        &mut self,
+        files: &BTreeMap<String, Vec<u8>>,
+        name: &str,
+    ) -> Result<usize, String> {
         let data = files.get(name).ok_or("it is missing")?;
         let (extension, content_type) = media_kind(data)?;
-        if self.media.len() >= MAX_TEMPLATE_MEDIA {
+        if self.media.len() - self.bullet_media >= MAX_TEMPLATE_MEDIA {
             return Err(format!(
                 "it is one of more than {MAX_TEMPLATE_MEDIA} pictures"
             ));
@@ -2801,7 +2878,6 @@ impl Template {
             data: crate::notes::without_notes(data)
                 .map_or_else(|| data.as_slice().into(), Into::into),
         });
-        seen.insert(name.to_owned(), self.media.len() - 1);
         Ok(self.media.len() - 1)
     }
 
@@ -2813,7 +2889,7 @@ impl Template {
         part: &str,
         what: &str,
         web: bool,
-        seen: &mut BTreeMap<String, usize>,
+        seen: &mut Seen,
     ) -> Result<Vec<Link>, String> {
         let mut links = Vec::new();
         let rels = rels_of(files, part)?;
