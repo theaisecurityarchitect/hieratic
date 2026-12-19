@@ -941,8 +941,26 @@ impl Package {
         out
     }
 
+    /// Stores the package in the folder `HIERATIC_KEEP` names, for
+    /// `tools/schema-check.py`.
+    fn keep(&self) {
+        let Some(folder) = std::env::var_os("HIERATIC_KEEP") else {
+            return;
+        };
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut zip = hieratic::zip::ZipWriter::new();
+        for (name, data) in &self.parts {
+            zip.add(name, data).unwrap();
+        }
+        let test = std::thread::current().name().unwrap_or("test").to_owned();
+        let name = format!("{test}-{}-{n}.docx", std::process::id()).replace("::", "-");
+        std::fs::write(std::path::Path::new(&folder).join(name), zip.finish().unwrap()).unwrap();
+    }
+
     /// Panics with a list if the package has problems.
     pub fn assert_sound(&self) {
+        self.keep();
         let problems = self.problems();
         assert!(
             problems.is_empty(),

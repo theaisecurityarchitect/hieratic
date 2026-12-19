@@ -3091,7 +3091,7 @@ impl<'a> Body<'a> {
                 &[("w:w", &cx.indent.to_string()), ("w:type", "dxa")],
             );
         }
-        x.val("w:tblLayout", "fixed");
+        x.empty("w:tblLayout", &[("w:type", "fixed")]);
         x.open("w:tblCellMar", &[]);
         for side in ["w:left", "w:right"] {
             x.empty(side, &[("w:w", "0"), ("w:type", "dxa")]);
@@ -3549,7 +3549,7 @@ impl<'a> Body<'a> {
             }
         }
         if table_width.is_some() {
-            x.val("w:tblLayout", "fixed");
+            x.empty("w:tblLayout", &[("w:type", "fixed")]);
         }
         if let Some(inset) = t.inset {
             x.open("w:tblCellMar", &[]);
