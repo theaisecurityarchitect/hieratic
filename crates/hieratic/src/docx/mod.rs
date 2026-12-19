@@ -46,6 +46,9 @@ pub const NAMESPACES: &[(&str, &str)] = &[
         "xmlns:w15",
         "http://schemas.microsoft.com/office/word/2012/wordml",
     ),
+    // Shapes and groups.
+    ("xmlns:wps", body::WPS),
+    ("xmlns:wpg", body::WPG),
     ("mc:Ignorable", "w14 w15"),
 ];
 

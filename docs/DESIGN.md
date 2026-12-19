@@ -10,7 +10,7 @@ Decisions that hold until there is a good reason to change them.
    definition, a table of contents is a field. Nothing is faked with spaces.
 4. **The shared layer.** Drawings and charts that all Office files have in
    common live in the crate `kheru-ooxml` of the sibling project Kheru.
-   Hieratic uses its charts, and nothing else of it so far: the ZIP container
+   Hieratic uses its charts and its list of shapes, and nothing else of it so far: the ZIP container
    and the relationships are a small layer of our own. The crate is taken from
    the copy of Kheru on the same machine, pinned to one commit, so that work
    there changes nothing here until the commit is moved on purpose. Once

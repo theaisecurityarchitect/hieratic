@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::decode::{Cx, Decode, Defs, decode_map, shorten, suggest};
 use crate::format::{Decimal, Locale};
 use crate::model::{Floating, FontName, ParProps, Theme, storable};
-use crate::values::{Color, Dash, HAlign, Length, Size, Width};
+use crate::values::{Color, HAlign, Length, Size, Width};
 use crate::{keyword, object};
 
 /// The most values of one chart, all series together.
@@ -335,10 +335,15 @@ fn is_number_code(s: &str) -> bool {
     if s.is_empty() || s.chars().count() > 64 || s.chars().any(char::is_control) || !storable(s) {
         return false;
     }
+    // Every section without its words, in which only signs that stand for
+    // something are left.
+    let mut sections = vec![String::new()];
+    let mut conditions = 0;
     let mut chars = s.chars();
-    let mut digits = false;
-    let mut sections = 1;
     while let Some(c) = chars.next() {
+        let Some(section) = sections.last_mut() else {
+            return false;
+        };
         match c {
             '"' => {
                 if !chars.any(|c| c == '"') {
@@ -352,44 +357,68 @@ fn is_number_code(s: &str) -> bool {
             }
             '[' => {
                 // A colour, a condition, or a currency.
-                let inside: String = chars.by_ref().take_while(|c| *c != ']').collect();
+                let mut inside = String::new();
+                loop {
+                    match chars.next() {
+                        None | Some('[') => return false,
+                        Some(']') => break,
+                        Some(c) => inside.push(c),
+                    }
+                }
                 let word = inside.to_ascii_lowercase();
                 let colour = [
                     "black", "blue", "cyan", "green", "magenta", "red", "white", "yellow",
                 ]
                 .contains(&word.as_str());
-                let currency = word.starts_with('$');
-                let condition = word.starts_with(['<', '>', '='])
-                    && word
-                        .chars()
-                        .all(|c| c.is_ascii_digit() || "<>=.-".contains(c));
+                let currency = word.strip_prefix('$').is_some_and(|c| !c.is_empty());
+                let condition = ["<=", ">=", "<>", "<", ">", "="]
+                    .iter()
+                    .find_map(|sign| word.strip_prefix(sign))
+                    .is_some_and(|n| {
+                        n.parse::<f64>().is_ok_and(f64::is_finite)
+                            && n.chars()
+                                .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
+                    });
+                conditions += usize::from(condition);
                 if !(colour || currency || condition) {
                     return false;
                 }
             }
-            '0' | '#' | '?' => digits = true,
-            ';' => sections += 1,
-            'E'
-            | '1'..='9'
-            | ' '
-            | '\u{a0}'
-            | '.'
-            | ','
-            | '%'
-            | '+'
-            | '-'
-            | '('
-            | ')'
-            | '/'
-            | '$'
-            | '€'
-            | '£'
-            | '¥'
-            | '°' => {}
+            ';' => sections.push(String::new()),
+            '0' | '#' | '?' | 'E' | '1'..='9' | '.' | ',' | '%' | '+' | '-' | '/' => {
+                section.push(c);
+            }
+            ' ' | '\u{a0}' | '(' | ')' | '$' | '€' | '£' | '¥' | '°' => {}
             _ => return false,
         }
     }
-    digits && sections <= 4
+    let place = |c: char| matches!(c, '0' | '#' | '?');
+    let sound = |s: &String| {
+        let (number, power) = match s.split_once('E') {
+            Some((n, p)) => (n, Some(p)),
+            None => (s.as_str(), None),
+        };
+        // A power has a sign and places, such as "E+00".
+        let power = power.is_none_or(|p| {
+            p.strip_prefix(['+', '-'])
+                .is_some_and(|d| !d.is_empty() && d.chars().all(place))
+        });
+        // A fraction has places on both sides, or a number below.
+        let fraction = match number.split_once('/') {
+            None => true,
+            Some((above, below)) => {
+                !number.contains('.')
+                    && above.ends_with(place)
+                    && !below.is_empty()
+                    && (below.chars().all(place) || below.chars().all(|c| c.is_ascii_digit()))
+            }
+        };
+        power && fraction && number.matches('.').count() <= 1
+    };
+    sections.len() <= 4
+        && conditions <= 2
+        && sections.iter().any(|s| s.contains(place))
+        && sections.iter().all(sound)
 }
 
 object! {
@@ -405,6 +434,67 @@ object! {
         pub position: LabelPlace,
         /// How the numbers are written.
         pub format: Option<ValueFormat>,
+    }
+}
+
+keyword! {
+    /// The pattern of a line in a chart.
+    pub enum LinePattern {
+        /// An unbroken line.
+        Solid = "solid",
+        /// Dots.
+        Dotted = "dotted",
+        /// Dashes.
+        Dashed = "dashed",
+        /// Dashes and dots in turn.
+        DashDotted = "dash_dotted" | "dot_dash",
+    }
+}
+
+impl LinePattern {
+    /// Its name in the file.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Dotted => "sysDot",
+            Self::Dashed => "dash",
+            Self::DashDotted => "dashDot",
+        }
+    }
+}
+
+/// The names along the axis of a chart, as an array.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Names(pub Vec<String>);
+
+impl Decode for Names {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        Vec::<String>::decode(v, cx).map(Self)
+    }
+
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "type": "array", "items": { "type": ["string", "number"] } })
+    }
+}
+
+/// `labels` of a series: what stands at its marks.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SeriesLabels(pub Labels);
+
+impl Decode for SeriesLabels {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        if v.is_array() {
+            cx.error_hint(
+                "the labels belong to the chart, not to a series",
+                "write them as \"labels\" of the chart",
+            );
+            return None;
+        }
+        Labels::decode(v, cx).map(Self)
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        json!({ "anyOf": [{ "type": "boolean" }, MarkLabels::schema(defs)] })
     }
 }
 
@@ -469,9 +559,9 @@ object! {
         /// "secondary" reads the values from an axis of their own on the other side.
         pub axis: ValueScale,
         /// The pattern of a line: "solid", "dotted", "dashed" or "dash_dotted".
-        pub dash: Option<Dash>,
+        pub dash: Option<LinePattern>,
         /// What stands at the marks of this series: `true`, `false` or an object.
-        pub labels: Labels,
+        pub labels: SeriesLabels,
         /// A trend line: "linear", "exponential", "logarithmic" or "moving_average".
         pub trendline: Option<Trend>,
     }
@@ -513,7 +603,7 @@ object! {
         /// What the numbers belong to: months, products, parts. All series share them. `true` or an object instead says what stands at the marks; the names are then given as `categories`.
         pub labels: Labels,
         /// The same as `labels` as an array.
-        pub categories: Option<Vec<String>>,
+        pub categories: Option<Names>,
         /// The numbers.
         pub series: Vec<ChartSeries>,
         /// Whether columns, bars, lines or areas of several series stand on each other.
@@ -690,6 +780,14 @@ impl ChartAxis {
         if let Some(t) = &self.title {
             cx.key("title", |cx| check_name(cx, t));
         }
+        if self.hidden && self.title.as_ref().is_some_and(|t| !t.trim().is_empty()) {
+            wrong(
+                cx,
+                "title",
+                "an axis that is left out shows no title",
+                Some("remove \"title\" or \"hidden\""),
+            );
+        }
         if self.grid.is_some() && self.gridlines.is_some() {
             wrong(
                 cx,
@@ -739,7 +837,8 @@ impl ChartAxis {
                     Some("write 10"),
                 );
             }
-            let low = self.min.is_some_and(|m| m <= 0.0) || lowest.is_some_and(|m| m <= 0.0);
+            let low = [self.min, self.max].iter().flatten().any(|m| *m <= 0.0)
+                || lowest.is_some_and(|m| m <= 0.0);
             if low {
                 wrong(
                     cx,
@@ -763,7 +862,7 @@ impl Chart {
     /// The names of the labels, if the chart has some.
     fn names(&self) -> &[String] {
         match (&self.categories, &self.labels) {
-            (Some(names), _) | (None, Labels::Names(names)) => names,
+            (Some(Names(names)), _) | (None, Labels::Names(names)) => names,
             _ => &[],
         }
     }
@@ -872,7 +971,7 @@ impl Chart {
                 "markers",
                 self.markers.is_some(),
                 lines && kind != ChartKind::Scatter
-                    || kind == ChartKind::Radar
+                    || kind == ChartKind::Radar && !self.filled
                     || kind == ChartKind::Scatter && self.lines,
                 "lines",
             ),
@@ -979,7 +1078,7 @@ impl Chart {
                 self.series
                     .iter()
                     .enumerate()
-                    .map(|(i, s)| (&s.labels, self.kind_of(s), Some(i))),
+                    .map(|(i, s)| (&s.labels.0, self.kind_of(s), Some(i))),
             )
             .collect::<Vec<_>>()
         {
@@ -1071,6 +1170,7 @@ impl Chart {
             );
         }
         let stacking = self.stacking();
+        let (lines, filled) = (self.lines, self.filled);
         let (second, first) = (
             self.series.iter().any(|s| s.axis == ValueScale::Secondary),
             self.series.iter().any(|s| s.axis == ValueScale::Primary),
@@ -1114,26 +1214,25 @@ impl Chart {
                             None,
                         );
                     }
-                    if matches!(s.labels, Labels::Names(_)) {
-                        wrong(
-                            cx,
-                            "labels",
-                            "the labels belong to the chart, not to a series",
-                            None,
-                        );
-                    }
-                    if s.dash.is_some_and(|d| dash_name(d).is_none()) {
+                    if s.dash.is_some()
+                        && !(form == ChartKind::Line
+                            || form == ChartKind::Scatter && lines
+                            || form == ChartKind::Radar && !filled)
+                    {
                         wrong(
                             cx,
                             "dash",
-                            "a line in a chart is \"solid\", \"dotted\", \"dashed\" or \"dash_dotted\"",
-                            None,
+                            "this belongs to lines, and this chart draws none",
+                            Some("remove it"),
                         );
                     }
-                    if s.dash.is_some()
-                        && !matches!(form, ChartKind::Line | ChartKind::Scatter | ChartKind::Radar)
-                    {
-                        wrong(cx, "dash", "this belongs to lines", Some("remove it"));
+                    if s.color.is_some() && form.round() {
+                        wrong(
+                            cx,
+                            "color",
+                            "every part of a pie or a ring has a colour of its own",
+                            Some("write \"colors\", one for each value"),
+                        );
                     }
                     if s.trendline.is_some()
                         && (stacking != Stacking::None
@@ -1444,7 +1543,7 @@ impl Chart {
         };
 
         let labels = |index: usize, s: &ChartSeries| -> Option<drawn::DataLabels> {
-            let given = match (&s.labels, &self.labels) {
+            let given = match (&s.labels.0, &self.labels) {
                 (Labels::Off, _) => return None,
                 (Labels::Marks(m), _) | (_, Labels::Marks(m)) => m.clone(),
                 _ if self.show_values => MarkLabels::default(),
@@ -1526,7 +1625,7 @@ impl Chart {
                 color: s.color.and_then(paint),
                 point_colors: s.colors.iter().map(|c| c.and_then(paint)).collect(),
                 line_width: None,
-                dash: s.dash.and_then(dash_name),
+                dash: s.dash.map(LinePattern::name),
                 labels: labels(i, s),
                 trendline: s.trendline.map(|t| match t {
                     Trend::Linear => "linear",
@@ -1573,7 +1672,11 @@ impl Chart {
                     (low, high)
                 }
             });
-            let percent = stacking == Stacking::Percent && scale == ValueScale::Primary;
+            let percent = stacking == Stacking::Percent
+                && self
+                    .series
+                    .iter()
+                    .any(|s| s.axis == scale && self.stacks(self.kind_of(s)));
             let chosen = match scale {
                 ValueScale::Primary if !percent => self.format.as_ref(),
                 _ => None,
@@ -1745,7 +1848,7 @@ impl Chart {
                     out.push_str(" / ");
                     out.push_str(&plain.shown(*size, &locale));
                 }
-                if out.len() > MAX_ALT {
+                if out.len() > MAX_ALT && out.chars().count() > MAX_ALT {
                     let cut: String = out.chars().take(MAX_ALT - 1).collect();
                     return format!("{}\u{2026}", cut.trim_end());
                 }
@@ -1819,42 +1922,51 @@ impl ChartSeries {
             (self.x, self.values, self.sizes) = (x, y, sizes);
             self.points = Vec::new();
         }
+        // A dot that lacks a number is not drawn; Word makes numbers up
+        // if all of them lack one.
+        let whole = (0..self.values.len()).any(|i| {
+            let there = |list: &[Option<f64>]| list.get(i).is_some_and(Option::is_some);
+            there(&self.x) && there(&self.values) && (!bubble || there(&self.sizes))
+        });
+        if !whole && self.x.len() == self.values.len() {
+            wrong(
+                cx,
+                "values",
+                "none of the dots has all its numbers",
+                Some("give \"x\" and \"values\" for at least one of them"),
+            );
+        }
         if self.sizes.iter().flatten().any(|s| *s <= 0.0) {
             wrong(cx, "sizes", "a size is larger than zero", None);
         }
     }
 }
 
-/// The decimal places a number is written with, at most 4.
+/// The decimal places a number is written with, at most 10.
 fn places_of(v: f64) -> u32 {
-    let text = format!("{:.4}", v.abs());
+    let text = format!("{:.10}", v.abs());
     let (_, after) = text.split_once('.').unwrap_or((&text, ""));
     after.trim_end_matches('0').len() as u32
 }
 
-/// The decimal places that show all of some numbers: two at most, or four
-/// where all are below one.
+/// The decimal places that show all of some numbers: two at most, or where
+/// all are below one four, and more if the smallest would look like zero.
 fn places_for(values: impl Iterator<Item = f64> + Clone) -> u32 {
     let most = if values.clone().any(|v| v.abs() >= 1.0) {
         2
     } else {
-        4
+        let smallest = values
+            .clone()
+            .map(f64::abs)
+            .filter(|v| *v > 0.0)
+            .fold(1.0, f64::min);
+        ((1.0 - smallest.log10().floor()) as u32).clamp(4, 10)
     };
     values.map(places_of).max().unwrap_or(0).min(most)
 }
 
-fn dash_name(d: Dash) -> Option<&'static str> {
-    match d {
-        Dash::Solid => Some("solid"),
-        Dash::Dotted => Some("sysDot"),
-        Dash::Dashed => Some("dash"),
-        Dash::DashDotted => Some("dashDot"),
-        _ => None,
-    }
-}
-
 /// A colour for the file; `auto` leaves the choice to the palette.
-fn paint(c: Color) -> Option<ink::Color> {
+pub(crate) fn paint(c: Color) -> Option<ink::Color> {
     use ink::SchemeColor as S;
     Some(match c {
         Color::Auto => return None,
@@ -1872,7 +1984,7 @@ fn paint(c: Color) -> Option<ink::Color> {
 }
 
 /// A colour as red, green and blue.
-fn rgb(c: Color, theme: &Theme) -> [u8; 3] {
+pub(crate) fn rgb(c: Color, theme: &Theme) -> [u8; 3] {
     match c {
         Color::Rgb(r, g, b) => [r, g, b],
         Color::Theme(i) => match theme.color(i) {

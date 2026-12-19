@@ -18,6 +18,50 @@ pub struct Package {
 /// format demands it. Word refuses or repairs files that get it wrong.
 const ORDERS: &[(&str, &[&str])] = &[
     (
+        "wps:wsp",
+        &[
+            "wps:cNvPr",
+            "wps:cNvSpPr",
+            "wps:spPr",
+            "wps:txbx",
+            "wps:bodyPr",
+        ],
+    ),
+    (
+        "wps:spPr",
+        &[
+            "a:xfrm",
+            "a:custGeom",
+            "a:prstGeom",
+            "a:noFill",
+            "a:solidFill",
+            "a:gradFill",
+            "a:blipFill",
+            "a:pattFill",
+            "a:ln",
+            "a:effectLst",
+        ],
+    ),
+    (
+        "a:ln",
+        &[
+            "a:noFill",
+            "a:solidFill",
+            "a:gradFill",
+            "a:prstDash",
+            "a:round",
+            "a:bevel",
+            "a:miter",
+            "a:headEnd",
+            "a:tailEnd",
+        ],
+    ),
+    ("a:xfrm", &["a:off", "a:ext", "a:chOff", "a:chExt"]),
+    ("wp:docPr", &["a:hlinkClick", "a:extLst"]),
+    ("wps:cNvPr", &["a:hlinkClick", "a:extLst"]),
+    ("wpg:cNvPr", &["a:hlinkClick", "a:extLst"]),
+    ("pic:cNvPr", &["a:hlinkClick", "a:extLst"]),
+    (
         "m:rPr",
         &["m:lit", "m:nor", "m:scr", "m:sty", "m:brk", "m:aln"],
     ),

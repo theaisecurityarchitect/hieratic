@@ -20,6 +20,7 @@
 
 pub mod chart;
 pub mod csv;
+pub mod curve;
 pub mod data;
 pub mod decode;
 pub mod docx;
@@ -30,6 +31,7 @@ pub mod model;
 pub mod numbering;
 pub mod picture;
 pub mod places;
+pub mod shape;
 mod strict;
 pub mod template;
 pub mod values;

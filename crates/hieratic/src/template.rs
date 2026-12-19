@@ -822,6 +822,17 @@ pub(crate) fn safe_address(address: &str) -> bool {
         && !address.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
+/// Whether something drawn may lead there: to a web address, or to a place
+/// in the document itself, which Word writes as "#" and its name.
+pub(crate) fn safe_target(address: &str) -> bool {
+    safe_address(address)
+        || address.strip_prefix('#').is_some_and(|name| {
+            !name.is_empty()
+                && name.chars().count() <= 255
+                && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        })
+}
+
 /// Every element below `root`, `root` included, without recursion.
 fn each<'e>(
     root: &'e Element,
@@ -1894,7 +1905,7 @@ impl Template {
                 ));
             }
             let target = if web && rel.kind.ends_with(REL_HYPERLINK) && rel.external {
-                if !safe_address(&rel.target) {
+                if !safe_target(&rel.target) {
                     return Err(format!(
                         "{what} of the template links to an address that is not a web address, an e-mail address or a telephone number"
                     ));

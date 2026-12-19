@@ -34,6 +34,8 @@ const MAX_HELD: usize = 24;
 const MAX_FENCES: usize = 6;
 /// The most columns a matrix of Word has.
 pub const MAX_COLUMNS: usize = 64;
+/// The most cells of one matrix, with those that fill up its rows.
+const MAX_CELLS: usize = 10_000;
 
 /// What a formula holds that Word has no formula for.
 pub fn unsupported(m: &Math) -> Option<(&'static str, &'static str)> {
@@ -70,9 +72,24 @@ pub fn unsupported(m: &Math) -> Option<(&'static str, &'static str)> {
                     "leave the line out, or write a \"table\" with formulas in its cells",
                 ));
             }
-            if !t.lines && t.rows.iter().any(|r| r.len() > MAX_COLUMNS) {
+            let width = t.rows.iter().map(Vec::len).max().unwrap_or(0).max(
+                // Lines between columns reach over all that are named.
+                if t.vertical.is_empty() {
+                    0
+                } else {
+                    t.align.len()
+                },
+            );
+            if !t.lines && width > MAX_COLUMNS {
                 return Some((
                     "a matrix in Word has at most 64 columns",
+                    "divide it, or write a \"table\"",
+                ));
+            }
+            // Rows that are shorter are filled up.
+            if t.rows.len().saturating_mul(width) > MAX_CELLS {
+                return Some((
+                    "a matrix has at most 10000 cells",
                     "divide it, or write a \"table\"",
                 ));
             }
@@ -112,6 +129,8 @@ pub struct Formulas<'a> {
     pending: String,
     held: usize,
     fences: usize,
+    /// How many parts may still be written twice.
+    struts: usize,
 }
 
 impl<'a> Formulas<'a> {
@@ -148,6 +167,7 @@ impl<'a> Formulas<'a> {
             pending: String::new(),
             held: 0,
             fences: 0,
+            struts: 20_000,
         }
     }
 
@@ -479,9 +499,13 @@ impl<'a> Formulas<'a> {
             (None, None) => self.one(base),
             (Some(lim), above) => {
                 self.open("m:limLow", &[]);
-                self.x.open("m:e", &[]);
-                self.scripts(base, None, above, false);
-                self.close("m:e");
+                if above.is_none() {
+                    self.base(base);
+                } else {
+                    self.x.open("m:e", &[]);
+                    self.scripts(base, None, above, false);
+                    self.close("m:e");
+                }
                 self.part("m:lim", lim, true);
                 self.close("m:limLow");
             }
@@ -899,8 +923,12 @@ impl<'a> Formulas<'a> {
         self.open("m:phant", &[("m:show", "0"), ("m:zeroWid", "1")]);
         self.x.open("m:e", &[]);
         self.symbol('(', Variant::default());
-        let mut left = 200;
-        if row.iter().all(|m| is_small(m, &mut left)) {
+        // Each side of a line writes the row again, so there is an end to
+        // how much is written twice.
+        let mut left = self.struts.min(200);
+        let small = row.iter().all(|m| is_small(m, &mut left));
+        self.struts = self.struts.saturating_sub(200 - left.min(200));
+        if small {
             for m in row {
                 self.row(&[m]);
             }
@@ -1018,8 +1046,16 @@ struct Head<'m> {
 
 impl<'m> Head<'m> {
     fn of(m: &'m Math) -> Option<Self> {
+        let mut stacked = false;
         let (base, below, above) = match m {
             Math::Scripts { base, below, above } => {
+                (base.as_ref(), below.as_deref(), above.as_deref())
+            }
+            // "\underset" under a function is its limit.
+            Math::Stack {
+                base, below, above, ..
+            } if below.is_some() != above.is_some() => {
+                stacked = true;
                 (base.as_ref(), below.as_deref(), above.as_deref())
             }
             m => (m, None, None),
@@ -1037,6 +1073,7 @@ impl<'m> Head<'m> {
             }
             _ => return None,
         };
+        let limits = if stacked { Limits::Always } else { limits };
         Some(Self {
             sign,
             base: inner,
@@ -1079,6 +1116,17 @@ fn matching(items: &[&Math], from: usize) -> Option<usize> {
     None
 }
 
+/// Where the bar at `from` is closed, if there is one: by the next of its
+/// kind, with something between them.
+fn bars(items: &[&Math], from: usize) -> Option<usize> {
+    let bar = |m: &Math| match m {
+        Math::Symbol(c @ ('|' | '‖' | '∣' | '∥'), ..) => Some(*c),
+        _ => None,
+    };
+    let own = bar(items.get(from)?)?;
+    (from + 2..items.len().min(from + 2000)).find(|i| bar(items[*i]) == Some(own))
+}
+
 /// Where what a sum (`large`) or a function applies to ends. It begins at
 /// `from`.
 fn held_by(items: &[&Math], from: usize, large: bool) -> usize {
@@ -1100,7 +1148,32 @@ fn held_by(items: &[&Math], from: usize, large: bool) -> usize {
             i += 1;
             continue;
         }
+        // Bars that are not told apart by their look: the first opens,
+        // the next one of its kind closes.
+        if let Some(end) = bars(items, i) {
+            let begins = i == start
+                || matches!(class(items[i - 1]), Class::Binary | Class::Opening)
+                || matches!(items[i - 1], Math::Space(..));
+            if begins {
+                i = end + 1;
+                if !large {
+                    break;
+                }
+                continue;
+            }
+        }
+        // The "d" of an integral ends what a function applies to.
+        if !large
+            && i > start
+            && matches!(m, Math::Symbol('d', ..))
+            && matches!(items[i - 1], Math::Space(..))
+            && matches!(items.get(i + 1), Some(Math::Symbol(c, ..)) if c.is_alphabetic())
+        {
+            break;
+        }
         match class(m) {
+            // A factorial belongs to what stands before it.
+            Class::Closing if i > start && matches!(m, Math::Symbol('!', ..)) => {}
             Class::Relation | Class::Punctuation | Class::Closing => break,
             Class::Binary => {
                 // A minus in front, or a product within a sum.

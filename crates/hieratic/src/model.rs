@@ -716,6 +716,10 @@ pub enum Inl {
     Image(Box<Picture>),
     /// A chart.
     Chart(Box<crate::chart::Chart>),
+    /// A shape, a line or a box of text.
+    Shape(Box<crate::shape::Shape>),
+    /// Shapes, lines and pictures that belong together.
+    Group(Box<crate::shape::Group>),
     /// A formula, and what was read from its notation.
     Math(Box<InlineMath>, Box<crate::math::Formula>),
     /// Text with a comment in the margin.
@@ -758,6 +762,8 @@ impl Inline {
                     | Inl::RunningHeading(_)
                     | Inl::Image(_)
                     | Inl::Chart(_)
+                    | Inl::Shape(_)
+                    | Inl::Group(_)
                     | Inl::Ref(_) => {}
                 }
             }
@@ -1653,6 +1659,39 @@ impl Floating {
             cx.key(key, |cx| cx.error_hint(message, hint));
             ok = false;
         };
+        if cx.in_group > 0 {
+            for (key, given) in [
+                ("wrap", self.wrap.is_some()),
+                ("wrap_side", self.wrap_side.is_some()),
+                ("distance", self.distance.is_some()),
+                ("x_from", self.x_from.is_some()),
+                ("y_from", self.y_from.is_some()),
+                ("align", given[0]),
+                ("above", given[1]),
+                ("below", given[2]),
+            ] {
+                if given {
+                    wrong(
+                        cx,
+                        key,
+                        "this places a drawing in the document, but this one stands in a group"
+                            .to_owned(),
+                        "place it in the group with \"x\" and \"y\", and set this on the group",
+                    );
+                }
+            }
+            for (key, at) in [("x", self.x), ("y", self.y)] {
+                if matches!(at, Some(Place::Start | Place::Middle | Place::End)) {
+                    wrong(
+                        cx,
+                        key,
+                        "in a group a place is a length".to_owned(),
+                        "write the distance from the top left corner of the group",
+                    );
+                }
+            }
+            return ok;
+        }
         if self.floats() {
             if cx.in_note {
                 wrong(
@@ -1660,6 +1699,13 @@ impl Floating {
                     "wrap",
                     format!("a {what} in a note cannot float"),
                     "Word places pictures in notes in the line only; remove \"wrap\"",
+                );
+            } else if cx.in_shape {
+                wrong(
+                    cx,
+                    "wrap",
+                    format!("a {what} in the text of a shape cannot float"),
+                    "there it stands in the line; remove \"wrap\", or put both into a \"group\"",
                 );
             }
         } else {
@@ -1767,6 +1813,8 @@ object! {
         pub rotate: Option<f64>,
         /// How much of the picture shows, from 0 (nothing) to 1 (all of it, the default). Less lets what lies behind shine through.
         pub opacity: Option<f64>,
+        /// Where a click on the picture leads: a web address, or "#" and a label of this document.
+        pub link: Option<LinkTo>,
         /// For an SVG: a PNG or JPEG shown by programs that cannot show SVG. Named like `src`.
         pub fallback: Option<String>,
     }
@@ -1786,6 +1834,122 @@ pub struct Picture {
     pub info: crate::picture::Info,
     /// For an SVG: the bitmap for programs that cannot show it.
     pub fallback: Option<(std::sync::Arc<[u8]>, crate::picture::Info)>,
+}
+
+/// The width and the height of a picture in points, and what is cut off at
+/// the left, the top, the right and the bottom, as shares of it.
+pub type Cut = ((f64, f64), [f64; 4]);
+
+impl Picture {
+    /// The size the picture is drawn with, where this much room is
+    /// available.
+    pub fn size(&self, avail: f64, page_height: f64) -> Cut {
+        let image = &self.image;
+        // What is cut off, as shares of the picture.
+        let crop = image.crop.as_ref().map_or([0.0; 4], |c| {
+            [
+                c.left / 100.0,
+                c.top / 100.0,
+                c.right / 100.0,
+                c.bottom / 100.0,
+            ]
+        });
+        let (natural_w, natural_h) = self.info.size_pt();
+        let own_w = (natural_w * (1.0 - crop[0] - crop[2])).max(0.01);
+        let own_h = (natural_h * (1.0 - crop[1] - crop[3])).max(0.01);
+        let wanted_w = match image.width {
+            Some(Width::Fixed(l)) => Some(l.0),
+            Some(Width::Ratio(r)) => Some(avail * r),
+            _ => None,
+        };
+        let wanted_h = image.height.map(|h| h.0.0);
+        let mut src = crop;
+        let (w, h) = match (wanted_w, wanted_h) {
+            (None, None) => {
+                // Its own size, made smaller if it does not fit.
+                let scale = (avail / own_w).min(page_height / own_h).min(1.0);
+                (own_w * scale, own_h * scale)
+            }
+            (Some(w), None) => (w, w * own_h / own_w),
+            (None, Some(h)) => (h * own_w / own_h, h),
+            (Some(w), Some(h)) => match image.fit.unwrap_or(ImageFit::Cover) {
+                ImageFit::Stretch => (w, h),
+                ImageFit::Contain => {
+                    let scale = (w / own_w).min(h / own_h);
+                    (own_w * scale, own_h * scale)
+                }
+                ImageFit::Cover => {
+                    // Cut off evenly what does not fit the shape.
+                    let (shape, own) = (w / h, own_w / own_h);
+                    if own > shape {
+                        let cut = (1.0 - crop[0] - crop[2]) * (1.0 - shape / own) / 2.0;
+                        src[0] += cut;
+                        src[2] += cut;
+                    } else {
+                        let cut = (1.0 - crop[1] - crop[3]) * (1.0 - own / shape) / 2.0;
+                        src[1] += cut;
+                        src[3] += cut;
+                    }
+                    (w, h)
+                }
+            },
+        };
+        // Word takes drawings from next to nothing up to 22 inches. A
+        // picture that is larger is made smaller as a whole, so that it
+        // keeps its shape.
+        let scale = (1584.0 / w.max(h)).min(1.0);
+        (((w * scale).max(0.75), (h * scale).max(0.75)), src)
+    }
+}
+
+/// Reports a word for a place that belongs to the other direction.
+pub(crate) fn check_place_words(map: &Map<String, Value>, cx: &mut Cx) -> bool {
+    let mut ok = true;
+    for (key, others, own) in [
+        ("x", ["top", "bottom"], "\"left\", \"center\" or \"right\""),
+        ("y", ["left", "right"], "\"top\", \"middle\" or \"bottom\""),
+    ] {
+        let word = map
+            .get(key)
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase());
+        if word.is_some_and(|w| others.contains(&w.as_str())) {
+            cx.key(key, |cx| {
+                cx.error_hint(
+                    "this word names a place in the other direction",
+                    &format!("write a length, or {own}"),
+                );
+            });
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// Counts a picture that is placed. Too many are reported once.
+fn count_picture(cx: &mut Cx) -> bool {
+    cx.pictures.count += 1;
+    if cx.pictures.count == cx.pictures.max_count + 1 {
+        cx.error(
+            format!(
+                "a document places at most {} pictures",
+                cx.pictures.max_count
+            ),
+            None,
+        );
+    }
+    cx.pictures.count <= cx.pictures.max_count
+}
+
+/// A picture that is placed as part of something else, such as a fill.
+pub(crate) fn place_picture(
+    src: &str,
+    cx: &mut Cx,
+) -> Option<(std::sync::Arc<[u8]>, crate::picture::Info)> {
+    if !count_picture(cx) {
+        return None;
+    }
+    find_picture(src, cx)
 }
 
 /// Finds the bytes a `src` names and looks at them.
@@ -1885,26 +2049,33 @@ fn picture_problem<T>(src: &str, why: &str, cx: &mut Cx) -> Option<T> {
 
 /// Reads an `image` element. As a block it also gives the properties of
 /// the paragraph that holds it.
-fn decode_image(map: &Map<String, Value>, cx: &mut Cx, block: bool) -> Option<(Picture, ParProps)> {
+pub(crate) fn decode_image(
+    map: &Map<String, Value>,
+    cx: &mut Cx,
+    block: bool,
+) -> Option<(Picture, ParProps)> {
     let image: Image = decode_map(map, cx, &["type"]);
+    if !count_picture(cx) {
+        return None;
+    }
     let mut ok = true;
+    let before = cx.problem_count();
+    crate::shape::check_stroke(&image.stroke, cx);
+    if cx.in_group > 0 && matches!(image.width, Some(Width::Ratio(_))) {
+        cx.key("width", |cx| {
+            cx.error(
+                "in a group sizes are lengths: there is nothing to take a share of",
+                None,
+            );
+        });
+    }
+    if cx.problem_count() > before {
+        ok = false;
+    }
     let mut wrong = |cx: &mut Cx, key: &str, message: &str, hint: Option<&str>| {
         cx.key(key, |cx| cx.error(message, hint.map(str::to_owned)));
         ok = false;
     };
-    cx.pictures.count += 1;
-    if cx.pictures.count > cx.pictures.max_count {
-        if cx.pictures.count == cx.pictures.max_count + 1 {
-            cx.error(
-                format!(
-                    "a document places at most {} pictures",
-                    cx.pictures.max_count
-                ),
-                None,
-            );
-        }
-        return None;
-    }
     match image.width {
         Some(Width::Auto | Width::Fraction(_)) => wrong(
             cx,
@@ -1964,24 +2135,13 @@ fn decode_image(map: &Map<String, Value>, cx: &mut Cx, block: bool) -> Option<(P
             Some("remove \"alt\", or remove \"decorative\""),
         );
     }
-    // The words of a place belong to one direction each.
-    for (key, others, own) in [
-        ("x", ["top", "bottom"], "\"left\", \"center\" or \"right\""),
-        ("y", ["left", "right"], "\"top\", \"middle\" or \"bottom\""),
-    ] {
-        let word = map
-            .get(key)
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase());
-        if word.is_some_and(|w| others.contains(&w.as_str())) {
-            wrong(
-                cx,
-                key,
-                "this word names a place in the other direction",
-                Some(&format!("write a length, or {own}")),
-            );
-        }
+    if !check_place_words(map, cx) {
+        ok = false;
     }
+    let mut wrong = |cx: &mut Cx, key: &str, message: &str, hint: Option<&str>| {
+        cx.key(key, |cx| cx.error(message, hint.map(str::to_owned)));
+        ok = false;
+    };
     for key in ["src", "fallback"] {
         if map.get(key).is_some_and(|v| !v.is_string() && !v.is_null()) {
             wrong(cx, key, "the name of a picture is a text", None);
@@ -2050,6 +2210,37 @@ impl Link {
     /// The label this link points to, if it stays inside the document.
     pub fn internal(&self) -> Option<&str> {
         self.to.strip_prefix('#')
+    }
+}
+
+/// Where something drawn leads to: a web address, or "#" and a label.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LinkTo(pub String);
+
+impl Decode for LinkTo {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let Value::String(to) = v else {
+            cx.expected("an address such as \"https://example.org\"", v);
+            return None;
+        };
+        if let Some(label) = to.strip_prefix('#') {
+            cx.refer(label);
+            return Some(Self(to.clone()));
+        }
+        match link_address(to) {
+            Ok(address) => Some(Self(address)),
+            Err(hint) => {
+                cx.error(
+                    format!("\"{}\" cannot be the target of a link", shorten(to)),
+                    Some(hint.into()),
+                );
+                None
+            }
+        }
+    }
+
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "type": "string" })
     }
 }
 
@@ -2208,6 +2399,7 @@ const INLINE_ALIASES: &[(&str, &str)] = &[
     ("img", "image"),
     ("picture", "image"),
     ("inline_math", "math"),
+    ("text_box", "textbox"),
 ];
 
 const INLINE_ONLY: &[(&str, &str)] = &[
@@ -2289,6 +2481,7 @@ const BLOCK_ALIASES: &[(&str, &str)] = &[
     ("v", "space"),
     ("formula", "equation"),
     ("display_math", "equation"),
+    ("text_box", "textbox"),
 ];
 
 fn normal_tag(s: &str) -> String {
@@ -2321,12 +2514,27 @@ fn tag_of(map: &Map<String, Value>, aliases: &[(&str, &str)], cx: &mut Cx) -> Op
     }
 }
 
+/// Adds the schemas of the elements that are drawn.
+fn drawn_schemas(defs: &mut Defs, options: &mut Vec<Value>) {
+    for (tag, doc) in crate::shape::SHAPE_ELEMENTS {
+        let body = crate::shape::shape_schema(tag, defs);
+        options.push(element_schema(tag, doc, body));
+    }
+    options.push(element_schema(
+        "group",
+        "Shapes, lines and pictures that Word moves and sizes as one.",
+        crate::shape::group_schema(defs),
+    ));
+}
+
 fn is_inline_tag(tag: &str) -> bool {
-    SPAN_KINDS.iter().any(|(k, _)| *k == tag) || INLINE_ONLY.iter().any(|(k, _)| *k == tag)
+    SPAN_KINDS.iter().any(|(k, _)| *k == tag)
+        || INLINE_ONLY.iter().any(|(k, _)| *k == tag)
+        || crate::shape::is_drawn(tag)
 }
 
 fn is_block_tag(tag: &str) -> bool {
-    BLOCK_ELEMENTS.iter().any(|(k, _)| *k == tag)
+    BLOCK_ELEMENTS.iter().any(|(k, _)| *k == tag) || crate::shape::is_drawn(tag)
 }
 
 fn unknown_element(tag: &str, inline: bool, cx: &mut Cx) {
@@ -2339,6 +2547,8 @@ fn unknown_element(tag: &str, inline: bool, cx: &mut Cx) {
             names.push(k);
         }
     }
+    names.extend(crate::shape::SHAPE_ELEMENTS.iter().map(|(k, _)| *k));
+    names.push("group");
     let hint = suggest(tag, &names);
     cx.key("type", |cx| {
         cx.error(format!("there is no element \"{}\"", shorten(tag)), hint);
@@ -2409,6 +2619,10 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
         }
         "image" => decode_image(map, cx, false).map(|(p, _)| Inl::Image(Box::new(p))),
         "chart" => crate::chart::decode_chart(map, cx, false).map(|(c, _)| Inl::Chart(Box::new(c))),
+        "group" => crate::shape::decode_group(map, cx, false).map(|(g, _)| Inl::Group(Box::new(g))),
+        shape if crate::shape::is_drawn(shape) => {
+            crate::shape::decode_shape(shape, map, cx, false).map(|(s, _)| Inl::Shape(Box::new(s)))
+        }
         "math" => {
             let skip = formula_keys(map, &["alt"], cx);
             let m: InlineMath = decode_map(map, cx, &skip);
@@ -2498,6 +2712,13 @@ fn decode_note(map: &Map<String, Value>, cx: &mut Cx) -> Option<Note> {
         cx.error(
             "a note cannot stand inside another note",
             Some("put its text into the note it stands in".into()),
+        );
+        return None;
+    }
+    if cx.in_shape {
+        cx.error(
+            "a note cannot stand in the text of a shape",
+            Some("Word does not allow it; put the note into the text around the shape".into()),
         );
         return None;
     }
@@ -2596,6 +2817,7 @@ impl Decode for Inline {
                 };
                 options.push(element_schema(kind, doc, body));
             }
+            drawn_schemas(defs, &mut options);
             options.push(json!({ "type": "array", "items": { "$ref": "#/$defs/Inline" } }));
             json!({
                 "description": "Text within a paragraph: a string, an element, or an array of these.",
@@ -2872,6 +3094,11 @@ fn formula_keys(
 fn read_formula(tex: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option<crate::math::Formula> {
     // A formula that is missing or no text was reported already.
     if !matches!(map.get("tex"), Some(Value::String(_) | Value::Number(_))) {
+        return None;
+    }
+    // What is read takes many times the room of its text, so every few
+    // letters count like an element.
+    if !cx.count_elements(tex.len() / 4) {
         return None;
     }
     match crate::math::parse(tex) {
@@ -4336,6 +4563,13 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         cx.error_hint(format!("a note cannot hold the element \"{tag}\""), hint);
         return None;
     }
+    if cx.in_shape && matches!(tag.as_str(), "toc" | "pagebreak" | "colbreak") {
+        cx.error_hint(
+            format!("the text of a shape cannot hold the element \"{tag}\""),
+            "move it into the text of the document",
+        );
+        return None;
+    }
     let skip = &["type"];
     Some(match tag.as_str() {
         "paragraph" => {
@@ -4521,6 +4755,22 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                 ..Par::default()
             })
         }
+        "group" => {
+            let (group, par) = crate::shape::decode_group(map, cx, true)?;
+            Block::Par(Par {
+                text: Inline(vec![Inl::Group(Box::new(group))]),
+                par,
+                ..Par::default()
+            })
+        }
+        shape if crate::shape::is_drawn(shape) => {
+            let (shape, par) = crate::shape::decode_shape(shape, map, cx, true)?;
+            Block::Par(Par {
+                text: Inline(vec![Inl::Shape(Box::new(shape))]),
+                par,
+                ..Par::default()
+            })
+        }
         "equation" => {
             let skip = formula_keys(map, &["alt", "within"], cx);
             let e: Equation = decode_map(map, cx, &skip);
@@ -4662,6 +4912,7 @@ fn block_schema(defs: &mut Defs) -> Value {
             };
             options.push(element_schema(tag, doc, body));
         }
+        drawn_schemas(defs, &mut options);
         json!({ "description": "An element that stands on its own: a paragraph, a table and so on.", "anyOf": options })
     })
 }

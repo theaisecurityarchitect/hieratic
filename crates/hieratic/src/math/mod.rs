@@ -218,7 +218,7 @@ pub enum Math {
         class: Class,
     },
     /// Rows and columns.
-    Table(Table),
+    Table(Box<Table>),
     /// Something that acts as another class.
     Class(Box<Math>, Class, Limits),
     /// Something in another size.

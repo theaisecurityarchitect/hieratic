@@ -1,0 +1,68 @@
+{
+  "hieratic": 1,
+  "lang": "de-DE",
+  "info": { "title": "Formen und Textfelder" },
+  "page": { "paper": "a4", "margin": "2cm" },
+  "content": [
+    {
+      "type": "rect", "wrap": "behind", "decorative": true,
+      "x": 0, "x_from": "page", "y": 0, "y_from": "page",
+      "width": "100%", "height": "4.2cm", "stroke": "none",
+      "fill": { "gradient": "linear", "stops": ["accent1", "#0b1d33"], "angle": 20 }
+    },
+    { "type": "heading", "text": "Formen und Textfelder", "color": "white" },
+    { "type": "paragraph", "color": "white", "text": "Alles auf diesen Seiten lässt sich in Word anklicken, verschieben und umfärben." },
+    { "type": "space", "amount": "0.5cm" },
+    { "type": "heading", "level": 2, "text": "Ein Kasten neben dem Text" },
+    {
+      "type": "textbox", "wrap": "square", "distance": 10,
+      "x": "right", "x_from": "margin", "y": 4, "y_from": "paragraph",
+      "width": "5.5cm", "radius": 6, "inset": 10,
+      "fill": "#eef3fa", "stroke": "0.75pt accent1",
+      "content": [
+        { "type": "paragraph", "weight": "bold", "text": "Gut zu wissen" },
+        "Dieser Kasten ist so hoch wie sein Text.",
+        { "type": "list", "items": ["Er darf Listen enthalten,", "Tabellen und Bilder."] }
+      ]
+    },
+    "Der Text der Seite fließt um den Kasten herum. Ein solcher Kasten eignet sich für Hinweise, Kennzahlen und Zitate, die nicht im Fließtext untergehen sollen. Er hängt an dem Absatz, vor dem er geschrieben ist, und wandert mit ihm, wenn weiter oben Text dazukommt.",
+    "Ohne Angabe der Höhe richtet sich der Kasten nach seinem Inhalt. Wer ihn in Word weiterschreibt, sieht ihn mitwachsen. Auf dunklem Grund wird die Schrift von selbst weiß, solange keine Farbe angegeben ist.",
+    { "type": "heading", "level": 2, "text": "Ein Ablauf" },
+    {
+      "type": "figure",
+      "caption": "Vom Auftrag zum Versand",
+      "content": [{
+        "type": "group",
+        "alt": "Ein Auftrag geht ein. Ist die Ware am Lager, wird sie versendet, sonst zuerst nachbestellt.",
+        "elements": [
+          { "type": "shape", "shape": "rounded", "name": "Auftrag", "content": "Auftrag geht ein", "y": 18, "width": 110, "height": 44, "fill": "accent1" },
+          { "type": "shape", "shape": "diamond", "name": "Lager", "content": "Am Lager?", "x": 165, "width": 130, "height": 80, "fill": "#fff3c4", "stroke": "1pt #b08a2e" },
+          { "type": "shape", "shape": "rounded", "name": "Versand", "content": "Versenden", "x": 355, "y": 18, "width": 105, "height": 44, "fill": "#2e7d4f" },
+          { "type": "shape", "shape": "rounded", "name": "Einkauf", "content": "Nachbestellen", "x": 175, "y": 130, "width": 110, "height": 40, "stroke": "1pt #b08a2e" },
+          { "type": "line", "from": "Auftrag", "to": "Lager", "end": "triangle" },
+          { "type": "line", "from": "Lager", "to": "Versand", "end": "triangle" },
+          { "type": "line", "from": "Lager", "to": "Einkauf", "end": "triangle" },
+          { "type": "line", "from": { "shape": "Einkauf", "side": "right" }, "to": { "shape": "Versand", "side": "bottom" }, "end": "triangle", "route": "elbow", "stroke": "1pt dashed" },
+          { "type": "textbox", "content": "ja", "x": 305, "y": 18, "width": 35, "height": 20, "inset": 0 },
+          { "type": "textbox", "content": "nein", "x": 236, "y": 93, "width": 40, "height": 20, "inset": 0 }
+        ]
+      }]
+    },
+    { "type": "heading", "level": 2, "text": "Formen, Füllungen, Linien" },
+    [
+      { "type": "rect", "width": 62, "height": 42, "fill": { "pattern": "stripes", "color": "accent1" } }, " ",
+      { "type": "ellipse", "width": 62, "height": 42, "fill": { "gradient": "linear", "stops": ["white", "accent2"], "angle": 90 }, "stroke": "1pt accent2" }, " ",
+      { "type": "circle", "radius": 21, "fill": { "gradient": "radial", "stops": ["white", "#c62828"] }, "shadow": true }, " ",
+      { "type": "shape", "shape": "star", "width": 44, "fill": "#ffd54f", "stroke": "1pt #a87900" }, " ",
+      { "type": "polygon", "sides": 6, "size": 44, "stroke": "2pt accent1" }, " ",
+      { "type": "shape", "shape": "arrow_right", "width": 60, "height": 34, "fill": "accent3" }, " ",
+      { "type": "curve", "width": 42, "view": [24, 24], "fill": "#c2185b", "path": "M12 2l3.1 6.3L22 9.3l-5 4.9 1.2 6.9L12 17.8l-6.2 3.2L7 14.1 2 9.3l6.9-1z" }
+    ],
+    {
+      "type": "rect", "width": "8cm", "height": "3cm", "radius": 10, "align": "center", "above": 8, "below": 8,
+      "fill": { "image": "server-room.jpg" }, "alt": "Ein Serverraum", "link": "https://example.com/"
+    },
+    ["Eine Linie im Text ", { "type": "line", "length": "2cm", "end": "arrow" }, " zeigt den Weg, und eine über die ganze Breite trennt:"],
+    { "type": "line", "stroke": "2pt accent1", "start": "circle", "end": "circle" }
+  ]
+}

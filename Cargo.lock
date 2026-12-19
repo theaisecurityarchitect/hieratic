@@ -35,7 +35,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "kheru-ooxml"
 version = "0.0.1"
-source = "git+file://~/Projekte/kheru?rev=31dfdf6c7b944080a2a1541285555d14e0357cd3#31dfdf6c7b944080a2a1541285555d14e0357cd3"
+source = "git+file://~/Projekte/kheru?rev=149b49388a354f073dec9071ae4327d877f8637b#149b49388a354f073dec9071ae4327d877f8637b"
 dependencies = [
  "miniz_oxide",
 ]

@@ -1,0 +1,619 @@
+//! Shapes, boxes of text and groups, as Word draws them since 2010.
+
+use kheru_ooxml::drawing as dml;
+use kheru_ooxml::units::Emu;
+use kheru_ooxml::xml::XmlWriter;
+
+use super::{
+    BlockCx, Body, Frame, Rels, Said, drawing_end, drawing_start, ends_without_paragraph, said,
+    tiny_par,
+};
+use crate::curve::{self, PathItem, Point};
+use crate::model::{Block, Floating, TextProps, Wrap};
+use crate::shape::{self, Fill, FillFit, Flip, Form, Group, Part, Room, Shape, Tip};
+use crate::values::{Color, Dash, HAlign, Line, VAlign};
+use crate::xml::Xml;
+
+/// The namespace of shapes.
+pub const WPS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+/// The namespace of groups.
+pub const WPG: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
+
+/// Points in EMU.
+fn emu(pt: f64) -> i64 {
+    (pt * 12700.0).round() as i64
+}
+
+/// A side of a drawing in EMU: Word takes up to 22 inches.
+fn side(pt: f64) -> i64 {
+    emu(pt.clamp(0.0, shape::MAX_SIDE))
+}
+
+/// A turn in sixty-thousandths of a degree, from zero to less than a full
+/// one. Rounded first, so that next to a full turn is no turn.
+pub(super) fn turn_of(degrees: Option<f64>) -> i64 {
+    ((degrees.unwrap_or(0.0) * 60_000.0).round() as i64).rem_euclid(21_600_000)
+}
+
+/// The room around something drawn, across and down in EMU: what `grow`
+/// asks for, and what a turn needs.
+///
+/// The size Word is told is that before the turn. Word itself lays out
+/// what is turned onto its side as high as it was wide; whatever reaches
+/// beyond that is named as room around it.
+pub(super) fn room_around(size: (f64, f64), turn: i64, grow: i64) -> (String, String) {
+    let (w, h) = size;
+    let degrees = turn as f64 / 60_000.0;
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let on_its_side = (45.0..135.0).contains(&(degrees % 180.0));
+    let (laid_w, laid_h) = if on_its_side { (h, w) } else { (w, h) };
+    let over_w = (((w * cos).abs() + (h * sin).abs() - laid_w) / 2.0).max(0.0);
+    let over_h = (((w * sin).abs() + (h * cos).abs() - laid_h) / 2.0).max(0.0);
+    let room = |over: f64| (grow + emu(over)).to_string();
+    (room(over_w), room(over_h))
+}
+
+/// A colour of the drawing layer. `auto` is what the place asks for.
+fn ink(c: Color, auto: Color, shows: f64) -> kheru_ooxml::color::Color {
+    crate::chart::paint(c)
+        .or_else(|| crate::chart::paint(auto))
+        .unwrap_or_else(|| kheru_ooxml::color::Color::rgb(0, 0, 0))
+        .with_alpha(shows)
+}
+
+const WHITE: Color = Color::Rgb(255, 255, 255);
+
+/// Writes what the shared layer knows how to write.
+fn shared(x: &mut Xml, write: impl FnOnce(&mut XmlWriter)) {
+    let mut w = XmlWriter::new();
+    write(&mut w);
+    x.raw(&w.finish());
+}
+
+/// Writes the line of something drawn.
+pub(super) fn outline(x: &mut Xml, line: Option<&Line>, shows: f64, tips: [Tip; 2]) {
+    let Some(l) = line else {
+        x.open("a:ln", &[]).empty("a:noFill", &[]).close("a:ln");
+        return;
+    };
+    // Drawn lines are not bound to the widths of borders.
+    let mut width = l.thickness.map_or(0.5, |t| t.0.0).clamp(0.1, 1584.0);
+    if l.dash == Dash::Thick && l.thickness.is_none() {
+        width = 2.25;
+    }
+    let width = emu(width).to_string();
+    let mut attrs = vec![("w", width.as_str())];
+    match l.dash {
+        Dash::Double => attrs.push(("cmpd", "dbl")),
+        Dash::Triple => attrs.push(("cmpd", "tri")),
+        _ => {}
+    }
+    x.open("a:ln", &attrs);
+    let color = ink(l.paint.unwrap_or(Color::Auto), Color::BLACK, shows);
+    shared(x, |w| color.write_solid(w));
+    let dash = match l.dash {
+        Dash::Dotted => Some("sysDot"),
+        Dash::Dashed => Some("dash"),
+        Dash::DashDotted => Some("dashDot"),
+        _ => None,
+    };
+    if let Some(dash) = dash {
+        x.empty("a:prstDash", &[("val", dash)]);
+    }
+    for (name, tip) in [("a:headEnd", tips[0]), ("a:tailEnd", tips[1])] {
+        if let Some(kind) = tip.name() {
+            x.empty(name, &[("type", kind), ("w", "med"), ("len", "med")]);
+        }
+    }
+    x.close("a:ln");
+}
+
+/// How far a line reaches beyond what it goes around, in EMU.
+pub(super) fn reach(line: Option<&Line>, tips: bool) -> i64 {
+    line.map_or(0, |l| {
+        let half = l.thickness.map_or(0.5, |t| t.0.0) / 2.0;
+        // The head of an arrow is three lines wide.
+        emu(if tips { (half * 4.0).max(3.0) } else { half })
+    })
+}
+
+/// An outline for the file: its area is the corner and the size it was
+/// drawn in, which Word stretches to the size of the shape.
+fn path(items: &[PathItem], corner: Point, size: (f64, f64), filled: bool) -> dml::Path {
+    let at = |p: Point| (emu(p.x - corner.x), emu(p.y - corner.y));
+    let commands = items
+        .iter()
+        .map(|item| match *item {
+            PathItem::Move(p) => {
+                let (x, y) = at(p);
+                dml::PathCommand::MoveTo(x, y)
+            }
+            PathItem::Line(p) => {
+                let (x, y) = at(p);
+                dml::PathCommand::LineTo(x, y)
+            }
+            PathItem::Cubic(a, b, c) => {
+                let ((x1, y1), (x2, y2), (x, y)) = (at(a), at(b), at(c));
+                dml::PathCommand::CubicTo(x1, y1, x2, y2, x, y)
+            }
+            PathItem::Close => dml::PathCommand::Close,
+        })
+        .collect();
+    dml::Path {
+        w: emu(size.0),
+        h: emu(size.1),
+        fill: filled,
+        stroke: true,
+        commands,
+    }
+}
+
+/// How rounded the corners of a rectangle are, in the measure of Word: the
+/// radius as a share of the shorter side, up to a half.
+fn rounding(shape: &Shape, size: (f64, f64)) -> i64 {
+    let short = size.0.min(size.1).max(0.1);
+    match shape.spec.radius {
+        Some(r) => ((r.0.0 / short).min(0.5) * 100_000.0).round() as i64,
+        None if shape.spec.shape.trim().eq_ignore_ascii_case("pill") => 50_000,
+        None => 16_667,
+    }
+}
+
+/// Where something drawn stands in what surrounds it, in EMU.
+#[derive(Clone, Copy)]
+pub(super) struct At {
+    pub x: i64,
+    pub y: i64,
+    /// Whether that is a group.
+    pub in_group: bool,
+}
+
+/// Where the only thing in a frame stands.
+pub(super) const ALONE: At = At {
+    x: 0,
+    y: 0,
+    in_group: false,
+};
+
+/// A corner of a polygon around a shape, for text that keeps close to it,
+/// in shares of the width and the height.
+type Hull = Vec<(f64, f64)>;
+
+/// The outline text keeps to, if the shape is not simply a box.
+fn hull(shape: &Shape) -> Option<Hull> {
+    match &shape.form {
+        Form::Preset("ellipse") => Some(
+            (0..24)
+                .map(|i| {
+                    let (sin, cos) = (f64::from(i) * std::f64::consts::TAU / 24.0).sin_cos();
+                    (0.5 + cos / 2.0, 0.5 + sin / 2.0)
+                })
+                .collect(),
+        ),
+        Form::Preset("diamond") => Some(vec![(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)]),
+        Form::Preset("triangle") => Some(vec![(0.5, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+        Form::Outline(items, corner, (w, h)) if *w > 0.0 && *h > 0.0 => {
+            curve::hull(items).map(|points| {
+                points
+                    .into_iter()
+                    .map(|p| ((p.x - corner.x) / w, (p.y - corner.y) / h))
+                    .collect()
+            })
+        }
+        _ => None,
+    }
+}
+
+impl Body<'_> {
+    /// The room a drawing takes shares of.
+    fn room(&self, place: &Floating) -> Room {
+        shape::room_of(
+            place,
+            self.avail,
+            (self.section.text, self.section.height),
+            self.section.paper,
+        )
+    }
+
+    /// Writes a shape: in the line, or floating with text around it.
+    pub(super) fn shape(&mut self, x: &mut Xml, rels: &mut Rels, s: &Shape) {
+        let room = self.room(&s.spec.place);
+        let (w, h, _) = s.size(room);
+        // What is larger than Word draws is made smaller as a whole.
+        let scale = (shape::MAX_SIDE / w.max(h).max(0.1)).min(1.0);
+        let (w, h) = (w * scale, h * scale);
+        let line = s.line_around();
+        let tips = s.spec.start != Tip::None || s.spec.end != Tip::None;
+        let turn = turn_of(s.spec.rotate);
+        let (room_w, room_h) = room_around((w, h), turn, reach(line.as_ref(), tips));
+        let id = self.id().to_string();
+        let usual = match s.tag {
+            "textbox" => "Text Box",
+            "line" => "Line",
+            _ => "Shape",
+        };
+        let name = s
+            .spec
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("{usual} {id}"));
+        let hull = (s.spec.place.wrap == Some(Wrap::Tight) && turn == 0)
+            .then(|| hull(s))
+            .flatten();
+        let link = self.leads_to(rels, s.spec.link.as_ref());
+        let outer = drawing_start(
+            x,
+            &s.spec.place,
+            &Frame {
+                id: &id,
+                name: &name,
+                alt: s.spec.alt.as_deref().unwrap_or(""),
+                decorative: s.spec.decorative,
+                link: link.as_deref(),
+                size: (side(w), side(h)),
+                room: (&room_w, &room_h),
+                keeps_shape: false,
+                needs: Some("wps"),
+                hull: hull.as_deref(),
+            },
+        );
+        x.open("a:graphic", &[("xmlns:a", super::A)]);
+        x.open("a:graphicData", &[("uri", WPS)]);
+        x.open("wps:wsp", &[]);
+        self.shape_body(x, rels, s, ALONE, (w, h));
+        x.close("wps:wsp").close("a:graphicData").close("a:graphic");
+        drawing_end(x, outer, true);
+    }
+
+    /// Writes what is in a shape: its look and its text.
+    fn shape_body(&mut self, x: &mut Xml, rels: &mut Rels, s: &Shape, at: At, size: (f64, f64)) {
+        let spec = &s.spec;
+        let (w, h) = size;
+        let (cx, cy) = (side(w), side(h));
+        let grows = !spec.content.0.is_empty()
+            && !matches!(
+                spec.height,
+                Some(crate::values::Width::Fixed(_) | crate::values::Width::Ratio(_))
+            )
+            && matches!(s.form, Form::Preset(_))
+            && s.tag != "circle";
+        if s.tag == "textbox" {
+            x.empty("wps:cNvSpPr", &[("txBox", "1")]);
+        } else {
+            x.empty("wps:cNvSpPr", &[]);
+        }
+        x.open("wps:spPr", &[]);
+        let (flip_h, flip_v) = match spec.flip {
+            None => (false, false),
+            Some(Flip::Horizontal) => (true, false),
+            Some(Flip::Vertical) => (false, true),
+            Some(Flip::Both) => (true, true),
+        };
+        let transform = dml::Transform {
+            rot: turn_of(spec.rotate) as i32,
+            flip_h,
+            flip_v,
+            ..dml::Transform::new(Emu(at.x), Emu(at.y), Emu(cx), Emu(cy))
+        };
+        let unfilled = matches!(spec.fill, None | Some(Fill::None));
+        let geometry = match &s.form {
+            Form::Preset(name) => {
+                let mut adjust = Vec::new();
+                if *name == "roundRect" {
+                    adjust.push(("adj", rounding(s, size)));
+                }
+                if let Some(tip) = spec.tip {
+                    let share = |v: f64, side: f64| {
+                        (((v - side / 2.0) / side.max(0.1)).clamp(-100.0, 100.0) * 100_000.0)
+                            .round() as i64
+                    };
+                    adjust.push(("adj1", share(tip.0, w)));
+                    adjust.push(("adj2", share(tip.1, h)));
+                    if *name == "wedgeRoundRectCallout" {
+                        adjust.push(("adj3", 16_667));
+                    }
+                }
+                dml::Geometry::Preset(name, adjust)
+            }
+            Form::Line(_) => {
+                let items = s.line(Room {
+                    width: w.max(0.0).hypot(h),
+                    height: 0.0,
+                });
+                let items = match &s.form {
+                    Form::Line(Some(_)) => items,
+                    // Its length is that of the drawing, whatever the
+                    // share was taken of.
+                    _ => {
+                        let (a, b) = curve::bounds(&items).unwrap_or_default();
+                        let (sx, sy) = (
+                            if b.x > a.x { w / (b.x - a.x) } else { 1.0 },
+                            if b.y > a.y { h / (b.y - a.y) } else { 1.0 },
+                        );
+                        items
+                            .into_iter()
+                            .map(|i| match i {
+                                PathItem::Move(p) => PathItem::Move(Point::new(p.x * sx, p.y * sy)),
+                                PathItem::Line(p) => PathItem::Line(Point::new(p.x * sx, p.y * sy)),
+                                other => other,
+                            })
+                            .collect()
+                    }
+                };
+                let (a, b) = curve::bounds(&items).unwrap_or_default();
+                dml::Geometry::Custom(
+                    vec![path(&items, a, (b.x - a.x, b.y - a.y), false)],
+                    dml::MID_SITES,
+                )
+            }
+            Form::Outline(items, corner, own) => {
+                dml::Geometry::Custom(vec![path(items, *corner, *own, !unfilled)], dml::MID_SITES)
+            }
+        };
+        shared(x, |w| {
+            transform.write(w, "a:xfrm");
+            geometry.write(w);
+        });
+        let shows = spec.opacity.unwrap_or(1.0);
+        self.fill(x, rels, spec.fill.as_ref(), shows, size);
+        let line = s.line_around();
+        outline(x, line.as_ref(), shows, [spec.start, spec.end]);
+        if let Some(shape::Shadow(Some(shadow))) = &spec.shadow {
+            let effects = dml::Effects {
+                shadow: Some(dml::Shadow {
+                    color: ink(
+                        shadow.paint.unwrap_or(Color::BLACK),
+                        Color::BLACK,
+                        shadow.opacity,
+                    ),
+                    blur: Emu(emu(shadow.blur.0.0)),
+                    distance: Emu(emu(shadow.distance.0.0)),
+                    direction: turn_of(Some(shadow.angle)) as i32,
+                    inner: false,
+                }),
+                ..dml::Effects::default()
+            };
+            shared(x, |w| effects.write(w));
+        }
+        x.close("wps:spPr");
+        if !spec.content.0.is_empty() {
+            x.open("wps:txbx", &[]).open("w:txbxContent", &[]);
+            let [l, _, r, _] = s.inset();
+            self.shape_text(x, rels, s, w - l - r);
+            x.close("w:txbxContent").close("wps:txbx");
+        }
+        let [l, t, r, b] = s.inset().map(|v| emu(v).to_string());
+        let anchor = match spec.valign {
+            Some(VAlign::Top) => "t",
+            Some(VAlign::Horizon) => "ctr",
+            Some(VAlign::Bottom) => "b",
+            None if s.centred() => "ctr",
+            None => "t",
+        };
+        x.open(
+            "wps:bodyPr",
+            &[
+                ("rot", "0"),
+                ("vert", "horz"),
+                ("wrap", "square"),
+                ("lIns", &l),
+                ("tIns", &t),
+                ("rIns", &r),
+                ("bIns", &b),
+                ("anchor", anchor),
+                ("anchorCtr", "0"),
+            ],
+        );
+        x.empty(if grows { "a:spAutoFit" } else { "a:noAutofit" }, &[]);
+        x.close("wps:bodyPr");
+    }
+
+    /// Writes the text of a shape, `width` points wide.
+    fn shape_text(&mut self, x: &mut Xml, rels: &mut Rels, s: &Shape, width: f64) {
+        let blocks: &[Block] = &s.spec.content.0;
+        let inner = BlockCx {
+            text: TextProps {
+                color: s.text_color(&self.doc.theme),
+                ..TextProps::default()
+            },
+            align: s.centred().then_some(HAlign::Center),
+            avail: ((width * 20.0) as i32).max(20),
+            flush_end: true,
+            ..BlockCx::default()
+        };
+        // What is pending in the text around does not belong in here.
+        let breaks = (self.page_break, self.col_break);
+        (self.page_break, self.col_break) = (false, false);
+        let after_table = self.after_table.take();
+        let mark = self.note_mark.take();
+        let avail = self.avail;
+        self.blocks(x, rels, blocks, &inner, None);
+        self.flush_breaks(x);
+        if ends_without_paragraph(blocks) {
+            tiny_par(x);
+        }
+        self.avail = avail;
+        self.note_mark = mark;
+        self.after_table = after_table;
+        (self.page_break, self.col_break) = breaks;
+    }
+
+    /// Writes what fills a shape.
+    fn fill(
+        &mut self,
+        x: &mut Xml,
+        rels: &mut Rels,
+        fill: Option<&Fill>,
+        shows: f64,
+        (w, h): (f64, f64),
+    ) {
+        let drawn = match fill {
+            None | Some(Fill::None) => dml::Fill::None,
+            Some(Fill::Color(c)) => dml::Fill::Solid(ink(*c, WHITE, shows)),
+            Some(Fill::Gradient(g)) => dml::Fill::Gradient(dml::Gradient {
+                stops: g
+                    .places()
+                    .into_iter()
+                    .map(|(at, c)| ((at * 100_000.0).round() as u32, ink(c, WHITE, shows)))
+                    .collect(),
+                kind: match g.gradient {
+                    shape::GradientKind::Linear => {
+                        dml::GradientKind::Linear(turn_of(Some(g.angle)) as i32)
+                    }
+                    shape::GradientKind::Radial => dml::GradientKind::Radial,
+                },
+            }),
+            Some(Fill::Pattern(p)) => dml::Fill::Pattern(
+                match p.pattern {
+                    shape::PatternKind::Stripes => "wdUpDiag",
+                    shape::PatternKind::Grid => "lgGrid",
+                    shape::PatternKind::Dots => "pct20",
+                    shape::PatternKind::Checks => "lgCheck",
+                },
+                ink(p.color, Color::BLACK, shows),
+                ink(p.background.unwrap_or(WHITE), WHITE, shows),
+            ),
+            Some(Fill::Picture(data, info, fit)) => {
+                let part = self.media(rels, data, info.format);
+                let mut crop = [0; 4];
+                let (own_w, own_h) = info.size_pt();
+                if *fit == FillFit::Cover && w > 0.0 && h > 0.0 && own_w > 0.0 && own_h > 0.0 {
+                    let (wanted, own) = (w / h, own_w / own_h);
+                    let cut = |v: f64| ((v / 2.0).clamp(0.0, 0.499) * 100_000.0).round() as i32;
+                    if own > wanted {
+                        crop = [cut(1.0 - wanted / own), 0, cut(1.0 - wanted / own), 0];
+                    } else {
+                        crop = [0, cut(1.0 - own / wanted), 0, cut(1.0 - own / wanted)];
+                    }
+                }
+                dml::Fill::Picture(dml::PictureFill {
+                    rel_id: part,
+                    crop,
+                    alpha: (shows < 1.0).then(|| (shows * 100_000.0).round() as u32),
+                    ..dml::PictureFill::default()
+                })
+            }
+        };
+        shared(x, |w| drawn.write(w));
+    }
+
+    /// Writes a group: in the line, or floating with text around it.
+    pub(super) fn group(&mut self, x: &mut Xml, rels: &mut Rels, g: &Group) {
+        let room = self.room(&g.spec.place);
+        let (w, h) = g.size(room);
+        let scale = (shape::MAX_SIDE / w.max(h).max(0.1)).min(1.0);
+        let size = (w * scale, h * scale);
+        let turn = turn_of(g.spec.rotate);
+        let (room_w, room_h) = room_around(size, turn, 0);
+        let id = self.id().to_string();
+        let name = g.spec.name.clone().unwrap_or_else(|| format!("Group {id}"));
+        let link = self.leads_to(rels, g.spec.link.as_ref());
+        let outer = drawing_start(
+            x,
+            &g.spec.place,
+            &Frame {
+                id: &id,
+                name: &name,
+                alt: g.spec.alt.as_deref().unwrap_or(""),
+                decorative: g.spec.decorative,
+                link: link.as_deref(),
+                size: (side(size.0), side(size.1)),
+                room: (&room_w, &room_h),
+                keeps_shape: false,
+                needs: Some("wpg"),
+                hull: None,
+            },
+        );
+        x.open("a:graphic", &[("xmlns:a", super::A)]);
+        x.open("a:graphicData", &[("uri", WPG)]);
+        x.open("wpg:wgp", &[]);
+        x.empty("wpg:cNvGrpSpPr", &[]);
+        self.group_body(x, rels, g, ALONE, size);
+        x.close("wpg:wgp").close("a:graphicData").close("a:graphic");
+        drawing_end(x, outer, true);
+    }
+
+    /// Writes where a group stands and what is in it.
+    fn group_body(&mut self, x: &mut Xml, rels: &mut Rels, g: &Group, at: At, size: (f64, f64)) {
+        let (corner, own) = g.area;
+        x.open("wpg:grpSpPr", &[]);
+        let turn = turn_of(g.spec.rotate).to_string();
+        if turn == "0" {
+            x.open("a:xfrm", &[]);
+        } else {
+            x.open("a:xfrm", &[("rot", &turn)]);
+        }
+        for (name, keys, values) in [
+            ("a:off", ["x", "y"], [at.x, at.y]),
+            ("a:ext", ["cx", "cy"], [side(size.0), side(size.1)]),
+            ("a:chOff", ["x", "y"], [emu(corner.x), emu(corner.y)]),
+            ("a:chExt", ["cx", "cy"], [emu(own.0), emu(own.1)]),
+        ] {
+            x.empty(
+                name,
+                &[
+                    (keys[0], &values[0].to_string()),
+                    (keys[1], &values[1].to_string()),
+                ],
+            );
+        }
+        x.close("a:xfrm").close("wpg:grpSpPr");
+        for part in &g.spec.elements.0 {
+            if self.tick(x) {
+                return;
+            }
+            let (corner, size) = part.area();
+            let at = At {
+                x: emu(corner.x),
+                y: emu(corner.y),
+                in_group: true,
+            };
+            let id = self.id().to_string();
+            match part {
+                Part::Shape(s) => {
+                    x.open("wps:wsp", &[]);
+                    let link = self.leads_to(rels, s.spec.link.as_ref());
+                    said(
+                        x,
+                        "wps:cNvPr",
+                        &Said {
+                            id: &id,
+                            name: s.spec.name.as_ref().unwrap_or(&format!("Shape {id}")),
+                            alt: s.spec.alt.as_deref().unwrap_or(""),
+                            decorative: s.spec.decorative,
+                            link: link.as_deref(),
+                        },
+                    );
+                    self.shape_body(x, rels, s, at, size);
+                    x.close("wps:wsp");
+                }
+                Part::Picture(p) => self.picture_body(
+                    x,
+                    rels,
+                    p,
+                    &id,
+                    at,
+                    p.size(shape::MAX_SIDE, shape::MAX_SIDE),
+                ),
+                Part::Group(inner) => {
+                    x.open("wpg:grpSp", &[]);
+                    let link = self.leads_to(rels, inner.spec.link.as_ref());
+                    said(
+                        x,
+                        "wpg:cNvPr",
+                        &Said {
+                            id: &id,
+                            name: inner.spec.name.as_ref().unwrap_or(&format!("Group {id}")),
+                            alt: inner.spec.alt.as_deref().unwrap_or(""),
+                            decorative: inner.spec.decorative,
+                            link: link.as_deref(),
+                        },
+                    );
+                    x.empty("wpg:cNvGrpSpPr", &[]);
+                    self.group_body(x, rels, inner, at, size);
+                    x.close("wpg:grpSp");
+                }
+            }
+        }
+    }
+}

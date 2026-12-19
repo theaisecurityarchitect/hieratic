@@ -154,6 +154,10 @@ code blocks.
 | `figure` | | see [Figures and captions](#figures-and-captions) |
 | `image` | `img`, `picture` | see [Pictures](#pictures); also an inline element |
 | `chart` | | see [Charts](#charts); also an inline element |
+| `rect`, `ellipse`, `circle`, `shape`, `polygon`, `curve` | | see [Shapes and text boxes](#shapes-and-text-boxes); also inline elements |
+| `textbox` | `text_box` | a box of text; see [Shapes and text boxes](#shapes-and-text-boxes) |
+| `line` | | a line or an arrow; see [Lines](#lines) |
+| `group` | | drawings that belong together; see [Groups](#groups) |
 | `equation` | `formula`, `display_math` | see [Formulas](#formulas) |
 | `divider` | `hr`, `rule` | `stroke`, `above`, `below` |
 | `space` | `vspace`, `v` | `amount` |
@@ -265,6 +269,7 @@ of a paragraph it stands in the line like a letter.
 | `alt` | A description for those who cannot see the picture. `"decorative": true` marks a picture that is passed over when the document is read aloud; such a picture has no `alt`. |
 | `align`, `above`, `below` | For a picture that is a block and stands in the text: where it stands, and the space around it. |
 | `stroke` | A line around the picture. |
+| `link` | Where a click on the picture leads: a web address, or `"#"` and a label of this document. |
 | `rotate` | A turn clockwise, in degrees. |
 | `opacity` | How much of the picture shows, from 0 to 1. Less lets what lies behind shine through. |
 | `fallback` | For an SVG: a PNG or JPEG for programs that cannot show SVG (Word before 2016), named like `src`. Without it they show nothing in its place. |
@@ -325,6 +330,137 @@ An SVG is read before it is taken, and only what draws is let through:
 Bitmaps are not decoded, only measured. One that is cut off (a PNG without
 its picture data or its end, a JPEG without its last marker) is refused.
 Bytes that a camera or a program left behind the end do no harm.
+
+### Shapes and text boxes
+
+```json
+{
+  "type": "textbox",
+  "wrap": "square", "x": "right", "x_from": "margin",
+  "width": "5cm",
+  "fill": "#eef3fa", "stroke": "0.75pt navy",
+  "content": ["This box floats at the right margin. It is as high as its text needs."]
+}
+```
+
+Shapes are those of Word: they can be moved, coloured and filled with other
+text there. As an entry of the content a shape is a block of its own, inside
+a paragraph it stands in the line, and with `wrap` it floats like a
+[picture](#pictures).
+
+| Element | What it is | Properties of its own |
+| --- | --- | --- |
+| `rect` | A rectangle | `width`, `height`, `radius` for round corners |
+| `ellipse` | An ellipse | `width`, `height` |
+| `circle` | A circle | `radius` |
+| `textbox` | A box of text, without a line around it unless it says so | as `rect` |
+| `shape` | A shape by its name | `shape`, `width`, `height`; `radius` for `"rounded"`; `tip` for a callout: the point `[x, y]` it points at, from its top left corner |
+| `polygon` | Straight sides | `points`, or `sides` (3 to 100, all equal) and `size`; `width`, `height` |
+| `curve` | An outline of your own | `path`, `view`, `width`, `height` |
+
+The names of shapes are `"rounded"`, `"pill"`, `"triangle"`, `"diamond"`,
+`"arrow_right"`, `"arrow_left"`, `"arrow_up"`, `"arrow_down"`, `"chevron"`,
+`"pentagon"`, `"tag"`, `"star"`, `"hexagon"`, `"cloud"`, `"callout"`,
+`"heart"` and `"plus"`, and every name that Office files have, such as
+`"flowChartDecision"`.
+
+All of them also take:
+
+| Property | Meaning |
+| --- | --- |
+| `content` | What stands inside: text, lists, tables, pictures. |
+| `inset` | The distance from the edge to the content, 5pt by default. |
+| `valign` | Where the content stands if it is less high than the shape: `"top"`, `"middle"`, `"bottom"`. |
+| `color` | The colour of the text. Without it text on a dark fill is white. |
+| `fill` | A colour, `"none"`, a gradient, a pattern or a picture. See below. |
+| `stroke` | The line around it. Without `fill` and `stroke` a shape has a thin line. |
+| `opacity` | How much of the fill and the line shows, from 0 to 1. |
+| `shadow` | `true`, or an object with `paint`, `opacity`, `blur`, `distance`, `angle`. |
+| `rotate`, `flip` | A turn clockwise in degrees, with the content; `"horizontal"`, `"vertical"` or `"both"`. |
+| `link` | Where a click leads: a web address, or `"#"` and a label of this document. |
+| `name` | The name Word shows. Lines in a group find the shape by it. |
+| `alt`, `decorative` | A description for those who cannot see the shape, or that it is decoration only. |
+| `align`, `above`, `below`, `wrap`, `x`, `y` and so on | As for a [picture](#pictures). |
+
+A `width` is a length or a share such as `"50%"`. A shape with content is as
+wide as the space and as high as its content needs, unless it says otherwise.
+A share as `height` goes with a drawing that floats and has `"y_from"`
+`"page"` or `"margin"`: with `"width": "100%"`, `"height": "100%"` and both
+measured from the page, a shape covers the paper.
+
+A fill as an object is one of these:
+
+```json
+{ "gradient": "linear", "stops": ["white", { "color": "accent1", "at": "70%" }], "angle": 90 }
+{ "gradient": "radial", "stops": ["white", "red"] }
+{ "pattern": "stripes", "color": "navy", "background": "white" }
+{ "image": "server-room.jpg", "fit": "cover" }
+```
+
+Patterns are `"stripes"`, `"grid"`, `"dots"` and `"checks"`; Word gives them
+their size. A picture covers the shape, or is distorted with
+`"fit": "stretch"`; it cannot be an SVG.
+
+The `path` of a `curve` is a text in the notation of SVG paths
+(`"M 0 0 L 100 50 Z"`), or a list of steps: `{"move": [x, y]}`,
+`{"line": [x, y]}`, `{"quad": [x, y], "control": [x, y]}`,
+`{"cubic": [x, y], "from": [x, y], "to": [x, y]}`, where `from` and `to` are
+the control points at its beginning and its end, and `{"close": true}`
+(`"smooth"` for a way back without a corner). With `"relative": true` the
+points are seen from where the last step ended, and `"control": "auto"` goes
+on from the step before without a corner. `view` is
+the area it was drawn in, such as `[24, 24]` for an icon.
+
+Word has no shapes in notes, and none in the text of another shape; place
+them on top of each other in a group instead. Text in a shape takes no table
+of contents, no notes and no page or column breaks. A heading in a text box
+is listed in the table of contents.
+
+The height of a shape that follows its content is an estimate until Word lays
+the text out, which it does when the file is opened. Programs other than Word
+may show the estimate. A box that is given a `height` keeps it, and text that
+does not fit is cut off there; a box too low for a single line is an error.
+
+### Lines
+
+```json
+{ "type": "line", "length": "3cm", "end": "arrow", "stroke": "1.5pt navy" }
+```
+
+A `line` has a `length` (all the width by default) and an `angle` (0 to the
+right, 90 down), or goes `from` a point `to` another. `start` and `end` say
+what stands at its ends: `"arrow"`, `"triangle"`, `"stealth"`, `"circle"` or
+`"diamond"`. `route` is `"straight"`, `"elbow"` (right angles) or
+`"curved"`. `stroke`, `opacity`, `shadow`, `name`, `alt`, `link` and the
+place are as for shapes.
+
+### Groups
+
+A `group` holds `elements` that Word moves and sizes as one: shapes, lines,
+pictures and groups. The first lies at the back. `x` and `y` are the place of
+each from the top left corner of the group. A line can lead from one
+element to another by their names:
+
+```json
+{
+  "type": "group",
+  "alt": "An order is checked and then sent",
+  "elements": [
+    { "type": "shape", "shape": "rounded", "name": "check", "content": "Check", "width": 100, "height": 40, "fill": "accent1" },
+    { "type": "rect", "name": "send", "content": "Send", "x": 180, "width": 100, "height": 40 },
+    { "type": "line", "from": "check", "to": "send", "end": "triangle" }
+  ]
+}
+```
+
+A line meets an element at the side that faces the other end, or at the one
+it names: `{"shape": "send", "side": "top"}`. The lines are drawn to where
+the elements stand; they do not follow when a shape is moved in Word.
+In a group sizes are lengths, and a shape with content needs a `height`.
+`width` or `height` of the group brings all of it to size; text keeps
+its own. A group also takes `rotate`, `name`, `alt`, `decorative`, `link`,
+`align` and the properties of a floating picture. Groups lie in groups up to
+8 deep.
 
 ### Charts
 
@@ -475,6 +611,7 @@ formula in an existing file is not changed.
 | `ref` | `reference` | `to`, `form`, and text properties. See [References](#references). |
 | `image` | `img`, `picture` | A picture in the line. See [Pictures](#pictures). |
 | `chart` | | A small chart in the line. See [Charts](#charts). |
+| `rect`, `circle`, `shape`, `line`, `group` and the others | | A drawing in the line. See [Shapes and text boxes](#shapes-and-text-boxes). |
 | `math` | `inline_math` | A formula in the line. See [Formulas](#formulas). |
 | `comment` | | Text with a comment in the margin. See [Comments and tracked changes](#comments-and-tracked-changes). |
 | `inserted`, `deleted` | | Text marked as a tracked change. |
@@ -1075,7 +1212,9 @@ Bookmarks, pictures, tracked changes and content controls in a part that is
 written several times get names and numbers of their own in every further
 copy; a field that refers to a bookmark by its name still means the first
 copy. A footnote or a comment cannot be repeated; a part that holds one may
-have one entry.
+have one entry. Charts in repeated parts share the numbers of the first one,
+and the numbers of equations are those of the template until Word updates the
+fields.
 
 Placeholders are not filled in comments and in text that a tracked change
 has deleted: they stay as they are. A placeholder in the code of a field or
@@ -1187,7 +1326,8 @@ do:
 - a file with a chart whose numbers come from another file, or whose workbook
   holds more than numbers: macros, controls, other files, or a connection or
   link to something outside. A chart with a plain workbook of its own is
-  passed on as it is;
+  passed on as it is. Formulas in it may calculate, but call nothing that
+  reaches out of the workbook;
 - a file with an embedded object or a control, or with a link that goes
   anywhere but to a web address (`http`, `https`), an e-mail address, a
   telephone number or a place in the file itself;
@@ -1235,6 +1375,9 @@ quotes and spaces may differ. A part nothing changes stays byte for byte.
 | Pictures placed | 5 000 |
 | Length of a formula; depth of its parts | 100 000 bytes; 40 |
 | Columns of a matrix in a formula | 64 |
+| Pieces of an outline | 5 000 |
+| A side of a drawing | 1584pt (22 inches) |
+| Groups inside one another | 8 |
 | Files handed over | 1 000 |
 | Sections | 1000 |
 | Tables of contents | 16 |
@@ -1291,8 +1434,10 @@ Word document is:
 - Not there, because Word cannot do them as real features: numbers that count
   down, repeated footer rows of a table, a line over the text, gaps between the
   cells of a table.
-- Not there yet: the drawing elements (`rect`, `ellipse`, `line`, `box`,
-  `stack`, `pad`, `grid`), `terms`, `repeat`, and content behind or in front
+- `rect`, `ellipse`, `circle`, `line`, `polygon` and `curve` say the same in
+  both. Here they can float, turn and carry a name, a shadow or a link.
+  `shape`, `textbox` and `group` are only here.
+- Not there yet: `box`, `stack`, `pad`, `grid`, `terms`, `repeat`, and content behind or in front
   of the page (`background`, `foreground`). The paper colour is `fill` in
   `page`, as in Medu, but for the whole document only.
 - A `ref` has no `supplement` of its own: Word shows the caption's own

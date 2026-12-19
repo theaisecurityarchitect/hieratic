@@ -35,7 +35,7 @@ use crate::format::Locale;
 use crate::places::{Places, Step, Story};
 use crate::template::{
     FieldCode, FieldFault, field_codes, rels_of, resolve, safe_address, safe_link_code,
-    usual_prefixes,
+    safe_target, usual_prefixes,
 };
 use crate::xml::{self, Element, Node, XmlLimits};
 use crate::zip::{self, ZipLimits, ZipWriter};
@@ -2238,6 +2238,446 @@ fn content_type(types: &Element, part: &str) -> Option<String> {
         .and_then(said)
 }
 
+/// What the parts of a workbook may point at, by the last word of the kind
+/// of the relationship.
+const WORKBOOK_PARTS: &[&str] = &[
+    "app",
+    "calcchain",
+    "chart",
+    "chartcolorstyle",
+    "chartsheet",
+    "chartstyle",
+    "chartusershapes",
+    "classificationlabels",
+    "comments",
+    "connections",
+    "core",
+    "core-properties",
+    "custom-properties",
+    "customproperty",
+    "customxml",
+    "customxmlprops",
+    "drawing",
+    "extended-properties",
+    "externallink",
+    "externallinkpath",
+    "featurepropertybag",
+    "hyperlink",
+    "image",
+    "metadata",
+    "officedocument",
+    "oleobject",
+    "package",
+    "person",
+    "pivotcachedefinition",
+    "pivotcacherecords",
+    "pivottable",
+    "printersettings",
+    "querytable",
+    "sharedstrings",
+    "sheetmetadata",
+    "slicer",
+    "slicercache",
+    "styles",
+    "table",
+    "tablestyles",
+    "theme",
+    "themeoverride",
+    "threadedcomment",
+    "thumbnail",
+    "timeline",
+    "timelinecache",
+    "vmldrawing",
+    "worksheet",
+];
+
+/// The functions the cells of a workbook may calculate with: those that
+/// only work with numbers and texts of the workbook itself. Sorted.
+const WORKBOOK_FUNCTIONS: &[&str] = &[
+    "ABS",
+    "ACOS",
+    "ACOSH",
+    "ADDRESS",
+    "AGGREGATE",
+    "AND",
+    "ASIN",
+    "ASINH",
+    "ATAN",
+    "ATAN2",
+    "ATANH",
+    "AVEDEV",
+    "AVERAGE",
+    "AVERAGEA",
+    "AVERAGEIF",
+    "AVERAGEIFS",
+    "BYCOL",
+    "BYROW",
+    "CEILING",
+    "CEILING.MATH",
+    "CHAR",
+    "CHOOSE",
+    "CHOOSECOLS",
+    "CHOOSEROWS",
+    "CLEAN",
+    "CODE",
+    "COLUMN",
+    "COLUMNS",
+    "COMBIN",
+    "CONCAT",
+    "CONCATENATE",
+    "CORREL",
+    "COS",
+    "COSH",
+    "COUNT",
+    "COUNTA",
+    "COUNTBLANK",
+    "COUNTIF",
+    "COUNTIFS",
+    "COVAR",
+    "COVARIANCE.P",
+    "COVARIANCE.S",
+    "DATE",
+    "DATEDIF",
+    "DATEVALUE",
+    "DAVERAGE",
+    "DAY",
+    "DAYS",
+    "DAYS360",
+    "DCOUNT",
+    "DEGREES",
+    "DEVSQ",
+    "DGET",
+    "DMAX",
+    "DMIN",
+    "DOLLAR",
+    "DROP",
+    "DSUM",
+    "EDATE",
+    "EOMONTH",
+    "EVEN",
+    "EXACT",
+    "EXP",
+    "EXPAND",
+    "FACT",
+    "FALSE",
+    "FILTER",
+    "FIND",
+    "FIXED",
+    "FLOOR",
+    "FLOOR.MATH",
+    "FORECAST",
+    "FORECAST.LINEAR",
+    "FREQUENCY",
+    "FV",
+    "GCD",
+    "GEOMEAN",
+    "GETPIVOTDATA",
+    "GROWTH",
+    "HARMEAN",
+    "HLOOKUP",
+    "HOUR",
+    "HSTACK",
+    "IF",
+    "IFERROR",
+    "IFNA",
+    "IFS",
+    "INDEX",
+    "INDIRECT",
+    "INT",
+    "INTERCEPT",
+    "IPMT",
+    "IRR",
+    "ISBLANK",
+    "ISERR",
+    "ISERROR",
+    "ISEVEN",
+    "ISLOGICAL",
+    "ISNA",
+    "ISNONTEXT",
+    "ISNUMBER",
+    "ISODD",
+    "ISOWEEKNUM",
+    "ISTEXT",
+    "KURT",
+    "LAMBDA",
+    "LARGE",
+    "LCM",
+    "LEFT",
+    "LEN",
+    "LET",
+    "LINEST",
+    "LN",
+    "LOG",
+    "LOG10",
+    "LOGEST",
+    "LOOKUP",
+    "LOWER",
+    "MATCH",
+    "MAX",
+    "MAXA",
+    "MAXIFS",
+    "MEDIAN",
+    "MID",
+    "MIN",
+    "MINA",
+    "MINIFS",
+    "MINUTE",
+    "MOD",
+    "MODE",
+    "MODE.SNGL",
+    "MONTH",
+    "MROUND",
+    "N",
+    "NA",
+    "NETWORKDAYS",
+    "NETWORKDAYS.INTL",
+    "NORM.DIST",
+    "NORM.INV",
+    "NORM.S.DIST",
+    "NORM.S.INV",
+    "NORMDIST",
+    "NORMINV",
+    "NOT",
+    "NOW",
+    "NPER",
+    "NPV",
+    "ODD",
+    "OFFSET",
+    "OR",
+    "PEARSON",
+    "PERCENTILE",
+    "PERCENTILE.EXC",
+    "PERCENTILE.INC",
+    "PERCENTRANK",
+    "PI",
+    "PMT",
+    "POWER",
+    "PPMT",
+    "PRODUCT",
+    "PROPER",
+    "PV",
+    "QUARTILE",
+    "QUARTILE.EXC",
+    "QUARTILE.INC",
+    "QUOTIENT",
+    "RADIANS",
+    "RAND",
+    "RANDARRAY",
+    "RANDBETWEEN",
+    "RANK",
+    "RANK.AVG",
+    "RANK.EQ",
+    "RATE",
+    "REPLACE",
+    "REPT",
+    "RIGHT",
+    "ROUND",
+    "ROUNDDOWN",
+    "ROUNDUP",
+    "ROW",
+    "ROWS",
+    "RSQ",
+    "SEARCH",
+    "SECOND",
+    "SEQUENCE",
+    "SIGN",
+    "SIN",
+    "SINH",
+    "SKEW",
+    "SLOPE",
+    "SMALL",
+    "SORT",
+    "SORTBY",
+    "SQRT",
+    "STDEV",
+    "STDEV.P",
+    "STDEV.S",
+    "STDEVA",
+    "STDEVP",
+    "STEYX",
+    "SUBSTITUTE",
+    "SUBTOTAL",
+    "SUM",
+    "SUMIF",
+    "SUMIFS",
+    "SUMPRODUCT",
+    "SUMSQ",
+    "SUMX2MY2",
+    "SUMX2PY2",
+    "SUMXMY2",
+    "SWITCH",
+    "T",
+    "TAKE",
+    "TAN",
+    "TANH",
+    "TEXT",
+    "TEXTAFTER",
+    "TEXTBEFORE",
+    "TEXTJOIN",
+    "TEXTSPLIT",
+    "TIME",
+    "TIMEVALUE",
+    "TOCOL",
+    "TODAY",
+    "TOROW",
+    "TRANSPOSE",
+    "TREND",
+    "TRIM",
+    "TRIMMEAN",
+    "TRUE",
+    "TRUNC",
+    "TYPE",
+    "UNICHAR",
+    "UNICODE",
+    "UNIQUE",
+    "UPPER",
+    "VALUE",
+    "VAR",
+    "VAR.P",
+    "VAR.S",
+    "VARA",
+    "VARP",
+    "VLOOKUP",
+    "VSTACK",
+    "WEEKDAY",
+    "WEEKNUM",
+    "WORKDAY",
+    "WORKDAY.INTL",
+    "WRAPCOLS",
+    "WRAPROWS",
+    "XIRR",
+    "XLOOKUP",
+    "XMATCH",
+    "XNPV",
+    "YEAR",
+    "YEARFRAC",
+];
+
+/// The elements of a workbook that hold something to calculate.
+const FORMULA_ELEMENTS: &[&str] = &[
+    "f",
+    "formula",
+    "formula1",
+    "formula2",
+    "definedName",
+    "calculatedColumnFormula",
+    "totalsRowFormula",
+];
+
+/// The first thing a part of a workbook calculates with that is not known
+/// to be harmless. The part may be large, so it is not read into a tree.
+fn odd_formula(text: &str) -> Option<String> {
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at + 1..];
+        // What looks like an element in here is none.
+        for (open, close) in [("!--", "-->"), ("![CDATA[", "]]>")] {
+            if let Some(inner) = rest.strip_prefix(open) {
+                rest = &inner[inner.find(close)? + close.len()..];
+                continue;
+            }
+        }
+        let Some(end) = rest.find('>') else {
+            break;
+        };
+        let tag = &rest[..end];
+        let name = tag
+            .split(|c: char| c.is_ascii_whitespace() || c == '/')
+            .next()
+            .unwrap_or_default();
+        let local = name.rsplit(':').next().unwrap_or(name);
+        if tag.starts_with('/') || tag.ends_with('/') || !FORMULA_ELEMENTS.contains(&local) {
+            continue;
+        }
+        rest = &rest[end + 1..];
+        let close = format!("</{name}");
+        let stop = rest.find(&close).unwrap_or(rest.len());
+        // Read as Excel reads it: without comments, with what signs
+        // written as numbers stand for.
+        let whole = format!("<f>{}</f>", &rest[..stop]);
+        let Ok(element) = xml::parse(&whole, limits()) else {
+            return Some("a formula that cannot be read".into());
+        };
+        if let Some(odd) = odd_call(&element.text()) {
+            return Some(odd);
+        }
+        rest = &rest[stop..];
+    }
+    None
+}
+
+/// The first function of a formula that is not known to be harmless, or a
+/// link to another program ("|").
+fn odd_call(formula: &str) -> Option<String> {
+    let mut word = String::new();
+    let mut chars = formula.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            // Texts and names of sheets.
+            '"' | '\'' => {
+                let quote = c;
+                for inner in chars.by_ref() {
+                    if inner == quote {
+                        break;
+                    }
+                }
+                word.clear();
+            }
+            '|' => return Some("|".into()),
+            '(' => {
+                let name = word.to_ascii_uppercase();
+                let name = name
+                    .trim_start_matches("_XLFN.")
+                    .trim_start_matches("_XLWS.");
+                if !name.is_empty() && WORKBOOK_FUNCTIONS.binary_search(&name).is_err() {
+                    return Some(word);
+                }
+                word.clear();
+            }
+            c if c.is_alphanumeric() || matches!(c, '_' | '.') => word.push(c),
+            // A space may stand between a name and its bracket.
+            c if c.is_whitespace() => {}
+            _ => word.clear(),
+        }
+    }
+    None
+}
+
+/// The relationships a chart names for its workbook.
+fn external_data(files: &BTreeMap<String, Vec<u8>>, rels: &str) -> Vec<String> {
+    let Some(root) = source_of(rels)
+        .and_then(|part| files.get(&part))
+        .filter(|bytes| {
+            bytes
+                .windows(b"externalData".len())
+                .any(|w| w == b"externalData")
+        })
+        .and_then(|bytes| xml::parse_bytes(bytes, limits()).ok())
+    else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut open = vec![&root];
+    while let Some(e) = open.pop() {
+        if e.name.rsplit(':').next() == Some("externalData") {
+            found.extend(
+                e.attrs
+                    .iter()
+                    .filter(|(k, _)| k.rsplit(':').next() == Some("id"))
+                    .map(|(_, v)| v.clone()),
+            );
+        }
+        open.extend(e.elements());
+    }
+    found
+}
+
+/// Whether a part is an archive or a file of older Office programs, by how
+/// it begins.
+fn holds_files(data: &[u8]) -> bool {
+    data.starts_with(b"PK\x03\x04") || data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0])
+}
+
 /// Looks into the workbook of a chart, which Excel opens when somebody
 /// changes the numbers: there must be nothing in it that runs or that is
 /// loaded from elsewhere. `room` is what workbooks may still unpack to.
@@ -2283,6 +2723,23 @@ fn check_workbook(
         }
         let types = lower == "[content_types].xml";
         if !types && !lower.ends_with(".rels") {
+            // What cells calculate may fetch something as well, or send
+            // what stands in the workbook somewhere.
+            if entry.data.contains(&b'<')
+                && !lower.ends_with("sharedstrings.xml")
+                && !["png", "jpeg", "jpg", "gif", "emf", "wmf", "bin"]
+                    .iter()
+                    .any(|e| lower.ends_with(&format!(".{e}")))
+            {
+                let text = std::str::from_utf8(&entry.data)
+                    .map_err(|_| refuse("is not written in UTF-8"))?;
+                if let Some(name) = odd_formula(text) {
+                    return Err(refuse(&format!(
+                        "calculates with \"{}\", which Hieratic does not know as harmless",
+                        shorten(&name)
+                    )));
+                }
+            }
             continue;
         }
         let root = xml::parse_bytes(&entry.data, limits())
@@ -2297,6 +2754,15 @@ fn check_workbook(
                 .any(|w| kind.contains(w))
             {
                 return Err(refuse("holds macros or controls"));
+            }
+            if !types {
+                let last = kind.rsplit('/').next().unwrap_or_default();
+                if !WORKBOOK_PARTS.contains(&last) {
+                    return Err(refuse(&format!(
+                        "holds a part Hieratic does not know ({})",
+                        shorten(last)
+                    )));
+                }
             }
             let outside = e
                 .attr("TargetMode")
@@ -2556,7 +3022,31 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
             }
             !attached
         });
+        for id in external_data(&files, name) {
+            let sound = kept
+                .elements()
+                .filter(|r| r.attr("Id") == Some(id.as_str()))
+                .all(|r| {
+                    r.attr("Type").is_some_and(|t| {
+                        let t = t.to_ascii_lowercase();
+                        t.ends_with("/relationships/package")
+                            || t.ends_with("/relationships/oleobject")
+                    })
+                });
+            if !sound {
+                return Err(one(Trouble::hint(
+                    "a chart of the file takes its numbers from something other than a workbook of its own",
+                    "paste the chart into the file with its data embedded, in Word, then change it",
+                )));
+            }
+        }
         for rel in kept.elements() {
+            if rel
+                .attr("Type")
+                .is_some_and(|t| t.contains(char::is_whitespace))
+            {
+                return Err(one(odd_file()));
+            }
             let external = rel
                 .attr("TargetMode")
                 .is_some_and(|m| m.eq_ignore_ascii_case("external"));
@@ -2582,7 +3072,13 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
                         "paste the chart into the file with its data embedded, in Word, then change it",
                     )));
                 };
-                check_workbook(workbook, &mut workbook_room, bounds.deadline).map_err(one)?;
+                if !holds_files(workbook) {
+                    return Err(one(Trouble::hint(
+                        "the workbook of a chart in the file cannot be read",
+                        "paste the chart into the file with its data embedded, in Word, then change it",
+                    )));
+                }
+                // What is in it is looked at below, with all the others.
                 continue;
             }
             if external
@@ -2604,7 +3100,7 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
                     "store the linked pictures and objects in the file (in Word: break the links), then change it",
                 )));
             }
-            if external && !safe_address(rel.attr("Target").unwrap_or_default()) {
+            if external && !safe_target(rel.attr("Target").unwrap_or_default()) {
                 return Err(one(Trouble::hint(
                     "the file holds a link that goes neither to a web address, an e-mail address nor a telephone number",
                     "remove the link in Word, then change the file",
@@ -2618,6 +3114,18 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
         }
     }
     for (name, bytes) in &files {
+        // A workbook is looked into whether something points at it or not.
+        let kind = content_type(&types, name).unwrap_or_default();
+        if holds_files(bytes) {
+            if kind != WORKBOOK {
+                return Err(one(Trouble::hint(
+                    "the file holds another file that is not the workbook of a chart",
+                    "remove it in Word, then change the file",
+                )));
+            }
+            check_workbook(bytes, &mut workbook_room, bounds.deadline).map_err(one)?;
+            continue;
+        }
         // Every part is looked at, also one that nothing points at, or
         // that is pointed at in a way only Word understands.
         if name.ends_with(".rels") || name == "[Content_Types].xml" {

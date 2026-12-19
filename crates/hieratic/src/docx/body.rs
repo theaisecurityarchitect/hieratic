@@ -19,6 +19,10 @@ use crate::values::{
 };
 use crate::xml::Xml;
 
+mod shapes;
+
+pub use shapes::{WPG, WPS};
+
 /// What surrounds the blocks being written.
 #[derive(Debug, Clone, Default)]
 pub struct BlockCx {
@@ -51,6 +55,22 @@ pub struct BlockCx {
     /// Tab stops for paragraphs that have none of their own, for headers
     /// and footers of sections whose width differs from the document's.
     pub tabs: Option<Vec<crate::model::TabStop>>,
+    /// Whether the last paragraph keeps no space below it: the text of a
+    /// shape, which would not stand in the middle otherwise.
+    pub flush_end: bool,
+}
+
+/// The room of the section being written, in twips.
+#[derive(Debug, Clone, Copy)]
+struct SectionRoom {
+    /// The width of a column.
+    column: i32,
+    /// The width between the margins.
+    text: i32,
+    /// The height between the margins.
+    height: i32,
+    /// The width and the height of the paper.
+    paper: (i32, i32),
 }
 
 /// One entry of a table of contents.
@@ -229,9 +249,10 @@ pub struct Body<'a> {
     pub chart_fault: Option<String>,
     /// Where a picture is in `media`: by the place of its bytes in
     /// memory, which is quick, and by the bytes themselves.
-    /// The width of a column and the height of the text area of the
-    /// section being written, in twips.
-    section: (i32, i32),
+    /// The room of the section being written.
+    section: SectionRoom,
+    /// Whether the paragraph written next keeps no space below it.
+    no_gap: bool,
     // The place of bytes in memory names them only while they are kept:
     // every entry of `media` holds on to its bytes, and the document that
     // holds the rest outlives this writer.
@@ -276,7 +297,7 @@ fn walk<'d>(blocks: &'d [Block], f: &mut impl FnMut(&'d Block)) {
     }
 }
 
-/// Visits the blocks of the notes in a line of text.
+/// Visits the blocks of the notes and the shapes in a line of text.
 fn walk_notes<'d>(items: &'d [Inl], f: &mut impl FnMut(&'d Block)) {
     for item in items {
         match item {
@@ -284,7 +305,26 @@ fn walk_notes<'d>(items: &'d [Inl], f: &mut impl FnMut(&'d Block)) {
             Inl::Link(l) => walk_notes(&l.text.0, f),
             Inl::Comment(c) => walk_notes(&c.text.0, f),
             Inl::Footnote(n) | Inl::Endnote(n) => walk(&n.content.0, f),
+            Inl::Shape(s) => walk(&s.spec.content.0, f),
+            Inl::Group(g) => walk_group(g, f),
             _ => {}
+        }
+    }
+}
+
+/// Visits the blocks in the shapes of a group.
+fn walk_group<'d>(group: &'d crate::shape::Group, f: &mut impl FnMut(&'d Block)) {
+    use crate::shape::Part;
+    // Not by calling itself with ever new kinds of `f`.
+    let mut open = vec![group.spec.elements.0.iter()];
+    while let Some(parts) = open.last_mut() {
+        match parts.next() {
+            Some(Part::Shape(s)) => walk(&s.spec.content.0, f),
+            Some(Part::Group(g)) => open.push(g.spec.elements.0.iter()),
+            Some(Part::Picture(_)) => {}
+            None => {
+                open.pop();
+            }
         }
     }
 }
@@ -563,6 +603,7 @@ impl<'a> Body<'a> {
             chart_fault: None,
             comments: Vec::new(),
             section: section_room(&doc.page),
+            no_gap: false,
             media_by_place: BTreeMap::new(),
             media_by_content: BTreeMap::new(),
             clear_pixel: None,
@@ -1091,12 +1132,24 @@ impl<'a> Body<'a> {
             }
             // Two tables in a row would grow together in Word: a paragraph
             // one point high keeps them apart.
-            if i > 0 && starts_with_table(block) && ends_with_table(&blocks[i - 1]) {
+            // Blocks that write nothing may stand between the two.
+            let table = match block {
+                Block::Table(_) => true,
+                Block::Equation(e, _) => e.pattern().is_some(),
+                _ => false,
+            };
+            if table && x.ends_with("</w:tbl>") {
                 tiny_par(x);
             }
             match block {
-                Block::Par(p) => self.par(x, rels, p, cx, sect),
-                Block::Heading(h) => self.heading(x, rels, h, cx, sect),
+                Block::Par(p) => {
+                    self.no_gap = cx.flush_end && i + 1 == count;
+                    self.par(x, rels, p, cx, sect);
+                }
+                Block::Heading(h) => {
+                    self.no_gap = cx.flush_end && i + 1 == count;
+                    self.heading(x, rels, h, cx, sect);
+                }
                 Block::List(l) => self.list(x, rels, block, &l.items, cx),
                 Block::Enum(e) => self.list(x, rels, block, &e.items, cx),
                 Block::Table(t) => {
@@ -1240,6 +1293,9 @@ impl<'a> Body<'a> {
             par.tight.get_or_insert(false);
             par.below.get_or_insert(gap);
             par.above.get_or_insert(Size(Length::ZERO));
+        }
+        if std::mem::take(&mut self.no_gap) {
+            par.below.get_or_insert(Size(Length::ZERO));
         }
         if self.page_break {
             par.page_break_before = Some(true);
@@ -1539,7 +1595,9 @@ impl<'a> Body<'a> {
             Block::List(l) if !l.marker.0.is_empty() => l.marker.0.clone(),
             _ => cx.markers.clone(),
         };
-        for item in items {
+        let count = items.len();
+        for (i, item) in items.iter().enumerate() {
+            let last = cx.flush_end && i + 1 == count;
             let inner = BlockCx {
                 style: Some(style.clone()),
                 text: list_text.clone(),
@@ -1553,8 +1611,10 @@ impl<'a> Body<'a> {
                 sticky: cx.sticky,
                 markers: markers.clone(),
                 tabs: None,
+                flush_end: last,
             };
             let mut blocks = item.0.as_slice();
+            self.no_gap = last && blocks.len() <= 1;
             // The first paragraph carries the marker. An item that starts
             // with something else gets an empty paragraph for it.
             match blocks.first() {
@@ -1708,6 +1768,8 @@ impl<'a> Body<'a> {
                 Inl::Ref(r) => self.reference(x, r, base, extra),
                 Inl::Image(p) => self.picture(x, rels, p),
                 Inl::Chart(c) => self.chart(x, rels, c),
+                Inl::Shape(s) => self.shape(x, rels, s),
+                Inl::Group(g) => self.group(x, rels, g),
                 Inl::Math(m, formula) => {
                     let props = formula_props(base, m.size, m.color);
                     Formulas::new(x, &props, m.font.as_ref(), false, theme).write(&formula.body);
@@ -1947,7 +2009,7 @@ impl<'a> Body<'a> {
         let cx = BlockCx {
             style: Some(text_style.to_owned()),
             // A note is as wide as the column its mark stands in.
-            avail: self.section.0,
+            avail: self.section.column,
             note_size: Some(
                 self.doc
                     .styles
@@ -2033,94 +2095,52 @@ impl<'a> Body<'a> {
 
     /// Writes a picture: in the line, or floating with text around it.
     fn picture(&mut self, x: &mut Xml, rels: &mut Rels, p: &crate::model::Picture) {
-        use crate::model::ImageFit;
-        use crate::picture::Format;
-        const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
-        const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
         let image = &p.image;
-        // What is cut off, as shares of the picture.
-        let crop = image.crop.as_ref().map_or([0.0; 4], |c| {
-            [
-                c.left / 100.0,
-                c.top / 100.0,
-                c.right / 100.0,
-                c.bottom / 100.0,
-            ]
-        });
-        let (natural_w, natural_h) = p.info.size_pt();
-        let own_w = (natural_w * (1.0 - crop[0] - crop[2])).max(0.01);
-        let own_h = (natural_h * (1.0 - crop[1] - crop[3])).max(0.01);
         let avail = f64::from(self.avail.max(20)) / 20.0;
-        let page_height = f64::from(self.section.1.max(720)) / 20.0;
-        let wanted_w = match image.width {
-            Some(Width::Fixed(l)) => Some(l.0),
-            Some(Width::Ratio(r)) => Some(avail * r),
-            _ => None,
-        };
-        let wanted_h = image.height.map(|h| h.0.0);
-        let mut src = crop;
-        let (w, h) = match (wanted_w, wanted_h) {
-            (None, None) => {
-                // Its own size, made smaller if it does not fit.
-                let scale = (avail / own_w).min(page_height / own_h).min(1.0);
-                (own_w * scale, own_h * scale)
-            }
-            (Some(w), None) => (w, w * own_h / own_w),
-            (None, Some(h)) => (h * own_w / own_h, h),
-            (Some(w), Some(h)) => match image.fit.unwrap_or(ImageFit::Cover) {
-                ImageFit::Stretch => (w, h),
-                ImageFit::Contain => {
-                    let scale = (w / own_w).min(h / own_h);
-                    (own_w * scale, own_h * scale)
-                }
-                ImageFit::Cover => {
-                    // Cut off evenly what does not fit the shape.
-                    let (shape, own) = (w / h, own_w / own_h);
-                    if own > shape {
-                        let cut = (1.0 - crop[0] - crop[2]) * (1.0 - shape / own) / 2.0;
-                        src[0] += cut;
-                        src[2] += cut;
-                    } else {
-                        let cut = (1.0 - crop[1] - crop[3]) * (1.0 - own / shape) / 2.0;
-                        src[1] += cut;
-                        src[3] += cut;
-                    }
-                    (w, h)
-                }
-            },
-        };
-        // Word takes drawings from next to nothing up to 22 inches. A
-        // picture that is larger is made smaller as a whole, so that it
-        // keeps its shape.
-        let scale = (1584.0 / w.max(h)).min(1.0);
-        let (w, h) = (w * scale, h * scale);
-        let emu = |pt: f64| ((pt.clamp(0.75, 1584.0)) * 12700.0).round() as i64;
-        let (cx, cy) = (emu(w), emu(h));
-        // Sixty-thousandths of a degree, as Word counts: rounded first, so
-        // that next to a full turn is no turn.
-        let turn = ((image.rotate.unwrap_or(0.0) * 60_000.0).round() as i64).rem_euclid(21_600_000)
-            as f64
-            / 60_000.0;
-        let line = match &image.stroke {
-            Stroke::Line(l) => Some(l),
-            _ => None,
-        };
+        let page_height = f64::from(self.section.height) / 20.0;
+        let ((w, h), src) = p.size(avail, page_height);
         // The line lies half outside the picture.
-        let grow = line.map_or(0, |l| {
-            (f64::from(l.eighths()) / 8.0 * 12700.0 / 2.0).round() as i64
-        });
-        // The size Word is told is that of the picture before it is
-        // turned. Word itself lays a picture that is turned onto its side
-        // out as high as it was wide; whatever of the turned picture
-        // reaches beyond that is named as room around it.
-        let (sin, cos) = turn.to_radians().sin_cos();
-        let on_its_side = (45.0..135.0).contains(&(turn % 180.0));
-        let (laid_w, laid_h) = if on_its_side { (h, w) } else { (w, h) };
-        let over_w = (((w * cos).abs() + (h * sin).abs() - laid_w) / 2.0).max(0.0);
-        let over_h = (((w * sin).abs() + (h * cos).abs() - laid_h) / 2.0).max(0.0);
-        let room = |over: f64| (grow + (over * 12700.0).round() as i64).to_string();
-        let (room_w, room_h) = (room(over_w), room(over_h));
+        let grow = shapes::reach(line_of(&image.stroke), false);
+        let (room_w, room_h) = shapes::room_around((w, h), shapes::turn_of(image.rotate), grow);
+        let id = self.id().to_string();
+        let name = format!("Picture {id}");
+        let link = self.leads_to(rels, image.link.as_ref());
+        let outer = drawing_start(
+            x,
+            &image.place,
+            &Frame {
+                id: &id,
+                name: &name,
+                alt: image.alt.as_deref().unwrap_or(""),
+                decorative: image.decorative,
+                link: link.as_deref(),
+                size: (Length::pt(w).emu(), Length::pt(h).emu()),
+                room: (&room_w, &room_h),
+                keeps_shape: true,
+                needs: None,
+                hull: None,
+            },
+        );
+        x.open("a:graphic", &[("xmlns:a", A)]);
+        x.open("a:graphicData", &[("uri", PIC)]);
+        self.picture_body(x, rels, p, &id, shapes::ALONE, ((w, h), src));
+        x.close("a:graphicData").close("a:graphic");
+        drawing_end(x, outer, false);
+    }
 
+    /// Writes the picture itself: its file, what is cut off, its line.
+    fn picture_body(
+        &mut self,
+        x: &mut Xml,
+        rels: &mut Rels,
+        p: &crate::model::Picture,
+        id: &str,
+        at: shapes::At,
+        ((w, h), mut src): crate::model::Cut,
+    ) {
+        use crate::picture::Format;
+        let image = &p.image;
+        let name = format!("Picture {id}");
         // The files: an SVG goes in next to a bitmap for older programs.
         let (main, svg) = if p.info.format == Format::Svg {
             let bitmap = match &p.fallback {
@@ -2138,26 +2158,21 @@ impl<'a> Body<'a> {
             (self.media(rels, &p.data, p.info.format), None)
         };
 
-        let id = self.id().to_string();
-        let name = format!("Picture {id}");
-        let outer = drawing_start(
-            x,
-            &image.place,
-            &Frame {
-                id: &id,
+        x.open("pic:pic", &[("xmlns:pic", PIC)]);
+        x.open("pic:nvPicPr", &[]);
+        if at.in_group {
+            let link = self.leads_to(rels, image.link.as_ref());
+            let own = Said {
+                id,
                 name: &name,
                 alt: image.alt.as_deref().unwrap_or(""),
                 decorative: image.decorative,
-                size: (cx, cy),
-                room: (&room_w, &room_h),
-                keeps_shape: true,
-            },
-        );
-        x.open("a:graphic", &[("xmlns:a", A)]);
-        x.open("a:graphicData", &[("uri", PIC)]);
-        x.open("pic:pic", &[("xmlns:pic", PIC)]);
-        x.open("pic:nvPicPr", &[]);
-        x.empty("pic:cNvPr", &[("id", &id), ("name", &name)]);
+                link: link.as_deref(),
+            };
+            said(x, "pic:cNvPr", &own);
+        } else {
+            x.empty("pic:cNvPr", &[("id", id), ("name", &name)]);
+        }
         x.empty("pic:cNvPicPr", &[]);
         x.close("pic:nvPicPr");
         x.open("pic:blipFill", &[]);
@@ -2232,42 +2247,26 @@ impl<'a> Body<'a> {
             .close("a:stretch");
         x.close("pic:blipFill");
         x.open("pic:spPr", &[]);
-        let turned = ((turn * 60_000.0).round() as i64).to_string();
-        if turn == 0.0 {
+        let turn = shapes::turn_of(image.rotate).to_string();
+        if turn == "0" {
             x.open("a:xfrm", &[]);
         } else {
-            x.open("a:xfrm", &[("rot", &turned)]);
+            x.open("a:xfrm", &[("rot", &turn)]);
         }
-        x.empty("a:off", &[("x", "0"), ("y", "0")]);
-        x.empty("a:ext", &[("cx", &cx.to_string()), ("cy", &cy.to_string())]);
+        x.empty(
+            "a:off",
+            &[("x", &at.x.to_string()), ("y", &at.y.to_string())],
+        );
+        let emu = |pt: f64| Length::pt(pt).emu().to_string();
+        x.empty("a:ext", &[("cx", &emu(w)), ("cy", &emu(h))]);
         x.close("a:xfrm");
         x.open("a:prstGeom", &[("prst", "rect")])
             .empty("a:avLst", &[])
             .close("a:prstGeom");
-        if let Some(l) = line {
-            let width = (i64::from(l.eighths()) * 12700 / 8).to_string();
-            let color = l
-                .paint
-                .map_or_else(|| "000000".to_owned(), |c| c.hex_string(&self.doc.theme));
-            x.open("a:ln", &[("w", &width)]);
-            x.open("a:solidFill", &[]);
-            x.empty("a:srgbClr", &[("val", &color)]);
-            x.close("a:solidFill");
-            let dash = match l.dash {
-                crate::values::Dash::Dotted => Some("sysDot"),
-                crate::values::Dash::Dashed => Some("dash"),
-                crate::values::Dash::DashDotted => Some("dashDot"),
-                _ => None,
-            };
-            if let Some(dash) = dash {
-                x.empty("a:prstDash", &[("val", dash)]);
-            }
-            x.close("a:ln");
+        if let Some(line) = line_of(&image.stroke) {
+            shapes::outline(x, Some(line), 1.0, [crate::shape::Tip::None; 2]);
         }
-        x.close("pic:spPr");
-        x.close("pic:pic").close("a:graphicData").close("a:graphic");
-        x.close(outer);
-        x.close("w:drawing").close("w:r");
+        x.close("pic:spPr").close("pic:pic");
     }
 
     /// Writes a chart: in the line, or floating with text around it.
@@ -2291,7 +2290,7 @@ impl<'a> Body<'a> {
             false,
         );
         let avail = f64::from(self.avail.max(20)) / 20.0;
-        let (w, h) = c.extent(avail, f64::from(self.section.1.max(720)) / 20.0);
+        let (w, h) = c.extent(avail, f64::from(self.section.height) / 20.0);
         let emu = |pt: f64| (pt * 12700.0).round() as i64;
         let id = self.id().to_string();
         let outer = drawing_start(
@@ -2302,17 +2301,19 @@ impl<'a> Body<'a> {
                 name: &format!("Chart {id}"),
                 alt: &c.description(lang),
                 decorative: false,
+                link: None,
                 size: (emu(w), emu(h)),
                 room: ("0", "0"),
                 keeps_shape: false,
+                needs: None,
+                hull: None,
             },
         );
         x.open("a:graphic", &[("xmlns:a", A)]);
         x.open("a:graphicData", &[("uri", GRAPHIC_URI)]);
         x.empty("c:chart", &[("xmlns:c", GRAPHIC_URI), ("r:id", &part)]);
         x.close("a:graphicData").close("a:graphic");
-        x.close(outer);
-        x.close("w:drawing").close("w:r");
+        drawing_end(x, outer, false);
     }
 
     /// Writes an equation. Returns whether it ends in a table: an equation
@@ -2565,6 +2566,17 @@ impl<'a> Body<'a> {
             Self::bookmark_end(x, id);
         }
         x.close("w:p");
+    }
+
+    /// The relationship of where something drawn leads. A label without a
+    /// bookmark leads nowhere.
+    fn leads_to(&self, rels: &mut Rels, link: Option<&crate::model::LinkTo>) -> Option<String> {
+        let to = &link?.0;
+        let target = match to.strip_prefix('#') {
+            Some(label) => format!("#{}", self.bookmarks.get(label)?),
+            None => to.clone(),
+        };
+        Some(rels.add(rel::HYPERLINK, &target, true))
     }
 
     fn link(&mut self, x: &mut Xml, rels: &mut Rels, link: &Link, base: &TextProps) {
@@ -2975,6 +2987,7 @@ impl<'a> Body<'a> {
                             tight: false,
                             markers: Vec::new(),
                             tabs: None,
+                            flush_end: false,
                         };
                         let breaks = (self.page_break, self.col_break);
                         self.page_break = false;
@@ -3037,6 +3050,7 @@ fn keep_in_line(x: &mut Xml, items: &[Inl]) {
             Inl::Math(..) => Some(true),
             Inl::Text(t) if t.trim().is_empty() => Some(found),
             Inl::Span(s) => alone(&s.text.0).map(|f| found || f),
+            Inl::Link(l) => alone(&l.text.0).map(|f| found || f),
             _ => None,
         })
     }
@@ -3053,43 +3067,6 @@ fn formula_props(base: &TextProps, size: Option<Size>, color: Option<Color>) -> 
         color,
         ..TextProps::default()
     })
-}
-
-/// Whether what a block writes first is a table.
-fn starts_with_table(block: &Block) -> bool {
-    match block {
-        Block::Table(_) => true,
-        Block::Equation(e, _) => e.pattern().is_some(),
-        Block::Figure(g) => {
-            let above = (g.caption.is_some() || g.number_format().is_some()) && g.caption_above();
-            !above && g.content.0.first().is_some_and(starts_with_table)
-        }
-        Block::Section(s) => s.content.0.first().is_some_and(starts_with_table),
-        Block::Quote(q) => q.content.0.first().is_some_and(starts_with_table),
-        _ => false,
-    }
-}
-
-/// Whether what a block writes last is a table.
-fn ends_with_table(block: &Block) -> bool {
-    let ends_in = |items: &[crate::model::Item]| {
-        items
-            .last()
-            .and_then(|i| i.0.last())
-            .is_some_and(ends_with_table)
-    };
-    match block {
-        Block::Table(_) => true,
-        Block::Equation(e, _) => e.pattern().is_some(),
-        Block::Figure(g) => !caption_below(g) && g.content.0.last().is_some_and(ends_with_table),
-        Block::Section(s) => s.content.0.last().is_some_and(ends_with_table),
-        Block::List(l) => ends_in(&l.items),
-        Block::Enum(e) => ends_in(&e.items),
-        Block::Quote(q) => {
-            q.attribution.is_none() && q.content.0.last().is_some_and(ends_with_table)
-        }
-        _ => false,
-    }
 }
 
 /// An empty paragraph one point high.
@@ -3307,31 +3284,121 @@ pub fn field(
 
 /// The width of a column and the height of the text area of a page setup,
 /// in twips.
+/// The namespace of pictures.
+const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+
+/// The line, if there is one.
+fn line_of(stroke: &Stroke) -> Option<&crate::values::Line> {
+    match stroke {
+        Stroke::Line(l) => Some(l),
+        _ => None,
+    }
+}
+
 /// The DrawingML namespace.
 const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
-/// What the frame around a picture or a chart says.
+/// What something drawn says about itself.
+struct Said<'a> {
+    id: &'a str,
+    name: &'a str,
+    alt: &'a str,
+    decorative: bool,
+    /// The relationship of where a click leads.
+    link: Option<&'a str>,
+}
+
+/// Writes what something drawn says about itself.
+fn said(x: &mut Xml, tag: &str, s: &Said) {
+    let mut attrs = vec![("id", s.id), ("name", s.name)];
+    if !s.alt.is_empty() && !s.decorative {
+        attrs.push(("descr", s.alt));
+    }
+    if s.link.is_none() && !s.decorative {
+        x.empty(tag, &attrs);
+        return;
+    }
+    x.open(tag, &attrs);
+    if let Some(link) = s.link {
+        x.empty("a:hlinkClick", &[("xmlns:a", A), ("r:id", link)]);
+    }
+    if s.decorative {
+        // Passed over by screen readers.
+        x.open("a:extLst", &[("xmlns:a", A)]);
+        x.open(
+            "a:ext",
+            &[("uri", "{C183D7F6-B498-43B3-948B-1728B52AA6E4}")],
+        );
+        x.empty(
+            "adec:decorative",
+            &[
+                (
+                    "xmlns:adec",
+                    "http://schemas.microsoft.com/office/drawing/2017/decorative",
+                ),
+                ("val", "1"),
+            ],
+        );
+        x.close("a:ext").close("a:extLst");
+    }
+    x.close(tag);
+}
+
+impl<'a> Frame<'a> {
+    fn said(&self) -> Said<'a> {
+        Said {
+            id: self.id,
+            name: self.name,
+            alt: self.alt,
+            decorative: self.decorative,
+            link: self.link,
+        }
+    }
+}
+
+/// What the frame around something drawn says.
 struct Frame<'a> {
     id: &'a str,
     name: &'a str,
     alt: &'a str,
     decorative: bool,
+    /// The relationship of where a click leads.
+    link: Option<&'a str>,
     /// The width and the height in EMU.
     size: (i64, i64),
     /// The room around it across and down, in EMU.
     room: (&'a str, &'a str),
     /// Whether it keeps its shape when it is made larger or smaller by hand.
     keeps_shape: bool,
+    /// What a program has to know to show it, if that is not told by the
+    /// file format itself. Others pass it over.
+    needs: Option<&'a str>,
+    /// The outline text keeps to if it stands close, in shares of the size.
+    hull: Option<&'a [(f64, f64)]>,
+}
+
+/// Closes what [`drawing_start`] opened.
+fn drawing_end(x: &mut Xml, outer: &str, needs: bool) {
+    x.close(outer).close("w:drawing");
+    if needs {
+        x.close("mc:Choice").close("mc:AlternateContent");
+    }
+    x.close("w:r");
 }
 
 /// Opens the run and the drawing that hold a picture or a chart, and says
 /// where it stands. Gives the element to close before `w:drawing`.
 fn drawing_start(x: &mut Xml, place: &crate::model::Floating, f: &Frame) -> &'static str {
     use crate::model::{Place, Wrap, WrapSide, XFrom, YFrom};
-    let (id, name) = (f.id, f.name);
+    let id = f.id;
     let floats = place.floats();
     let outer = if floats { "wp:anchor" } else { "wp:inline" };
-    x.open("w:r", &[]).open("w:drawing", &[]);
+    x.open("w:r", &[]);
+    if let Some(needs) = f.needs {
+        x.open("mc:AlternateContent", &[]);
+        x.open("mc:Choice", &[("Requires", needs)]);
+    }
+    x.open("w:drawing", &[]);
     if floats {
         let wrap = place.wrap.unwrap_or(Wrap::Square);
         let gap = place.distance.map(|d| d.0.emu().clamp(0, 20_116_800));
@@ -3417,17 +3484,16 @@ fn drawing_start(x: &mut Xml, place: &crate::model::Floating, f: &Frame) -> &'st
                 x.empty("wp:wrapSquare", &[("wrapText", text)]);
             }
             Wrap::Tight => {
-                // The outline of the picture: its box.
+                // The outline: its box, if nothing else is known.
                 x.open("wp:wrapTight", &[("wrapText", text)]);
                 x.open("wp:wrapPolygon", &[("edited", "0")]);
-                x.empty("wp:start", &[("x", "0"), ("y", "0")]);
-                for (px, py) in [
-                    ("0", "21600"),
-                    ("21600", "21600"),
-                    ("21600", "0"),
-                    ("0", "0"),
-                ] {
-                    x.empty("wp:lineTo", &[("x", px), ("y", py)]);
+                let around = f
+                    .hull
+                    .unwrap_or(&[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]);
+                for (i, (px, py)) in around.iter().chain(around.first()).enumerate() {
+                    let at = |v: f64| ((v * 21_600.0).round() as i64).to_string();
+                    let name = if i == 0 { "wp:start" } else { "wp:lineTo" };
+                    x.empty(name, &[("x", &at(*px)), ("y", &at(*py))]);
                 }
                 x.close("wp:wrapPolygon").close("wp:wrapTight");
             }
@@ -3462,31 +3528,7 @@ fn drawing_start(x: &mut Xml, place: &crate::model::Floating, f: &Frame) -> &'st
             ],
         );
     }
-    let alt = f.alt;
-    if f.decorative {
-        // Passed over by screen readers.
-        x.open("wp:docPr", &[("id", id), ("name", name)]);
-        x.open("a:extLst", &[("xmlns:a", A)]);
-        x.open(
-            "a:ext",
-            &[("uri", "{C183D7F6-B498-43B3-948B-1728B52AA6E4}")],
-        );
-        x.empty(
-            "adec:decorative",
-            &[
-                (
-                    "xmlns:adec",
-                    "http://schemas.microsoft.com/office/drawing/2017/decorative",
-                ),
-                ("val", "1"),
-            ],
-        );
-        x.close("a:ext").close("a:extLst").close("wp:docPr");
-    } else if alt.is_empty() {
-        x.empty("wp:docPr", &[("id", id), ("name", name)]);
-    } else {
-        x.empty("wp:docPr", &[("id", id), ("name", name), ("descr", alt)]);
-    }
+    said(x, "wp:docPr", &f.said());
     if f.keeps_shape {
         x.open("wp:cNvGraphicFramePr", &[]);
         x.empty(
@@ -3531,18 +3573,23 @@ pub fn template_links(
         .collect()
 }
 
-fn section_room(setup: &PageSetup) -> (i32, i32) {
+fn section_room(setup: &PageSetup) -> SectionRoom {
     let m = setup.margins();
-    (
-        setup.column_width(),
-        (setup.size().1 - m.top - m.bottom).max(720),
-    )
+    let paper = setup.size();
+    SectionRoom {
+        column: setup.column_width(),
+        text: setup.text_width(),
+        height: (paper.1 - m.top - m.bottom).max(720),
+        paper,
+    }
 }
 
 /// Whether a paragraph is nothing but the anchor of a floating picture.
 fn is_anchor(p: &Par) -> bool {
     matches!(p.text.0.as_slice(), [Inl::Image(picture)] if picture.image.place.floats())
         || matches!(p.text.0.as_slice(), [Inl::Chart(chart)] if chart.place.floats())
+        || matches!(p.text.0.as_slice(), [Inl::Shape(shape)] if shape.spec.place.floats())
+        || matches!(p.text.0.as_slice(), [Inl::Group(group)] if group.spec.place.floats())
 }
 
 /// Stands for the number of a watermark shape until the header it is in

@@ -63,7 +63,7 @@ pub fn parse(tex: &str) -> Result<Formula> {
             .unwrap_or(Math::Row(Vec::new()))
     } else {
         let aligned = rows.iter().any(|row| row.len() > 1);
-        Math::Table(lines(rows, extra, aligned))
+        Math::Table(Box::new(lines(rows, extra, aligned)))
     };
     let words = words(&body);
     Ok(Formula { body, words })
@@ -1118,7 +1118,7 @@ impl Parser {
                     return self.unclosed("a brace");
                 }
                 self.at += 1;
-                Math::Table(lines(cells.rows, cells.extra, false))
+                Math::Table(Box::new(lines(cells.rows, cells.extra, false)))
             }
             "begin" => self.environment()?,
             "phantom" => Math::Phantom(boxed(self.argument(name)?), true, true),
@@ -1295,10 +1295,10 @@ impl Parser {
         }
         match name {
             "aligned" | "align" | "align*" | "alignedat" | "split" => {
-                return Ok(Math::Table(Table {
+                return Ok(Math::Table(Box::new(Table {
                     on_line,
                     ..lines(rows, extra, true)
-                }));
+                })));
             }
             "gathered" | "gather" | "gather*" | "equation" | "equation*" => {
                 if rows.iter().any(|row| row.len() > 1) {
@@ -1307,10 +1307,10 @@ impl Parser {
                         "use \"aligned\"",
                     );
                 }
-                return Ok(Math::Table(Table {
+                return Ok(Math::Table(Box::new(Table {
                     on_line,
                     ..lines(rows, extra, false)
-                }));
+                })));
             }
             _ => {}
         }
@@ -1334,7 +1334,7 @@ impl Parser {
                 align.len()
             ));
         }
-        Ok(Math::Table(Table {
+        Ok(Math::Table(Box::new(Table {
             rows,
             align,
             vertical,
@@ -1349,7 +1349,7 @@ impl Parser {
             },
             open,
             close,
-        }))
+        })))
     }
 }
 

@@ -69,6 +69,10 @@ pub struct Cx {
     pub tocs: usize,
     /// Whether a footnote or an endnote is being read.
     pub in_note: bool,
+    /// Whether the text of a shape is being read.
+    pub in_shape: bool,
+    /// How many groups of drawings are open.
+    pub in_group: usize,
     /// Where each section stands in the content: its index, or `None` if
     /// the content is the section itself.
     pub section_places: Vec<Option<usize>>,
@@ -148,6 +152,8 @@ impl Cx {
             sections: 0,
             tocs: 0,
             in_note: false,
+            in_shape: false,
+            in_group: 0,
             section_places: Vec::new(),
             style_names: BTreeMap::new(),
             labels: BTreeMap::new(),
@@ -550,6 +556,11 @@ pub trait Decode: Sized {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self>;
     /// The JSON Schema of the accepted values.
     fn schema(defs: &mut Defs) -> Value;
+    /// The JSON Schema of the accepted values as an entry of an array,
+    /// where `null` may stand for nothing.
+    fn item_schema(defs: &mut Defs) -> Value {
+        Self::schema(defs)
+    }
 }
 
 /// A type declared with [`object!`]: a JSON object with known keys.
@@ -960,6 +971,10 @@ impl<T: Decode> Decode for Option<T> {
     fn schema(defs: &mut Defs) -> Value {
         T::schema(defs)
     }
+
+    fn item_schema(defs: &mut Defs) -> Value {
+        json!({ "anyOf": [T::schema(defs), { "type": "null" }] })
+    }
 }
 
 impl<T: Decode> Decode for Vec<T> {
@@ -978,7 +993,7 @@ impl<T: Decode> Decode for Vec<T> {
     }
 
     fn schema(defs: &mut Defs) -> Value {
-        json!({ "type": "array", "items": T::schema(defs) })
+        json!({ "type": "array", "items": T::item_schema(defs) })
     }
 }
 

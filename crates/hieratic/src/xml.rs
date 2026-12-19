@@ -129,6 +129,11 @@ impl Xml {
         self
     }
 
+    /// Whether what was written last is this.
+    pub fn ends_with(&self, tail: &str) -> bool {
+        self.buf.ends_with(tail)
+    }
+
     /// Whether nothing was written.
     pub fn is_empty(&self) -> bool {
         self.buf.is_empty()

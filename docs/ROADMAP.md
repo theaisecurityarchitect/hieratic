@@ -28,7 +28,8 @@ exported to PDF by Word, and the pages looked at.
 - [x] Alignment, indents, spacing, tabs with leaders, borders, shading, keeping together, widow control
 - [x] Headings with numbering in several levels; bulleted, numbered and mixed lists with restarts
 - [x] Code blocks, quotes, dividers
-- [ ] Text boxes, drop caps
+- [x] Text boxes, in the text and floating
+- [ ] Drop caps
 - [ ] Fonts embedded in the document
 
 ## 3. Page
@@ -44,9 +45,9 @@ exported to PDF by Word, and the pages looked at.
 - [x] Tables: widths, merged cells, repeated headers, borders, shading, alignment, nested tables
 - [x] Pictures (PNG, JPEG, GIF, BMP): in the line and floating, wrapping, sizing, cropping, turning, a frame, alternative text and decorative pictures; handed over by the caller or carried in the JSON
 - [x] SVG with a bitmap for older programs; only elements that draw are let through, and nothing that points outside the file (the bitmap is supplied by the caller; Hieratic does not draw SVG itself)
-- [ ] Pictures linked to an address; pictures as the fill of shapes
+- [x] Pictures linked to an address; pictures as the fill of shapes
 - [x] Charts that can be edited, with their data embedded: columns, bars, lines, areas, pies, rings, dots, circles, radar; forms combined, a second axis, trend lines; in the line and floating (through `kheru-ooxml`)
-- [ ] Shapes and groups
+- [x] Shapes, lines and arrows, outlines of one's own, gradients and patterns; groups with lines that lead from one element to another
 - [x] Bookmarks and links, inside the document and to the web
 - [x] Footnotes and endnotes with their numbering, restart and place; notes of several blocks
 - [x] Figures with captions that Word numbers; cross-references to headings, figures and any labelled element, by number, text or page
