@@ -4727,8 +4727,22 @@ fn field_code(f: &crate::model::Field, doc: &Document) -> (String, String, bool)
             let found = info.custom.iter().find(|(k, _)| k.to_lowercase() == lower);
             let (name, shown) = found.map_or((name, String::new()), |(k, v)| (k, v.shown()));
             (format!("DOCPROPERTY \"{name}\""), shown, false)
-        } // Built-in heading styles can be named by their level, in any
-          // language of Word.
+        }
+        N::Merge => {
+            // These were checked too.
+            let column = f.column.as_deref().unwrap_or_default();
+            let mut code = format!("MERGEFIELD \"{column}\"");
+            for (switch, text) in [("\\b", &f.before), ("\\f", &f.after)] {
+                if let Some(text) = text.as_ref().filter(|t| !t.is_empty()) {
+                    code.push_str(&format!(" {switch} \"{text}\""));
+                }
+            }
+            (code, format!("«{column}»"), false)
+        }
+        N::MergeRecord => ("MERGEREC".into(), "«1»".into(), false),
+        N::NextRecord => ("NEXT".into(), String::new(), false),
+        // Built-in heading styles can be named by their level, in any
+        // language of Word.
     }
 }
 

@@ -3863,6 +3863,36 @@ pub fn edit(
             images: Vec::new(),
         };
         let mut seen = false;
+        // Where the data has values for the mail merge fields of the file,
+        // they are filled as well. A file that has nothing else is told
+        // what is missing.
+        let mut columns = Vec::new();
+        for story in &stories[..live] {
+            crate::merge::columns(&story.root, &mut columns);
+        }
+        let known = columns
+            .iter()
+            .any(|c| crate::merge::name_for(c, fill.data).is_some());
+        if known
+            || !columns.is_empty() && drawn.is_empty() && !stories[..live].iter().any(|s| s.braces)
+        {
+            seen = true;
+            for story in stories.iter_mut().take(live) {
+                let mut found = Vec::new();
+                story.braces |= crate::merge::open(&mut story.root, fill.data, &mut found);
+                for trouble in found {
+                    filler.trouble(trouble);
+                }
+                let mut left = Vec::new();
+                crate::merge::codes(&story.root, &mut left);
+                if filler.troubles.is_empty() && !left.is_empty() {
+                    filler.trouble(Trouble::hint(
+                        format!("the mail merge field \"{}\" is put together in a way that cannot be filled", shorten(&left[0])),
+                        "write a placeholder in its place, in Word",
+                    ));
+                }
+            }
+        }
         for story in stories.iter_mut().take(live) {
             if !story.braces || filler.stopped {
                 continue;

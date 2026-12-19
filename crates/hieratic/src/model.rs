@@ -986,6 +986,12 @@ keyword! {
         Section = "section",
         /// A property of the document's own, from "custom" in "info". Named by "property".
         Property = "property",
+        /// A column of the list that Word's mail merge is run with. Named by "column".
+        Merge = "merge" | "merge_field",
+        /// The number of the letter of a mail merge.
+        MergeRecord = "merge_record",
+        /// Nothing: what follows is for the next row of the list, as on a sheet of labels.
+        NextRecord = "next_record",
     }
 }
 
@@ -1002,10 +1008,16 @@ impl FieldName {
 object! {
     /// A field: text that Word works out, and keeps up to date.
     pub struct Field {
-        /// What the field shows: date, time, created, saved, printed, author, title, subject, keywords, company, file_name, section_pages, section or property.
+        /// What the field shows: date, time, created, saved, printed, author, title, subject, keywords, company, file_name, section_pages, section, property, merge, merge_record or next_record.
         pub name: Option<FieldName>,
         /// For "property": the name of the property, as it stands in "custom" of "info".
         pub property: Option<String>,
+        /// For "merge": the name of the column, as it stands in the list.
+        pub column: Option<String>,
+        /// For "merge": text in front of the value, left out where the value is empty.
+        pub before: Option<String>,
+        /// For "merge": text behind the value, left out where the value is empty.
+        pub after: Option<String>,
         /// For dates and times: the picture, as in Word, for example "d MMMM yyyy" or "HH:mm".
         pub format: Option<String>,
     }
@@ -1634,6 +1646,37 @@ impl Field {
                 );
             }),
             (None, false) => {}
+        }
+        if name == FieldName::Merge && self.column.is_none() {
+            cx.error_hint(
+                "the field does not say which column it shows",
+                "add \"column\" with the name of a column of the list",
+            );
+        }
+        for (key, value) in [
+            ("column", &self.column),
+            ("before", &self.before),
+            ("after", &self.after),
+        ] {
+            let Some(value) = value else { continue };
+            cx.key(key, |cx| {
+                if name != FieldName::Merge {
+                    cx.error_hint(
+                        format!("only the field \"merge\" has \"{key}\""),
+                        &format!("remove \"{key}\", or write \"name\": \"merge\""),
+                    );
+                } else if value.trim().is_empty() && key == "column"
+                    || value.chars().count() > 200
+                    || value
+                        .chars()
+                        .any(|c| c.is_control() || hidden_sign(c) || "\"\\“”„{}".contains(c))
+                {
+                    cx.error(
+                        "this is a text of 1 to 200 characters without quotes, braces and backslashes: it stands in the code of the field",
+                        None,
+                    );
+                }
+            });
         }
         if let Some(format) = &self.format {
             cx.key("format", |cx| {

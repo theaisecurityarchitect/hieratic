@@ -3842,6 +3842,10 @@ pub(crate) fn describe<'t>(
             stack.extend(inner);
         }
     }
+    let mut columns = Vec::new();
+    for story in stories {
+        crate::merge::columns(&story.root, &mut columns);
+    }
     for tag in drawn {
         if placeholders.len() < LISTED && !placeholders.contains(tag) {
             placeholders.push(tag.clone());
@@ -3860,6 +3864,10 @@ pub(crate) fn describe<'t>(
     out.insert("bookmarks".into(), Value::Array(bookmarks));
     out.insert("controls".into(), Value::Array(controls));
     out.insert("placeholders".into(), json!(placeholders));
+    if !columns.is_empty() {
+        columns.truncate(LISTED);
+        out.insert("merge_fields".into(), json!(columns));
+    }
     let (tracked, all) = crate::revision::describe(stories, LISTED);
     out.insert("tracked_changes".into(), Value::Array(tracked));
     if all > LISTED {

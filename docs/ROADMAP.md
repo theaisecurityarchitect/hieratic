@@ -68,7 +68,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Content controls around blocks, also with fixed text around places to fill in; parts and table rows the reader can repeat; controls bound to data that the document carries as XML; the words of empty controls in the language of the document
 - [x] Document properties
 - [x] Custom properties, and a field that shows one
-- [ ] Mail merge fields
+- [x] Mail merge fields, written for Word and filled in existing files
 
 ## 6. Templates and existing files
 - [x] Company templates: start from a given DOCX or DOTX and use its styles, theme, fonts, lists, page setup, headers and footers with their pictures

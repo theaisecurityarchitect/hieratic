@@ -40,6 +40,7 @@ pub mod index;
 pub mod literature;
 mod lock;
 pub mod math;
+mod merge;
 pub mod model;
 pub mod numbering;
 pub mod picture;

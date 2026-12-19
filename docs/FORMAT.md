@@ -814,6 +814,8 @@ to date.
 | `file_name` | The name of the file. |
 | `section`, `section_pages` | The number of the section, and how many pages it has. |
 | `property` | A property of the document's own: `{"type": "field", "name": "property", "property": "Project"}`. The property must stand in `custom` of `info`. |
+| `merge` | A column of the list Word's mail merge is run with: `{"type": "field", "name": "merge", "column": "Last Name"}`. `before` and `after` are texts around the value that go if it is empty. |
+| `merge_record`, `next_record` | The number of the letter in a mail merge; and the step to the next row of the list, as on a sheet of labels. |
 
 Dates and times take a `format` in Word's own notation, such as
 `"d MMMM yyyy"` or `"yyyy-MM-dd HH:mm"`.
@@ -1684,6 +1686,15 @@ with copies in a repeated part that now show different texts, the control
 goes on without the stored value, and keeps its text. A control that shows
 its prompt is an empty one: a text put into it is stored, and the prompt
 never is.
+
+**Mail merge fields** of a file are filled by `fill` as well, if the data has
+a value for at least one of them: `Last_Name` or `last_name` stands for the
+column "Last Name", and `item.price` for a value of a repeated part. Then all
+of them must be there. The texts in front and behind that Word leaves out with
+an empty value are known; other looks, address blocks, and fields inside an
+`IF` field are named as problems. If the data knows none of them and the file
+has placeholders too, the fields stay for Word. `inspect` lists the columns as
+`merge_fields`.
 
 ### Other pictures
 
