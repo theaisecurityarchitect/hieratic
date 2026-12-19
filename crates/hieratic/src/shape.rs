@@ -745,7 +745,7 @@ pub(crate) fn check_name(name: Option<&str>, cx: &mut Cx) {
 }
 
 /// Checks what shapes, lines and groups say about themselves.
-fn check_look(
+pub(crate) fn check_look(
     name: Option<&str>,
     alt: Option<&str>,
     decorative: bool,
@@ -775,7 +775,12 @@ fn check_look(
 }
 
 /// Checks the width and the height of something drawn.
-fn check_size(width: Option<Width>, height: Option<Width>, place: &Floating, cx: &mut Cx) {
+pub(crate) fn check_size(
+    width: Option<Width>,
+    height: Option<Width>,
+    place: &Floating,
+    cx: &mut Cx,
+) {
     let in_group = cx.in_group > 0;
     for (key, v) in [("width", width), ("height", height)] {
         let message = match v {
@@ -836,7 +841,7 @@ pub fn shape_schema(tag: &str, defs: &mut Defs) -> Value {
 }
 
 /// Whether drawings can stand here: not in notes, and not in each other.
-fn stands_here(what: &str, cx: &mut Cx) -> bool {
+pub(crate) fn stands_here(what: &str, cx: &mut Cx) -> bool {
     if cx.in_note {
         cx.error_hint(
             format!("a {what} cannot stand in a note"),

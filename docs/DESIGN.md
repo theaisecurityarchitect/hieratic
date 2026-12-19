@@ -20,6 +20,10 @@ Decisions that hold until there is a good reason to change them.
    formula reads the same in both; what becomes of it in Word is our own.
    So are the reading of sources and the citation styles (`src/bib`), with
    their tests: the same works give the same texts in both.
+   Diagrams are read and laid out by Iteru, which hands over a scene of
+   shapes and texts; `src/diagram.rs` turns it into the shapes every document
+   can have. Iteru is pinned like the others and built without its font for
+   formulas, which would take 1.3 MB.
 5. **Never execute or write macros.**
 6. **New content in an old file is a document first.** It is written by the
    same code as any document, with the file as its template, and then taken

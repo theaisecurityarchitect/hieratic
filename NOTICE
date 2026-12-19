@@ -1,0 +1,13 @@
+Hieratic
+Copyright the Hieratic authors. Licensed under MIT or Apache-2.0.
+
+Diagrams are read and laid out by Iteru, a sister project. The program
+therefore contains two fonts, which it measures text with and never writes
+into a document:
+
+- Liberation Sans 2.1.5, regular and bold, Copyright (c) 2010 Google
+  Corporation, (c) 2012 Red Hat, Inc., with Reserved Font Name Liberation,
+  under the SIL Open Font License 1.1. The licence is in Iteru in
+  crates/iteru/fonts/LICENSE-LiberationFonts.txt.
+
+What else Iteru builds on is said in its own NOTICE.

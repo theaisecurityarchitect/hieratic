@@ -42,8 +42,9 @@ impl DataLimits {
             max_bytes: self.max_bytes,
             max_work: self.max_work,
             deadline,
-            // The sources of a bibliography have kinds of their own.
-            typed: vec!["sources".into()],
+            // The sources of a bibliography have kinds of their own, and so
+            // have the parts of a diagram.
+            typed: vec!["sources".into(), "source".into()],
             ..medu_template::Limits::default()
         }
     }
@@ -91,6 +92,9 @@ pub fn expand(
             })
         }),
         every: Some(&|at| at.key == "tex"),
+        // Braces draw a shape in the notation of Mermaid. A text that is one
+        // placeholder and nothing else is filled in all the same.
+        raw: Some(&|at| at.key == "source" && at.kind == Some("diagram")),
         ..medu_template::Rules::default()
     };
     medu_template::expand_by(doc, data, &limits.shared(deadline), rules)

@@ -743,6 +743,51 @@ Word has no charts in notes, so they are refused there, and so they are in
 headers and footers. A chart holds up to 255 series, 4000 labels and 20 000
 values; each value counts as an element of the document.
 
+### Diagrams
+
+A `diagram` is written in the notation of Mermaid and becomes shapes in Word:
+each box can be clicked on and changed, and nothing is a picture. Iteru, the
+sister project for diagrams, reads and lays it out.
+
+```json
+{"type": "diagram",
+ "source": "flowchart LR\n  A[Order] --> B{In stock?}\n  B -->|yes| C[Ship]\n  B -->|no| D[Order goods]",
+ "alt": "An order is checked and shipped, or the goods are ordered first."}
+```
+
+| Property | Meaning |
+| --- | --- |
+| `source` | The notation of Mermaid, with `\n` between the lines, or an object in the JSON of Iteru. Flowcharts, sequences, classes, states, entities, plans (`gantt`), mind maps, pies, timelines and the other kinds of Mermaid are known. |
+| `width`, `height` | By default the letters are as large as those of the text around, and the diagram is made smaller if it does not fit. With both it is made as large as fits into them; it is never bent. |
+| `alt` | A description. Without one it is what the source says with `accTitle` and `accDescr`. |
+| `name`, `decorative`, `align`, `above`, `below` | As for a [picture](#pictures). |
+| `wrap`, `x`, `y` and so on | A diagram can float like a picture. |
+
+It stands as a block, in a line of text, in a cell, a figure, a list and a
+header. Word takes no shapes in notes and in the text of other shapes, so it is
+refused there; nor does a `group` hold one.
+
+- The colours are those of the [theme](#the-document), unless the source names a
+  `theme` of its own. Colours the source names itself stay as they are. Full
+  colours follow when the theme is changed in Word; pale fills, which are mixed
+  from them, do not. Letters of the diagram's own choice are dark or light,
+  whichever reads better on what lies behind them.
+- A mistake in the source is reported with its line and column. So is a diagram
+  so wide that its letters would be smaller than 4.5pt on the widest page of the
+  document: let it run the other way (`TB` in place of `LR`), or split it. With a
+  `width` or a `height` it is drawn all the same. In a narrow cell the letters
+  get as small as the cell makes them.
+- Connections are lines. They do not follow when a box is moved in Word, but
+  everything moves as one as long as the group is not taken apart.
+- A formula in a text is shown as plain words. Icons are `cloud`, `database`,
+  `disk`, `internet`, `server` and those that Iteru knows besides; one it does
+  not know is an error.
+- Links keep the rules of all [links](#inline-elements). Calls of scripts in the
+  source do nothing.
+- The source is not searched for [placeholders](#data), because `{{…}}` draws a
+  hexagon there. Only a source that is one placeholder and nothing else,
+  `"source": "{{plan}}"`, is taken from the data.
+
 ### Formulas
 
 Formulas are written in the notation of LaTeX, as in Medu. `math` is a
@@ -2118,6 +2163,7 @@ it ends the protection, see [The document](#the-document).
 | Columns of a matrix in a formula | 64 |
 | Works of a bibliography; works in one citation | 20 000; 1 000 |
 | Pieces of an outline | 5 000 |
+| Shapes and lines of text of one diagram; each counts as an element | 10 000 |
 | A side of a drawing | 1584pt (22 inches) |
 | Groups inside one another | 8 |
 | Files handed over | 1 000 |
@@ -2196,6 +2242,7 @@ Word document is:
 - An `image` may be BMP or SVG here and WebP there, because that is what
   Word and PDF can hold. It has no `scaling`. Only here it can float
   (`wrap`, `x`, `y`), be cut (`crop`), turned and framed.
+- A `diagram` is the same as in Kheru, the sibling for slides.
 - A `chart` says the same in both. Only here are `"bubble"` and `"radar"`,
   forms combined in one chart, a second axis, trend lines, and the axis may
   begin elsewhere than at zero (`min`) also for columns.

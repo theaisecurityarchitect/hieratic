@@ -51,7 +51,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Pictures linked to an address; pictures as the fill of shapes
 - [x] Charts that can be edited, with their data embedded: columns, bars, lines, areas, pies, rings, dots, circles, radar; forms combined, a second axis, trend lines; in the line and floating (through `kheru-ooxml`)
 - [x] Shapes, lines and arrows, outlines of one's own, gradients and patterns; groups with lines that lead from one element to another
-- [ ] Diagrams in the notation of Mermaid as shapes that can be changed in Word: the element `diagram` with `source`, as in Kheru, drawn by Iteru
+- [x] Diagrams in the notation of Mermaid as shapes that can be changed in Word: the element `diagram` with `source`, as in Kheru, drawn by Iteru; all its kinds looked at in Word
 - [x] Bookmarks and links, inside the document and to the web
 - [x] Footnotes and endnotes with their numbering, restart and place; notes of several blocks
 - [x] Figures with captions that Word numbers; cross-references to headings, figures and any labelled element, by number, text or page

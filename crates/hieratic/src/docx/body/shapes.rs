@@ -565,6 +565,25 @@ impl Body<'_> {
         drawing_end(x, outer, true);
     }
 
+    /// Writes a diagram, as a group of shapes.
+    pub(super) fn diagram(&mut self, x: &mut Xml, rels: &mut Rels, d: &crate::diagram::Diagram) {
+        let room = self.room(&d.spec.place);
+        let template = self.doc.template().and_then(|t| t.styles.as_ref());
+        let (size, _, font) = self.styles.letters("Normal", template);
+        let font = font.or_else(|| self.doc.theme.body_font.as_ref().map(|f| f.0.clone()));
+        // A line of text is left for its caption.
+        let height = f64::from(self.section.height) / 20.0 - 40.0;
+        let group = d.shapes(
+            &self.doc.theme,
+            (room.width, height.max(100.0)),
+            size.unwrap_or(11.0),
+            font.as_deref().unwrap_or("Calibri"),
+        );
+        if let Some(group) = group {
+            self.group(x, rels, &group);
+        }
+    }
+
     /// Writes where a group stands and what is in it.
     fn group_body(&mut self, x: &mut Xml, rels: &mut Rels, g: &Group, at: At, size: (f64, f64)) {
         let (corner, own) = g.area;

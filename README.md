@@ -51,7 +51,7 @@ let docx: Vec<u8> = hieratic::render(json, &hieratic::Options::default())?;
 - [The format](docs/FORMAT.md): every element and property.
 - [Examples](examples): a business letter, a contract, a report, a study
   with footnotes, figures and cross-references, a data sheet with pictures,
-  charts of every form, formulas, shapes, and a page that shows the text and page
+  charts of every form, diagrams, formulas, shapes, and a page that shows the text and page
   features.
 - [Design](docs/DESIGN.md) and [roadmap](docs/ROADMAP.md).
 
@@ -60,7 +60,8 @@ let docx: Vec<u8> = hieratic::render(json, &hieratic::Options::default())?;
 Text, styles, lists, tables, sections, headers and footers, links, tables of
 contents, footnotes and endnotes, fields, figures with captions,
 cross-references, lists of figures, pictures, charts with their data,
-formulas, shapes, text boxes and groups work and are checked in Word.
+formulas, shapes, text boxes, groups, and diagrams in the notation of Mermaid
+that stay shapes work and are checked in Word.
 So do watermarks, comments, tracked changes, places to fill in, and writing
 into a company template (a DOCX or DOTX whose styles, headers and footers are
 taken over), data filled into a document (placeholders, calculating,
@@ -71,3 +72,11 @@ bookmark, a content control, a row of a table, a paragraph), with `inspect`
 to see what a file holds. `accessibility` reports what keeps people from
 reading a Word file who do not see well. What works and what is still to come
 is ticked in the [roadmap](docs/ROADMAP.md).
+
+## What the program contains of others
+
+Diagrams are measured with Liberation Sans 2.1.5 (Copyright (c) 2010 Google
+Corporation, (c) 2012 Red Hat, Inc., with Reserved Font Name Liberation, under
+the SIL Open Font License 1.1), which comes with Iteru and takes 0.8 MB of the
+program. It is not put into the Word files. Whoever passes the program on adds
+the licence of the font; [NOTICE](NOTICE) says where it is.

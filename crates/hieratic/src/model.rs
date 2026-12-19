@@ -857,6 +857,8 @@ pub enum Inl {
     Image(Box<Picture>),
     /// A chart.
     Chart(Box<crate::chart::Chart>),
+    /// A diagram.
+    Diagram(Box<crate::diagram::Diagram>),
     /// A shape, a line or a box of text.
     Shape(Box<crate::shape::Shape>),
     /// Shapes, lines and pictures that belong together.
@@ -914,6 +916,7 @@ impl Inline {
                     | Inl::RunningHeading(_)
                     | Inl::Image(_)
                     | Inl::Chart(_)
+                    | Inl::Diagram(_)
                     | Inl::Shape(_)
                     | Inl::Group(_)
                     | Inl::Ref(_) => {}
@@ -2683,6 +2686,10 @@ const INLINE_ONLY: &[(&str, &str)] = &[
     ("cite", "A citation of works of the bibliography."),
     ("image", "A picture."),
     ("chart", "A chart that stays a chart in Word."),
+    (
+        "diagram",
+        "A diagram in the notation of Mermaid, whose shapes can be changed in Word.",
+    ),
     ("math", "A formula in a line of text."),
     ("comment", "Text with a comment in the margin."),
     (
@@ -2729,6 +2736,10 @@ const BLOCK_ELEMENTS: &[(&str, &str)] = &[
     ("figure", "Content with a numbered caption."),
     ("image", "A picture."),
     ("chart", "A chart that stays a chart in Word."),
+    (
+        "diagram",
+        "A diagram in the notation of Mermaid, whose shapes can be changed in Word.",
+    ),
     ("equation", "A formula on a line of its own."),
     (
         "control",
@@ -2942,6 +2953,9 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
         }
         "image" => decode_image(map, cx, false).map(|(p, _)| Inl::Image(Box::new(p))),
         "chart" => crate::chart::decode_chart(map, cx, false).map(|(c, _)| Inl::Chart(Box::new(c))),
+        "diagram" => {
+            crate::diagram::decode_diagram(map, cx, false).map(|(d, _)| Inl::Diagram(Box::new(d)))
+        }
         "group" => crate::shape::decode_group(map, cx, false).map(|(g, _)| Inl::Group(Box::new(g))),
         shape if crate::shape::is_drawn(shape) => {
             crate::shape::decode_shape(shape, map, cx, false).map(|(s, _)| Inl::Shape(Box::new(s)))
@@ -3174,6 +3188,7 @@ impl Decode for Inline {
                     "cite" => crate::literature::Cite::schema(defs),
                     "image" => Image::schema(defs),
                     "chart" => crate::chart::Chart::schema(defs),
+                    "diagram" => crate::diagram::diagram_schema(defs),
                     "math" => InlineMath::schema(defs),
                     "comment" => Comment::schema(defs),
                     "inserted" | "deleted" => Change::schema(defs),
@@ -5710,6 +5725,14 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                 ..Par::default()
             })
         }
+        "diagram" => {
+            let (diagram, par) = crate::diagram::decode_diagram(map, cx, true)?;
+            Block::Par(Par {
+                text: Inline(vec![Inl::Diagram(Box::new(diagram))]),
+                par,
+                ..Par::default()
+            })
+        }
         "chart" => {
             let (chart, par) = crate::chart::decode_chart(map, cx, true)?;
             Block::Par(Par {
@@ -5888,6 +5911,7 @@ fn block_schema(defs: &mut Defs) -> Value {
                 "control" => crate::control::BlockControl::schema(defs),
                 "inserted" | "deleted" => crate::track::BlockChange::schema(defs),
                 "chart" => crate::chart::Chart::schema(defs),
+                "diagram" => crate::diagram::diagram_schema(defs),
                 _ => Empty::schema(defs),
             };
             options.push(element_schema(tag, doc, body));
@@ -7987,6 +8011,7 @@ impl Document {
         cx.key("styles", |cx| doc.check_styles(cx));
         cx.key("content", |cx| doc.check_sections(cx));
         cx.check_refs();
+        doc.draw_diagrams(cx);
         // A field names a property that the document has.
         for (path, name) in std::mem::take(&mut cx.property_fields) {
             let lower = name.to_lowercase();
@@ -8041,6 +8066,29 @@ impl Document {
             );
         }
         Some(doc)
+    }
+
+    /// Draws the diagrams in the colours of the theme.
+    fn draw_diagrams(&self, cx: &mut Cx) {
+        let sections = self.content.0.iter().filter_map(|b| match b {
+            Block::Section(s) => Some(self.page.merged(&s.page).text_width()),
+            _ => None,
+        });
+        // New content for a file stands in its pages and cells.
+        let pieces = self.derived.pieces.iter();
+        let places = pieces.map(|(_, r)| r.cell.unwrap_or_else(|| r.page.text_width()));
+        let widest =
+            sections
+                .chain(places)
+                .max()
+                .unwrap_or(0)
+                .max(if self.derived.pieces.is_empty() {
+                    self.page.text_width()
+                } else {
+                    0
+                });
+        let size = self.props.size.map_or(11.0, |s| s.0.0);
+        crate::diagram::settle(&self.theme, f64::from(widest) / 20.0, size, cx);
     }
 
     /// Reads the works and writes the citations and the list.
@@ -8165,6 +8213,7 @@ impl Document {
             let end = new.content.0.len();
             new.derived.pieces.push((end, ground.room(step)));
         }
+        new.draw_diagrams(cx);
         if !map.contains_key("edit") || !cx.is_ok() {
             return None;
         }

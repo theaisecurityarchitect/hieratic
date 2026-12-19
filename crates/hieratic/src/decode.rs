@@ -137,6 +137,8 @@ pub struct Cx {
     pub in_tracked: Option<bool>,
     /// The controls that are bound to data.
     pub binds: crate::control::Binds,
+    /// The diagrams that are drawn when the theme is known.
+    pub diagrams: Vec<crate::diagram::Waiting>,
 }
 
 /// A picture that was found: its bytes and what was read from them.
@@ -206,6 +208,7 @@ impl Cx {
             data_limits: crate::data::DataLimits::default(),
             max_output: 128 << 20,
             binds: crate::control::Binds::default(),
+            diagrams: Vec::new(),
             pictures: Pictures {
                 max_bytes: 32 << 20,
                 max_side: 20_000,

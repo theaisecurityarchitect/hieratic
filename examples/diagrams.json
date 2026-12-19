@@ -1,0 +1,92 @@
+{
+  "hieratic": 1,
+  "info": {
+    "title": "Diagrams in Word"
+  },
+  "lang": "en-GB",
+  "content": [
+    {
+      "type": "paragraph",
+      "style": "title",
+      "text": "Diagrams in Word"
+    },
+    "Every diagram here is written as a few lines of text. In Word it is a group of shapes: click on a box to change its words, its colour or its place.",
+    {
+      "type": "heading",
+      "text": "How an order goes"
+    },
+    {
+      "type": "figure",
+      "label": "way",
+      "caption": "The way of an order",
+      "content": {
+        "type": "diagram",
+        "alt": "An order is checked. If the goods are in stock they are packed and shipped, otherwise they are ordered first.",
+        "source": "flowchart LR\n  A[Order arrives] --> B{In stock?}\n  B -->|yes| C[Pack]\n  B -->|no| D[Order goods]\n  D --> C\n  C --> E([Ship])"
+      }
+    },
+    [
+      "As ",
+      {
+        "type": "ref",
+        "to": "way"
+      },
+      " shows, only missing goods take longer."
+    ],
+    {
+      "type": "heading",
+      "text": "Who talks to whom"
+    },
+    {
+      "type": "diagram",
+      "align": "center",
+      "alt": "The customer orders in the shop, which charges the card at the bank and confirms.",
+      "source": "sequenceDiagram\n  autonumber\n  actor C as Customer\n  participant S as Shop\n  participant B as Bank\n  C->>S: Order\n  S->>B: Charge card\n  Note over B: Checks the limit\n  B-->>S: Paid\n  S-->>C: Confirmation"
+    },
+    {
+      "type": "heading",
+      "text": "When it is done",
+      "page_break_before": true
+    },
+    {
+      "type": "diagram",
+      "alt": "The plan: design in January, building until March, opening on 1 April.",
+      "source": "gantt\n  dateFormat YYYY-MM-DD\n  axisFormat %d/%m\n  section Design\n  Sketches :done, a, 2027-01-04, 14d\n  Drawings :b, after a, 14d\n  section Building\n  Walls :active, c, after b, 30d\n  Shelves :d, after c, 14d\n  section Opening\n  Open :milestone, 2027-04-01, 0d"
+    },
+    {
+      "type": "heading",
+      "text": "What belongs together"
+    },
+    {
+      "type": "diagram",
+      "align": "center",
+      "alt": "A customer places orders; an order holds items.",
+      "source": "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ ITEM : holds\n  CUSTOMER {\n    string name\n    string email\n  }\n  ORDER {\n    int number PK\n    date day\n  }\n  ITEM {\n    string article\n    int amount\n  }"
+    },
+    {
+      "type": "table",
+      "header": [
+        [
+          "State",
+          "Meaning"
+        ]
+      ],
+      "columns": [
+        "6cm",
+        "1fr"
+      ],
+      "rows": [
+        [
+          [
+            {
+              "type": "diagram",
+              "alt": "Open leads to paid",
+              "source": "stateDiagram-v2\n  direction LR\n  Open --> Paid"
+            }
+          ],
+          "A diagram also stands in a cell, as large as the cell allows."
+        ]
+      ]
+    }
+  ]
+}

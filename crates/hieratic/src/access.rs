@@ -155,7 +155,7 @@ fn light(color: &str) -> Option<f64> {
     Some(0.2126 * part(0)? + 0.7152 * part(2)? + 0.0722 * part(4)?)
 }
 
-fn contrast(a: &str, b: &str) -> Option<f64> {
+pub(crate) fn contrast(a: &str, b: &str) -> Option<f64> {
     let (a, b) = (light(a)?, light(b)?);
     Some((a.max(b) + 0.05) / (a.min(b) + 0.05))
 }

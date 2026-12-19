@@ -24,6 +24,11 @@ miniz_oxide = { version = "0.9", default-features = false, features = ["with-all
 # The shared layer of the sibling project Kheru, of which only the charts are
 # used here. Pinned to one commit, taken from the copy on this machine.
 kheru-ooxml = { version = "0.0.1", git = "file://~/Projekte/kheru", rev = "149b49388a354f073dec9071ae4327d877f8637b" }
+# Reads and lays out diagrams; the sibling project for Mermaid. Pinned to one
+# commit, taken from the copy on this machine. The font for formulas, 1.3 MB,
+# is left out; Liberation Sans (SIL Open Font License 1.1, 0.8 MB) is part of
+# it, to measure text with.
+iteru = { version = "0.0.1", git = "file://~/Projekte/iteru", rev = "23b5c63f0bd37b220f072768788e187ff4342c39", default-features = false }
 # SHA-512 in pure Rust, for the password that ends a protection.
 sha2 = { version = "0.11", default-features = false }
 

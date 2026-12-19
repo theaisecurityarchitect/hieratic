@@ -31,6 +31,7 @@ pub mod control;
 pub mod curve;
 pub mod data;
 pub mod decode;
+pub mod diagram;
 pub mod docx;
 pub mod edit;
 mod formfield;

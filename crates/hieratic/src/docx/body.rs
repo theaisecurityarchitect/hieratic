@@ -2346,6 +2346,7 @@ impl<'a> Body<'a> {
                 Inl::Ref(r) => self.reference(x, r, base, extra),
                 Inl::Image(p) => self.picture(x, rels, p),
                 Inl::Chart(c) => self.chart(x, rels, c),
+                Inl::Diagram(d) => self.diagram(x, rels, d),
                 Inl::Shape(s) => self.shape(x, rels, s),
                 Inl::Group(g) => self.group(x, rels, g),
                 Inl::Math(m, formula) => {
@@ -4834,6 +4835,7 @@ fn styled_list(style: &crate::model::Style, id: &str) -> Abstract {
 fn is_anchor(p: &Par) -> bool {
     matches!(p.text.0.as_slice(), [Inl::Image(picture)] if picture.image.place.floats())
         || matches!(p.text.0.as_slice(), [Inl::Chart(chart)] if chart.place.floats())
+        || matches!(p.text.0.as_slice(), [Inl::Diagram(d)] if d.spec.place.floats())
         || matches!(p.text.0.as_slice(), [Inl::Shape(shape)] if shape.spec.place.floats())
         || matches!(p.text.0.as_slice(), [Inl::Group(group)] if group.spec.place.floats())
 }
