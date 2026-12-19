@@ -218,6 +218,8 @@ const ORDERS: &[(&str, &[&str])] = &[
         &[
             "w:ins",
             "w:del",
+            "w:moveFrom",
+            "w:moveTo",
             "w:rStyle",
             "w:rFonts",
             "w:b",
@@ -280,6 +282,7 @@ const ORDERS: &[(&str, &[&str])] = &[
             "w:tblLook",
             "w:tblCaption",
             "w:tblDescription",
+            "w:tblPrChange",
         ],
     ),
     (
@@ -298,6 +301,10 @@ const ORDERS: &[(&str, &[&str])] = &[
             "w:tcFitText",
             "w:vAlign",
             "w:hideMark",
+            "w:cellIns",
+            "w:cellDel",
+            "w:cellMerge",
+            "w:tcPrChange",
         ],
     ),
     (

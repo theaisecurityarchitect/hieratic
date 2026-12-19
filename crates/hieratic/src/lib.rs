@@ -36,6 +36,7 @@ pub mod model;
 pub mod numbering;
 pub mod picture;
 pub mod places;
+pub mod revision;
 pub mod shape;
 mod strict;
 pub mod template;

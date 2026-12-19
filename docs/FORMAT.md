@@ -77,7 +77,7 @@ hieratic check minutes.json          # lists what is wrong, writes nothing
 | `styles` | Styles by name, see [Styles](#styles). |
 | `footnotes`, `endnotes` | How the notes are numbered and where they stand, see [Notes](#notes). |
 | `protect` | What readers may still do: `"read_only"`, `"comments"`, `"tracked_changes"` or `"forms"`. It carries no password: it keeps a reader from changing the document by accident, and anyone can switch it off in Word. It is not a way to keep something secret or unchanged. |
-| `track_changes` | `true` makes Word track every change made from now on. |
+| `track_changes` | `true` makes Word track every change made from now on. With `edit`, the changes of the request themselves are shown as tracked, see [Changes shown as tracked](#changes-shown-as-tracked). |
 | `template` | A Word file to write the document into, see [Templates](#templates). |
 | `data`, `let`, `components` | Values for placeholders, values calculated from them, and pieces to use many times, see [Data](#data). |
 | `edit`, `changes` | In place of `content`: an existing Word file and what to change in it, see [Changing a file](#changing-a-file). |
@@ -1482,8 +1482,8 @@ This request fills it in and changes the closing:
 as it is: parts of the file that nothing changes are copied byte for byte,
 and in the others only the text that is named changes. Besides `edit` and
 `changes` the request holds only [data](#data) (`data`, `let`,
-`components`), `lang`, which says how numbers and dates are written, and
-`styles` for [new content](#new-content). A template (`.dotx`) that is changed
+`components`), `lang`, which says how numbers and dates are written,
+`styles` for [new content](#new-content), and `track_changes`. A template (`.dotx`) that is changed
 becomes a document (`.docx`).
 
 | In a change | Meaning |
@@ -1496,6 +1496,7 @@ becomes a document (`.docx`).
 | `block`, with `text` or `remove` | New text for a paragraph, or a paragraph or table taken out. |
 | `add`, `after` | New paragraphs. |
 | `content`, with `after`, `block`, `bookmark` or `control` | [New content](#new-content): headings, lists, tables, pictures, charts and so on, as in a new document. |
+| `accept`, `reject` | `true` [accepts or rejects](#accepting-and-rejecting) the tracked changes of the file. |
 
 A change says one thing: it names one place and what to do there. After the
 placeholders are filled, the changes are made in the order they stand in, so
@@ -1600,7 +1601,8 @@ exchanged at up to 200 000 places.
 `hieratic inspect offer.docx` (in the library: `inspect`) prints what a file
 holds, as JSON: its paragraphs and tables with their numbers and the start
 of their text, the rows of its tables, its bookmarks, its content controls
-with their kind and choices, and its placeholders. A program reads this
+with their kind and choices, its tracked changes with their authors, and its
+placeholders. A program reads this
 before it writes its changes.
 
 **Numbers** of blocks, tables and rows count from 1 in the file as it was
@@ -1630,7 +1632,7 @@ what is in the way. Use `replace` to exchange only the words.
 | `table`, `row`, `remove` | Takes the row out. A table keeps at least one row; cells that were joined with a cell of the row downwards stay joined, and keep its text. |
 | `table`, `add`, `after_row` | New rows, each a list of texts. They go behind row `after_row`, at the start with 0, and at the end without it, and look like the row they follow; behind a heading row, like the row below it. Rows added behind the same row stand in the order of the changes. Where cells are joined downwards over the place, they are joined over the new row too, and its text for them is `null`. |
 | `block`, `text` | Gives a paragraph a new text. A table is changed through its rows. |
-| `block`, `remove` | Takes a paragraph or a table out. A paragraph that ends a section, or that keeps two tables apart, or that holds only a part of a field (as the first and the last line of a table of contents do), stays: give it an empty text instead. |
+| `block`, `remove` | Takes a paragraph or a table out. A paragraph that ends a section, or that keeps two tables apart, or that holds only a part of a field or of the text a comment is about (as the first and the last line of a table of contents do), stays: give it an empty text instead. |
 | `add`, `after` | New paragraphs: texts, or `{"text": …, "like": n}`. They go behind block `after`, at the start with 0, and at the end without it. A new paragraph looks like the paragraph it follows, or like block `like`: a heading is added by naming a heading. |
 
 The list in `add` may be empty, as it can come from data, and a number may
@@ -1645,8 +1647,7 @@ page does), is not changed. A date control takes the text as it is given;
 Not yet: other pictures in place of those of the file; changing the numbers
 or the text of charts (a placeholder in a chart or a diagram is an error,
 since it would stay visible); changing headers
-and footers by number; the old form fields of Word; changes that Word shows
-as tracked.
+and footers by number; the old form fields of Word.
 
 ### New content
 
@@ -1699,6 +1700,53 @@ content, since they are about the whole file; nor can a field that shows a
 property of the file. A reference reaches labels in the new content of the
 same request, not bookmarks of the file. A table of contents that the file has
 shows a new heading when it is updated in Word.
+
+### Changes shown as tracked
+
+```json
+{"hieratic": 1, "edit": "offer.docx",
+ "track_changes": {"author": "Ada Lovelace", "date": "2026-12-19"},
+ "changes": [
+   {"replace": {"two weeks": "three weeks"}},
+   {"block": 9, "remove": true},
+   {"after": 4, "content": ["Prices are net."]}
+ ]}
+```
+
+With `track_changes` the file keeps its old text beside the new one, and a
+reader accepts or rejects each change in Word. `true` signs them with
+"Author" and no date; an object names the `author` and a `date`. Any change
+can be made this way. Within a paragraph only the words that differ are
+marked, and a paragraph, a list, a table or a row that is new or gone is
+marked as a whole. Accepting all of them gives the same text as the request
+without `track_changes`, rejecting all of them the text of the file before.
+
+Some things are not shown as tracked:
+
+- what `fill` puts in: a filled form is a new document, not a correction;
+- the new number of a caption or a reference, which follows from the text;
+- a tracked change somebody else made stays theirs. Text of theirs that the
+  request takes out is marked as deleted inside it.
+
+A field that goes on from one paragraph into the next cannot be taken out
+as a tracked change.
+
+### Accepting and rejecting
+
+`{"accept": true}` makes the tracked changes of the file final, and
+`{"reject": true}` takes them back, in the text, the headers, the footers and
+the notes: inserted, deleted and moved text, paragraphs and rows, and changes
+of the look. Two more properties choose among them:
+
+| Property | Meaning |
+| --- | --- |
+| `author` | Only the changes of this person, named as `inspect` shows it. An unknown name is an error that lists those there are. |
+| `block` | Only the changes in this block, and the one at its end. |
+
+Notes and comments whose place in the text goes with a change go too, so
+nothing of them is left in the file. In a request with `track_changes`,
+`accept` and `reject` come before the other changes: they settle what the
+file held, not what the request adds.
 
 ### What is refused
 

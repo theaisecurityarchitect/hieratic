@@ -99,6 +99,8 @@ pub struct Job<'a> {
     /// What else to do, in order, each with the place of the change in
     /// the request, for messages.
     pub steps: Vec<(Step, String)>,
+    /// Who signs the changes, and when, if they are shown as tracked.
+    pub track: Option<(String, Option<String>)>,
     /// The new content, as the document it was written as, every piece in
     /// an element of its own.
     pub new: Option<&'a [u8]>,
@@ -3501,6 +3503,7 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     // Text that is put in may take as much room as the data may.
     let room = bounds.max_bytes.min(64 << 20);
     let mut places = Places::new(bounds.max_nodes, room, bounds.deadline);
+    let signs = signs_of(&stories[..live]);
     let counts = job.steps.iter().any(|(step, _)| step.counts());
     if counts && let Some(document) = stories.first_mut() {
         places.mark(&mut document.root);
@@ -3563,6 +3566,11 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     // New content gets its styles, lists, pictures and notes before it is
     // put in its place.
     let mut captions = BTreeSet::new();
+    if job.steps.iter().any(|(step, _)| step.moves())
+        && let Some(document) = stories.first_mut()
+    {
+        captions = crate::graft::steady_captions(&mut document.root);
+    }
     if let Some(new) = job.new
         && troubles.is_empty()
     {
@@ -3577,13 +3585,29 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
         };
         let taken = graft.take(new).map_err(one)?;
         places.pieces = taken.pieces;
-        captions = taken.captions;
+        captions.extend(taken.captions);
     }
     // Then the other changes, in their order: what the data brought is
     // changed as well.
     let mut replacer = Replacer::new(job, bounds);
     let mut exchange = 0;
+    // The text as it was, for what is shown as tracked. Accepting and
+    // rejecting comes first and is no change of its own.
+    let mut before: Option<Vec<Element>> = None;
     for (step, path) in &job.steps {
+        if job.track.is_some() && before.is_none() && !matches!(step, Step::Settle(_)) {
+            let mut next = 0;
+            before = Some(
+                stories
+                    .iter_mut()
+                    .take(live)
+                    .map(|story| {
+                        crate::revision::name_all(&mut story.root, &mut next);
+                        story.root.clone()
+                    })
+                    .collect(),
+            );
+        }
         if troubles.len() >= MAX_TROUBLES {
             break;
         }
@@ -3614,6 +3638,25 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
     if counts && let Some(document) = stories.first_mut() {
         places.tidy(&mut document.root);
     }
+    if let Some((author, date)) = &job.track
+        && let Some(before) = before
+    {
+        let mut pen = crate::revision::Pen::new(author, date.as_deref(), &stories, bounds.deadline);
+        for (story, mut old) in stories.iter_mut().zip(before) {
+            if story.touched {
+                crate::places::unmark(&mut old);
+                pen.story(&old, &mut story.root).map_err(one)?;
+            }
+            crate::revision::unname(&mut story.root);
+        }
+    }
+    let lost: BTreeSet<(&str, String)> = {
+        let left = signs_of(&stories[..live]);
+        signs.difference(&left).cloned().collect()
+    };
+    if !lost.is_empty() {
+        leave_nothing(&lost, &mut stories, live, &files, &mut changed).map_err(one)?;
+    }
     // Numbers the changes may have moved, and what shows them elsewhere.
     let mut recounted = false;
     if !captions.is_empty()
@@ -3643,6 +3686,77 @@ pub fn edit(archive: &[u8], job: &Job, bounds: &EditLimits) -> Result<Vec<u8>, V
         }
     }
     zip.finish().map_err(large)
+}
+
+/// The signs of notes and comments in the text, with their numbers.
+fn signs_of(stories: &[Story]) -> BTreeSet<(&'static str, String)> {
+    let mut out = BTreeSet::new();
+    for story in stories {
+        let mut stack = vec![&story.root];
+        while let Some(e) = stack.pop() {
+            let kind = match e.name.as_str() {
+                "w:footnoteReference" => "w:footnote",
+                "w:endnoteReference" => "w:endnote",
+                "w:commentReference" => "w:comment",
+                _ => {
+                    stack.extend(e.elements());
+                    continue;
+                }
+            };
+            if let Some(id) = e.attr("w:id") {
+                out.insert((kind, id.trim().to_owned()));
+            }
+        }
+    }
+    out
+}
+
+/// Takes out the notes and comments whose sign went with the text it stood
+/// in. Word shows them no more, but whoever opens the package could read
+/// them.
+fn leave_nothing(
+    lost: &BTreeSet<(&str, String)>,
+    stories: &mut [Story],
+    live: usize,
+    files: &BTreeMap<String, Vec<u8>>,
+    changed: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), Trouble> {
+    let drop = |root: &mut Element| {
+        let before = root.children.len();
+        root.children.retain(|n| match n {
+            Node::Element(e) => {
+                let id = e.attr("w:id").unwrap_or_default().trim();
+                let kind = ["w:footnote", "w:endnote", "w:comment"]
+                    .into_iter()
+                    .find(|k| *k == e.name);
+                e.attr("w:type").is_some_and(|t| t != "normal")
+                    || !kind.is_some_and(|k| lost.contains(&(k, id.to_owned())))
+            }
+            Node::Text(_) => true,
+        });
+        before != root.children.len()
+    };
+    for (i, story) in stories.iter_mut().enumerate() {
+        match story.root.name.as_str() {
+            "w:footnotes" | "w:endnotes" if i < live => story.touched |= drop(&mut story.root),
+            // Comments are only looked at, and new ones are in there
+            // already.
+            "w:comments" => {
+                let Some(data) = changed.get(&story.name).or_else(|| files.get(&story.name)) else {
+                    continue;
+                };
+                let mut root = xml::parse_bytes(data, limits())
+                    .map_err(|_| Trouble::new("the comments of the file cannot be read"))?;
+                if drop(&mut root) {
+                    let mut text = String::from(xml::DECLARATION);
+                    root.write(&mut text);
+                    changed.insert(story.name.clone(), text.into_bytes());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

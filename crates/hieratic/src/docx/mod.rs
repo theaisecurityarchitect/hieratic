@@ -712,7 +712,7 @@ fn settings(
     carry(&mut x, "w:bordersDoNotSurroundHeader");
     carry(&mut x, "w:bordersDoNotSurroundFooter");
     carry(&mut x, "w:gutterAtTop");
-    if doc.track_changes {
+    if doc.track_changes.as_ref().is_some_and(|t| t.on) {
         x.empty("w:trackRevisions", &[]);
     }
     if let Some(protect) = doc.protect {

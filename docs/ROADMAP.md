@@ -79,7 +79,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] New content in an existing file, written as in a new document, with its styles, lists, pictures, charts, notes and comments; behind a block, in place of one, at a bookmark or in a content control
 - [ ] New content in table cells, headers and footers; changes in headers and footers by place; the old form fields of Word; content controls that show a stored value
 - [ ] Other pictures in the file; pictures as values; placeholders and new numbers in the charts of a file, placeholders in diagrams
-- [ ] Changes that Word shows as tracked, with an author; accepting and rejecting the tracked changes of a file
+- [x] Changes that Word shows as tracked, with an author; accepting and rejecting the tracked changes of a file
 - [x] Reading a file: `inspect` lists its paragraphs and tables by number, the rows of its tables, its bookmarks, content controls and placeholders, so that changes can be written
 - [x] Good own templates with sample data: letter, offer, contract, report, minutes, CV, invoice (`examples/templates`, in German)
 

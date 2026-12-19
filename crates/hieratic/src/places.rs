@@ -17,16 +17,16 @@ use crate::edit::{Trouble, empty, find_tags, new_text, shorten, text_of, weigh};
 use crate::xml::{Element, Node};
 
 /// The number of a block, on the block.
-const BLOCK: &str = "\u{1}block";
+pub(crate) const BLOCK: &str = "\u{1}block";
 /// The number of a table, on the table.
-const TABLE: &str = "\u{1}table";
+pub(crate) const TABLE: &str = "\u{1}table";
 /// The number of a row, on the row.
-const ROW: &str = "\u{1}row";
+pub(crate) const ROW: &str = "\u{1}row";
 /// On what was added: the number of the place it was added after.
 const AFTER: &str = "\u{1}after";
 /// The name of what stands where a block or a row was removed, so that
 /// later changes still find the place.
-const GONE: &str = "\u{1}gone";
+pub(crate) const GONE: &str = "\u{1}gone";
 
 /// The most characters of a text that `inspect` shows.
 const SHOWN: usize = 80;
@@ -100,6 +100,8 @@ pub enum Step {
         /// Which of the pieces of new content it is.
         piece: usize,
     },
+    /// Accepts or rejects tracked changes.
+    Settle(crate::revision::Settle),
     /// New paragraphs.
     AddBlocks {
         /// The block they go behind; 0 for the start, `None` for the end.
@@ -128,6 +130,7 @@ impl Step {
         !matches!(
             self,
             Self::Replace(_)
+                | Self::Settle(crate::revision::Settle { block: None, .. })
                 | Self::Bookmark { .. }
                 | Self::Control { .. }
                 | Self::Insert {
@@ -170,14 +173,14 @@ fn el(node: &Node) -> Option<&Element> {
     }
 }
 
-fn el_mut(node: &mut Node) -> Option<&mut Element> {
+pub(crate) fn el_mut(node: &mut Node) -> Option<&mut Element> {
     match node {
         Node::Element(e) => Some(e),
         Node::Text(_) => None,
     }
 }
 
-fn child_mut<'a>(e: &'a mut Element, name: &str) -> Option<&'a mut Element> {
+pub(crate) fn child_mut<'a>(e: &'a mut Element, name: &str) -> Option<&'a mut Element> {
     e.children
         .iter_mut()
         .filter_map(el_mut)
@@ -190,11 +193,11 @@ fn val<'a>(e: &'a Element, child: &str) -> Option<&'a str> {
 }
 
 /// What may stand around blocks, rows and cells without being one.
-fn wrapper(name: &str) -> bool {
+pub(crate) fn wrapper(name: &str) -> bool {
     matches!(name, "w:sdt" | "w:sdtContent" | "w:customXml")
 }
 
-fn set_attr(e: &mut Element, key: &str, value: String) {
+pub(crate) fn set_attr(e: &mut Element, key: &str, value: String) {
     e.attrs.retain(|(k, _)| k != key);
     e.attrs.push((key.to_owned(), value));
 }
@@ -262,7 +265,8 @@ fn emptied(e: &Element) -> bool {
 pub(crate) fn unmark(root: &mut Element) {
     let mut stack = vec![root];
     while let Some(e) = stack.pop() {
-        e.attrs.retain(|(k, _)| !k.starts_with('\u{1}'));
+        e.attrs
+            .retain(|(k, _)| !k.starts_with('\u{1}') || k == crate::revision::SAME);
         e.children
             .retain(|n| !matches!(n, Node::Element(c) if emptied(c)));
         e.children
@@ -371,7 +375,7 @@ fn more_than_text(e: &Element) -> Option<&'static str> {
 
 /// A mark between pieces of text that says where something starts or
 /// ends. A new text leaves it there.
-fn is_mark(name: &str) -> bool {
+pub(crate) fn is_mark(name: &str) -> bool {
     matches!(
         name,
         "w:bookmarkStart" | "w:bookmarkEnd" | "w:permStart" | "w:permEnd"
@@ -458,28 +462,32 @@ fn held_by_others(e: &Element) -> Option<&'static str> {
     if open > 0 {
         return Some("a part of a field");
     }
+    // Comments, bookmarks and marked ranges stand in it from start to end.
     let mut starts = BTreeSet::new();
     let mut ends = BTreeSet::new();
+    let mut signs = BTreeSet::new();
     let mut stack = vec![e];
     while let Some(e) = stack.pop() {
-        match e.name.as_str() {
-            "w:commentRangeStart" | "w:commentRangeEnd" | "w:commentReference" => {
-                return Some("a comment");
-            }
-            "w:bookmarkStart" | "w:permStart" => {
-                starts.insert((e.name.len() - 5, e.attr("w:id").unwrap_or_default()));
-            }
-            "w:bookmarkEnd" | "w:permEnd" => {
-                ends.insert((e.name.len() - 3, e.attr("w:id").unwrap_or_default()));
-            }
-            name if name.ends_with("RangeStart") || name.ends_with("RangeEnd") => {
-                return Some("a tracked change");
-            }
-            _ => {}
+        let id = e.attr("w:id").unwrap_or_default();
+        if e.name == "w:commentReference" {
+            signs.insert(id);
+        } else if let Some(kind) = e.name.strip_suffix("Start") {
+            starts.insert((kind, id));
+        } else if let Some(kind) = e.name.strip_suffix("End") {
+            ends.insert((kind, id));
         }
         stack.extend(e.elements());
     }
-    (starts != ends).then_some("the start or the end of a bookmark or a marked range")
+    if let Some((kind, _)) = starts.symmetric_difference(&ends).next() {
+        return Some(match *kind {
+            "w:commentRange" => "a comment",
+            "w:bookmark" | "w:perm" => "the start or the end of a bookmark or a marked range",
+            _ => "a tracked change",
+        });
+    }
+    let mut ranges = starts.iter().filter(|(k, _)| *k == "w:commentRange");
+    let whole = ranges.clone().count() == signs.len() && ranges.all(|(_, id)| signs.contains(id));
+    (!whole).then_some("a comment")
 }
 
 /// The runs of a paragraph in order, without those of paragraphs inside
@@ -847,7 +855,7 @@ fn start_merges(row: &mut Element, starts: &[(usize, Vec<Node>)]) {
     }
 }
 
-fn gone(key: &str, number: usize) -> Node {
+pub(crate) fn gone(key: &str, number: usize) -> Node {
     Node::Element(Element {
         name: GONE.into(),
         attrs: vec![(key.to_owned(), number.to_string())],
@@ -1030,6 +1038,20 @@ impl Places {
     pub fn apply(&mut self, step: &Step, stories: &mut [Story]) -> Result<(), Trouble> {
         match step {
             Step::Replace(_) => Ok(()),
+            Step::Settle(how) => {
+                self.removed = true;
+                if let Some(block) = how.block {
+                    let body = stories
+                        .first()
+                        .and_then(|s| s.root.child("w:body"))
+                        .ok_or_else(lost)?;
+                    let path = self.marked(body, BLOCK, block, "block", self.blocks)?;
+                    if at(body, &path).is_some_and(|e| e.name == GONE) {
+                        return Err(was_removed(&format!("block {block}")));
+                    }
+                }
+                crate::revision::settle(stories, how)
+            }
             Step::Bookmark { name, text } => {
                 self.charge(8, text.len())?;
                 for story in stories.iter_mut() {
@@ -1441,7 +1463,9 @@ impl Places {
                 list.splice(to..to, new);
                 Ok(())
             }
-            Step::Replace(_) | Step::Bookmark { .. } | Step::Control { .. } => Ok(()),
+            Step::Replace(_) | Step::Bookmark { .. } | Step::Control { .. } | Step::Settle(_) => {
+                Ok(())
+            }
         }
     }
 
@@ -2807,7 +2831,7 @@ fn plain(nodes: &[Node], out: &mut String, room: usize) -> bool {
     first == nodes.len()
 }
 
-fn cut(text: &str) -> String {
+pub(crate) fn cut(text: &str) -> String {
     let mut out: String = text.chars().take(SHOWN).collect();
     if text.chars().count() > SHOWN {
         out.push('…');
@@ -2830,7 +2854,7 @@ fn shown_nodes(nodes: &[Node]) -> String {
 }
 
 /// The kind of a part, by what it holds.
-fn story_kind(root: &Element) -> &'static str {
+pub(crate) fn story_kind(root: &Element) -> &'static str {
     match root.name.as_str() {
         "w:document" => "document",
         "w:hdr" => "header",
@@ -2941,7 +2965,6 @@ pub(crate) fn describe(
     let mut bookmarks = Vec::new();
     let mut controls = Vec::new();
     let mut placeholders: Vec<String> = Vec::new();
-    let mut tracked = 0usize;
     let mut parts = std::collections::BTreeMap::new();
     for story in stories {
         let kind = story_kind(&story.root);
@@ -3013,7 +3036,6 @@ pub(crate) fn describe(
                 bookmarks.push(Value::Object(entry));
             }
             match e.name.as_str() {
-                "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo" => tracked += 1,
                 "w:p" => {
                     let mut text = String::new();
                     for t in e.descendants("w:t") {
@@ -3096,7 +3118,11 @@ pub(crate) fn describe(
     out.insert("bookmarks".into(), Value::Array(bookmarks));
     out.insert("controls".into(), Value::Array(controls));
     out.insert("placeholders".into(), json!(placeholders));
-    out.insert("tracked_changes".into(), json!(tracked));
+    let (tracked, all) = crate::revision::describe(stories, LISTED);
+    out.insert("tracked_changes".into(), Value::Array(tracked));
+    if all > LISTED {
+        out.insert("tracked_changes_in_all".into(), json!(all));
+    }
     for (name, count) in parts {
         out.insert(name, json!(count));
     }

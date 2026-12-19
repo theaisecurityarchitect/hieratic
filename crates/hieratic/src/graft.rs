@@ -1162,129 +1162,173 @@ fn sequence(code: &str) -> Option<Sequence> {
     Some(out)
 }
 
+/// A field that has begun.
+struct Field {
+    code: String,
+    shows: bool,
+    /// What it shows from now on, until it has been written.
+    new: Option<String>,
+    /// Its sequence.
+    name: String,
+}
+/// Counts the captions of a text.
+struct Count<'n> {
+    names: &'n BTreeSet<String>,
+    numbers: BTreeMap<String, u32>,
+    open: Vec<Field>,
+    /// The sequences that showed another number.
+    changed: BTreeSet<String>,
+    /// Whether the old numbers are kept, and only looked at.
+    look: bool,
+    /// The sequences that are left to Word.
+    odd: BTreeSet<String>,
+}
+impl Count<'_> {
+    fn number(&mut self, code: &str) -> Option<(String, String)> {
+        let seq = sequence(code).filter(|s| self.names.contains(&s.name))?;
+        if self.odd.contains(&seq.name) {
+            return None;
+        }
+        if seq.odd {
+            self.odd.insert(seq.name);
+            return None;
+        }
+        let n = self.numbers.entry(seq.name.clone()).or_insert(0);
+        *n = seq.set.unwrap_or_else(|| n.saturating_add(1));
+        Some((seq.name, seq.counter.format(*n)))
+    }
+
+    fn show(&mut self, e: &mut Element, name: String, new: String) {
+        if text_of(e) != new {
+            self.changed.insert(name);
+            if !self.look {
+                set_text(e, new);
+            }
+        }
+    }
+
+    fn walk(&mut self, e: &mut Element) {
+        match e.name.as_str() {
+            // The second copy of a drawing, and what is not there.
+            "mc:Fallback" | "w:del" | "w:moveFrom" => return,
+            "w:fldSimple" => {
+                let code = e.attr("w:instr").unwrap_or_default().to_owned();
+                if let Some((name, new)) = self.number(&code) {
+                    self.open.push(Field {
+                        code: String::new(),
+                        shows: true,
+                        new: Some(new),
+                        name,
+                    });
+                    for child in &mut e.children {
+                        if let Node::Element(child) = child {
+                            self.walk(child);
+                        }
+                    }
+                    self.open.pop();
+                    return;
+                }
+            }
+            "w:fldChar" => {
+                match e.attr("w:fldCharType") {
+                    Some("begin") => self.open.push(Field {
+                        code: String::new(),
+                        shows: false,
+                        new: None,
+                        name: String::new(),
+                    }),
+                    Some("separate") => {
+                        if let Some(code) = self.open.last().map(|f| f.code.clone()) {
+                            let new = self.number(&code);
+                            if let Some(field) = self.open.last_mut() {
+                                field.shows = true;
+                                if let Some((name, new)) = new {
+                                    field.name = name;
+                                    field.new = Some(new);
+                                }
+                            }
+                        }
+                    }
+                    Some("end") => {
+                        self.open.pop();
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            "w:instrText" => {
+                if let Some(field) = self.open.last_mut()
+                    && !field.shows
+                    && field.code.len() < 1000
+                {
+                    field.code.push_str(&text_of(e));
+                }
+                return;
+            }
+            "w:t" => {
+                if let Some(field) = self.open.last_mut()
+                    && field.shows
+                    && let Some(new) = &mut field.new
+                {
+                    // The first text takes the number, others of the
+                    // same field are emptied.
+                    let new = std::mem::take(new);
+                    let name = field.name.clone();
+                    self.show(e, name, new);
+                }
+                return;
+            }
+            _ => {}
+        }
+        for child in &mut e.children {
+            if let Node::Element(child) = child {
+                self.walk(child);
+            }
+        }
+    }
+}
+
+/// The sequences whose captions all show the number they stand at, so that
+/// they can be counted again when something is added or taken out.
+pub(crate) fn steady_captions(document: &mut Element) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut stack = vec![&*document];
+    while let Some(e) = stack.pop() {
+        let code = match e.name.as_str() {
+            "w:instrText" => text_of(e),
+            "w:fldSimple" => e.attr("w:instr").unwrap_or_default().to_owned(),
+            _ => String::new(),
+        };
+        if names.len() < 1000 {
+            names.extend(sequence(&code).map(|s| s.name));
+        }
+        stack.extend(e.elements());
+    }
+    if names.is_empty() {
+        return names;
+    }
+    let mut count = Count {
+        names: &names,
+        numbers: BTreeMap::new(),
+        open: Vec::new(),
+        changed: BTreeSet::new(),
+        look: true,
+        odd: BTreeSet::new(),
+    };
+    count.walk(document);
+    let left: BTreeSet<String> = count.changed.union(&count.odd).cloned().collect();
+    names.difference(&left).cloned().collect()
+}
+
 /// Numbers the captions of these sequences anew, in the order they stand
 /// in: new ones have come between the old ones. Says whether a number may
 /// have changed.
 pub(crate) fn count_captions(document: &mut Element, names: &BTreeSet<String>) -> bool {
-    struct Field {
-        code: String,
-        shows: bool,
-        /// What it shows from now on, until it has been written.
-        new: Option<String>,
-    }
-    struct Count<'n> {
-        names: &'n BTreeSet<String>,
-        numbers: BTreeMap<String, u32>,
-        open: Vec<Field>,
-        changed: bool,
-        /// Whether the old numbers are kept, and only looked at.
-        look: bool,
-        /// The sequences that are left to Word.
-        odd: BTreeSet<String>,
-    }
-    impl Count<'_> {
-        fn number(&mut self, code: &str) -> Option<String> {
-            let seq = sequence(code).filter(|s| self.names.contains(&s.name))?;
-            if self.odd.contains(&seq.name) {
-                return None;
-            }
-            if seq.odd {
-                self.odd.insert(seq.name);
-                return None;
-            }
-            let n = self.numbers.entry(seq.name).or_insert(0);
-            *n = seq.set.unwrap_or_else(|| n.saturating_add(1));
-            Some(seq.counter.format(*n))
-        }
-
-        fn show(&mut self, e: &mut Element, new: String) {
-            if text_of(e) != new {
-                self.changed = true;
-                if !self.look {
-                    set_text(e, new);
-                }
-            }
-        }
-
-        fn walk(&mut self, e: &mut Element) {
-            match e.name.as_str() {
-                // The second copy of a drawing, and what is not there.
-                "mc:Fallback" | "w:del" | "w:moveFrom" => return,
-                "w:fldSimple" => {
-                    let code = e.attr("w:instr").unwrap_or_default().to_owned();
-                    if let Some(new) = self.number(&code) {
-                        self.open.push(Field {
-                            code: String::new(),
-                            shows: true,
-                            new: Some(new),
-                        });
-                        for child in &mut e.children {
-                            if let Node::Element(child) = child {
-                                self.walk(child);
-                            }
-                        }
-                        self.open.pop();
-                        return;
-                    }
-                }
-                "w:fldChar" => {
-                    match e.attr("w:fldCharType") {
-                        Some("begin") => self.open.push(Field {
-                            code: String::new(),
-                            shows: false,
-                            new: None,
-                        }),
-                        Some("separate") => {
-                            if let Some(code) = self.open.last().map(|f| f.code.clone()) {
-                                let new = self.number(&code);
-                                if let Some(field) = self.open.last_mut() {
-                                    field.shows = true;
-                                    field.new = new;
-                                }
-                            }
-                        }
-                        Some("end") => {
-                            self.open.pop();
-                        }
-                        _ => {}
-                    }
-                    return;
-                }
-                "w:instrText" => {
-                    if let Some(field) = self.open.last_mut()
-                        && !field.shows
-                        && field.code.len() < 1000
-                    {
-                        field.code.push_str(&text_of(e));
-                    }
-                    return;
-                }
-                "w:t" => {
-                    if let Some(field) = self.open.last_mut()
-                        && field.shows
-                        && let Some(new) = &mut field.new
-                    {
-                        // The first text takes the number, others of the
-                        // same field are emptied.
-                        let new = std::mem::take(new);
-                        self.show(e, new);
-                    }
-                    return;
-                }
-                _ => {}
-            }
-            for child in &mut e.children {
-                if let Node::Element(child) = child {
-                    self.walk(child);
-                }
-            }
-        }
-    }
     let mut count = Count {
         names,
         numbers: BTreeMap::new(),
         open: Vec::new(),
-        changed: false,
+        changed: BTreeSet::new(),
         look: true,
         odd: BTreeSet::new(),
     };
@@ -1295,7 +1339,7 @@ pub(crate) fn count_captions(document: &mut Element, names: &BTreeSet<String>) -
     count.numbers.clear();
     count.open.clear();
     count.walk(document);
-    let changed = count.changed || !odd.is_empty();
+    let changed = !count.changed.is_empty() || !odd.is_empty();
     if !odd.is_empty() {
         worked_out_again(document, &|code| {
             sequence(code).is_some_and(|s| odd.contains(&s.name))

@@ -271,6 +271,11 @@ pub fn blocks(nodes: &mut [Node], mark: &Mark, id: &mut impl FnMut() -> u32) {
 fn paragraph(p: &mut Element, mark: &Mark, id: &mut impl FnMut() -> u32) {
     let children = std::mem::take(&mut p.children);
     p.children = runs(children, mark, id);
+    end_mark(p, mark, id());
+}
+
+/// Marks the end of a paragraph as added or taken out.
+pub(crate) fn end_mark(p: &mut Element, mark: &Mark, id: u32) {
     let props = child_at(p, "w:pPr", |_| 0);
     let look = child_at(props, "w:rPr", |props| {
         props
@@ -281,8 +286,15 @@ fn paragraph(p: &mut Element, mark: &Mark, id: &mut impl FnMut() -> u32) {
             })
             .unwrap_or(props.children.len())
     });
-    look.children
-        .insert(0, Node::Element(mark.element(id(), Vec::new())));
+    let new = mark.element(id, Vec::new());
+    let has =
+        |name: &str| matches!(look.children.first(), Some(Node::Element(e)) if e.name == name);
+    if look.child(&new.name).is_some() {
+        return;
+    }
+    // What was added and then taken out is said in this order.
+    let at = usize::from(mark.deleted && has("w:ins"));
+    look.children.insert(at, Node::Element(new));
 }
 
 /// Marks a row of a table and what stands in its cells.
@@ -303,7 +315,11 @@ pub fn row(tr: &mut Element, mark: &Mark, id: &mut impl FnMut() -> u32) {
 
 /// The child with this name; a new one at the place `at` gives if there is
 /// none.
-fn child_at<'e>(e: &'e mut Element, name: &str, at: impl Fn(&Element) -> usize) -> &'e mut Element {
+pub(crate) fn child_at<'e>(
+    e: &'e mut Element,
+    name: &str,
+    at: impl Fn(&Element) -> usize,
+) -> &'e mut Element {
     let found = e
         .children
         .iter()
@@ -326,7 +342,7 @@ fn child_at<'e>(e: &'e mut Element, name: &str, at: impl Fn(&Element) -> usize) 
 
 /// Puts marks around the runs among the children of a paragraph, a link or
 /// a control in a line.
-fn runs(children: Vec<Node>, mark: &Mark, id: &mut impl FnMut() -> u32) -> Vec<Node> {
+pub(crate) fn runs(children: Vec<Node>, mark: &Mark, id: &mut impl FnMut() -> u32) -> Vec<Node> {
     let mut out = Vec::with_capacity(children.len());
     let mut open: Vec<Node> = Vec::new();
     for node in children {
@@ -350,8 +366,9 @@ fn runs(children: Vec<Node>, mark: &Mark, id: &mut impl FnMut() -> u32) -> Vec<N
                 open.push(Node::Element(e));
                 continue;
             }
+            // What somebody has added can be taken out again.
             "w:hyperlink" | "w:sdt" | "w:sdtContent" | "w:smartTag" | "w:fldSimple"
-            | "w:customXml" => {
+            | "w:customXml" | "w:ins" | "w:moveTo" | "w:dir" | "w:bdo" => {
                 let inner = std::mem::take(&mut e.children);
                 e.children = runs(inner, mark, id);
             }

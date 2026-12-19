@@ -132,7 +132,7 @@ fn inspect_says_what_a_file_holds() {
         serde_json::json!([{"bookmark": "customer", "in": "document", "text": "NAME"}])
     );
     assert_eq!(found["headers"], 1);
-    assert_eq!(found["tracked_changes"], 0);
+    assert_eq!(found["tracked_changes"], serde_json::json!([]));
     assert_eq!(found["placeholders"], serde_json::json!([]));
 
     // Content controls, with what can be put into them.

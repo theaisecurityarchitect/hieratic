@@ -6387,8 +6387,8 @@ object! {
         pub endnotes: NoteSetup,
         /// What readers may still do: "read_only", "comments", "tracked_changes" or "forms". It carries no password: it keeps honest readers from changing the document by accident, and anyone can switch it off in Word.
         pub protect: Option<Protect>,
-        /// Whether Word tracks every change made from now on.
-        pub track_changes: bool,
+        /// Whether Word tracks every change made from now on. With "edit": whether the changes of this request are shown as tracked, so that a reader can accept or reject them; {"author": "Ada Lovelace", "date": "2026-01-31"} says who made them, and when.
+        pub track_changes: Option<TrackChanges>,
         /// A Word file to write the document into, by the name it was handed over under: its styles, theme, fonts, lists, page setup, headers and footers are taken over.
         pub template: Option<TemplateRef>,
         /// In place of "content": an existing Word file, by the name it was handed over under, that is changed as "changes" says. Everything else in the file stays as it is.
@@ -6504,6 +6504,50 @@ pub struct FileChange {
     pub content: Option<Content>,
 }
 
+object! {
+    /// Who makes the changes of a request, and when.
+    pub struct Signature {
+        /// Who. "Author" by default.
+        pub author: Option<String>,
+        /// When, as "2026-01-31" or "2026-01-31T12:00:00Z". No date by default.
+        pub date: Option<String>,
+    }
+}
+
+/// Whether changes are tracked: `true`, or who makes them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TrackChanges {
+    /// Whether they are.
+    pub on: bool,
+    /// Who makes them, if that is said.
+    pub by: Option<Signature>,
+}
+
+impl Decode for TrackChanges {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::Bool(on) => Some(Self { on: *on, by: None }),
+            Value::Object(map) => {
+                let mut by: Signature = decode_map(map, cx, &[]);
+                crate::track::check_signature(&by.author, &mut by.date, cx);
+                Some(Self {
+                    on: true,
+                    by: Some(by),
+                })
+            }
+            _ => {
+                cx.expected("true, or who makes the changes", v);
+                None
+            }
+        }
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        let by = Signature::schema(defs);
+        json!({ "anyOf": [{ "type": "boolean" }, by] })
+    }
+}
+
 /// The changes to a file, in order.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Changes(pub Vec<FileChange>);
@@ -6525,9 +6569,12 @@ const CHANGE_KEYS: &[&str] = &[
     "checked",
     "remove",
     "content",
+    "accept",
+    "reject",
+    "author",
 ];
 
-const CHANGE_FORMS: &str = "a change is one of: {\"fill\": true}, {\"replace\": {\"old\": \"new\"}}, {\"bookmark\": \"name\", \"text\": \"…\"}, {\"control\": \"tag\", \"text\": \"…\"}, {\"control\": \"tag\", \"checked\": true}, {\"table\": 1, \"row\": 2, \"cells\": [\"…\"]}, {\"table\": 1, \"row\": 2, \"remove\": true}, {\"table\": 1, \"after_row\": 2, \"add\": [[\"…\"]]}, {\"block\": 3, \"text\": \"…\"}, {\"block\": 3, \"remove\": true}, {\"after\": 3, \"add\": [\"…\"]}, and {\"after\": 3, \"content\": […]} with \"block\", \"bookmark\" or \"control\" in place of \"after\" as well";
+const CHANGE_FORMS: &str = "a change is one of: {\"fill\": true}, {\"replace\": {\"old\": \"new\"}}, {\"bookmark\": \"name\", \"text\": \"…\"}, {\"control\": \"tag\", \"text\": \"…\"}, {\"control\": \"tag\", \"checked\": true}, {\"table\": 1, \"row\": 2, \"cells\": [\"…\"]}, {\"table\": 1, \"row\": 2, \"remove\": true}, {\"table\": 1, \"after_row\": 2, \"add\": [[\"…\"]]}, {\"block\": 3, \"text\": \"…\"}, {\"block\": 3, \"remove\": true}, {\"after\": 3, \"add\": [\"…\"]}, {\"accept\": true} and {\"reject\": true} for the tracked changes of the file, with \"author\" or \"block\" for some of them, and {\"after\": 3, \"content\": […]} with \"block\", \"bookmark\" or \"control\" in place of \"after\" as well";
 
 /// A text that a change puts into the file: a line end in it is a line
 /// break, a tab a tab.
@@ -6753,10 +6800,25 @@ impl Decode for Changes {
                     Value::Bool(true) => remove = true,
                     _ => cx.expected("true", v),
                 });
+                for key in ["accept", "reject"] {
+                    read(key, cx, &mut |v, cx| {
+                        if *v != Value::Bool(true) {
+                            cx.expected("true", v);
+                        }
+                    });
+                }
+                let mut author = None;
+                read("author", cx, &mut |v, cx| {
+                    author = change_name(v, "the name of somebody who changed the file", cx);
+                });
                 // Which of the forms it is, by the place it names, and
                 // the keys that go with it.
                 let has = |key: &str| map.contains_key(key);
-                let form: Option<(&str, &[&str])> = if has("bookmark") {
+                let form: Option<(&str, &[&str])> = if has("accept") {
+                    Some(("accept", &["author", "block"]))
+                } else if has("reject") {
+                    Some(("reject", &["author", "block"]))
+                } else if has("bookmark") {
                     Some(("bookmark", &["text", "content"]))
                 } else if has("control") {
                     Some(("control", &["text", "checked", "content"]))
@@ -6840,6 +6902,13 @@ impl Decode for Changes {
                     pieces += 1;
                 } else if fits && sound && cx.is_ok() {
                     match form {
+                        Some((way @ ("accept" | "reject"), _)) => {
+                            change.place = Some(Step::Settle(crate::revision::Settle {
+                                accept: way == "accept",
+                                author,
+                                block,
+                            }));
+                        }
                         Some(("bookmark", _)) => match (bookmark, text) {
                             (Some(name), Some(text)) => {
                                 change.place = Some(Step::Bookmark { name, text });
@@ -7191,6 +7260,14 @@ impl Document {
                 );
             });
         }
+        if doc.track_changes.as_ref().is_some_and(|t| t.by.is_some()) {
+            cx.key("track_changes", |cx| {
+                cx.error_hint(
+                    "who makes the changes is said with \"edit\" only",
+                    "write true; Word signs what is changed from then on",
+                );
+            });
+        }
         cx.key("info", |cx| check_info(&doc.info, cx));
         cx.key("page", |cx| doc.page.check(cx));
         cx.key("theme", |cx| doc.theme.check(cx));
@@ -7399,7 +7476,10 @@ impl Document {
             if key == "styles" && ground.is_some() {
                 continue;
             }
-            if !matches!(key.as_str(), "hieratic" | "edit" | "changes" | "lang") {
+            if !matches!(
+                key.as_str(),
+                "hieratic" | "edit" | "changes" | "lang" | "track_changes"
+            ) {
                 cx.key(key, |cx| {
                     cx.error_hint(
                         "with \"edit\" the file stays as it is, but for what \"changes\" says",
@@ -7502,6 +7582,24 @@ impl Document {
             }
         }
         job.new = package.as_deref();
+        if let Some(track) = self.track_changes.as_ref().filter(|t| t.on) {
+            let by = track.by.clone().unwrap_or_default();
+            job.track = Some((by.author.unwrap_or_else(|| "Author".to_owned()), by.date));
+            let settles =
+                |step: &crate::places::Step| matches!(step, crate::places::Step::Settle(_));
+            let first = job.steps.iter().position(|(step, _)| !settles(step));
+            if let Some((_, path)) =
+                first.and_then(|i| job.steps[i..].iter().find(|(s, _)| settles(s)))
+            {
+                let path = path.clone();
+                cx.error_at(
+                    path,
+                    "what is accepted or rejected comes before the changes that are tracked",
+                    Some("put it first in \"changes\"".into()),
+                );
+                return;
+            }
+        }
         let bounds = crate::edit::EditLimits {
             max_nodes: 2_000_000,
             max_bytes: cx.max_output,
