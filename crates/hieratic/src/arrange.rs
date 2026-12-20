@@ -263,6 +263,8 @@ pub struct Role {
     pub gap: Option<Size>,
     /// The room all empty columns between the others take, in twips.
     pub room: i32,
+    /// How many of the last rows are its footer.
+    pub footer: usize,
     /// How far it reaches beyond its place at the left and the right, in
     /// twips.
     pub reach: (i32, i32),
@@ -985,6 +987,9 @@ impl Table {
                 all.push(given.get(c).copied().unwrap_or(Width::Auto));
             }
             self.columns = Some(Columns(all));
+        }
+        if down > 0 && repeats {
+            self.role.footer *= 2;
         }
         self.column_gutter = None;
         self.row_gutter = None;

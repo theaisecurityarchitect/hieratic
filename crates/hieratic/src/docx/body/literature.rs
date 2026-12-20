@@ -142,7 +142,7 @@ impl Body<'_> {
             props.bold = look.bold.or(props.bold);
             props.smallcaps = look.small_caps.or(props.smallcaps);
             if look.underline == Some(true) {
-                props.underline = Some(crate::values::Underline(Some("single")));
+                props.underline = Some(crate::finer::Underline::plain(true));
             }
             match look.raise {
                 Some(r) if r > 0 => props.script = Some(Script::Super),

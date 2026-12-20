@@ -537,7 +537,7 @@ impl Body<'_> {
         let blocks: &[Block] = &s.spec.content.0;
         let inner = BlockCx {
             text: TextProps {
-                color: s.text_color(&self.doc.theme),
+                color: s.text_color(&self.doc.theme).map(Into::into),
                 ..s.in_line
                     .as_ref()
                     .map(|b| b.props.clone())

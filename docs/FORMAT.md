@@ -53,10 +53,15 @@ hieratic check minutes.json          # lists what is wrong, writes nothing
   a string is a line break, a tab character is a tab.
 - **Lengths** are numbers (points) or strings with a unit: `"12pt"`,
   `"25mm"`, `"2.5cm"`, `"1in"`, `"96px"`. The largest length is 1584 pt
-  (22 inches), which is the largest page Word accepts.
+  (22 inches), which is the largest page Word accepts. `"1.2em"` is a share
+  of the size of the text around, as far as a `size` there or at the document
+  says it, and 11 pt otherwise; Word gets the points.
 - **Colours** are `"#rgb"`, `"#rrggbb"`, a common name (`"navy"`), a colour of
   the theme (`"accent1"` to `"accent6"`, `"dark1"`, `"light1"`, `"dark2"`,
-  `"light2"`, `"hyperlink"`) or `"auto"`. Text in a theme colour follows when
+  `"light2"`, `"hyperlink"`) or `"auto"`, or a function: `"rgb(20, 40, 60)"`,
+  `"luma(40%)"`, `"cmyk(0%, 50%, 100%, 0%)"`, `"hsl(210, 50%, 40%)"`, `"hsv(…)"`,
+  `"oklab(…)"`, `"oklch(60% 0.15 250)"`, `"linear-rgb(…)"`. Word keeps red,
+  green and blue of them. Text in a theme colour follows when
   the theme is changed in Word.
 - **Lines** (`stroke`) are `true`, `false` or `"none"`, a thickness, a string
   such as `"1pt navy dashed"`, or an object with `paint`, `thickness` and
@@ -88,6 +93,7 @@ about what can come from a template nothing is said.
 | `hieratic` | The version of the format. Must be `1`. |
 | `info` | `title`, `subject`, `author`, `keywords`, `description`, `category`, `company`, `date`. Stored as document properties. No date is stored unless one is given, so that the same input gives the same bytes. `custom` holds properties of your own, see below. |
 | `page` | The page setup, see [Pages](#pages). |
+| `line_numbers` | Numbers beside the lines of the whole document, as in `page`. |
 | `theme` | `body_font`, `heading_font`, the colours `dark1`, `light1`, `dark2`, `light2`, `accent1` to `accent6`, `hyperlink`, `followed_hyperlink`, and a `name`. |
 | `fonts` | Font files that travel inside the document, see [Fonts](#fonts). |
 | `styles` | Styles by name, see [Styles](#styles). |
@@ -158,17 +164,26 @@ table cells, tables, spans and links.
 
 | Property | Meaning |
 | --- | --- |
-| `font`, `size`, `color` | The font family, its size and colour. |
+| `font`, `size`, `color` | The font family, its size and colour. In place of a colour, `{"gradient": "linear", "stops": ["navy", "teal"], "angle": 0}` draws up to ten that go over into each other. Word does that for each line; other programs show the first one. |
 | `bold`, `italic`, `weight` | `weight` is a number from 100 to 900 or a name; Word shows 600 and more as bold. |
-| `underline` | `true`, or `"single"`, `"double"`, `"dotted"`, `"dashed"`, `"dash_dotted"`, `"thick"`, `"wavy"`, `"words"`. |
-| `strike`, `double_strike` | Lines through the text. |
-| `highlight` | `true` (yellow), one of Word's marker colours (`"yellow"`, `"green"`, `"cyan"`, …), or any colour as a background. |
+| `underline` | `true`, or `"single"`, `"double"`, `"dotted"`, `"dashed"`, `"dash_dotted"`, `"thick"`, `"wavy"`, `"words"`, or `{"stroke": "1.5pt #c33 dotted"}`. Word sets the place of the line. |
+| `strike`, `double_strike` | Lines through the text. They have its colour. |
+| `highlight` | `true` (yellow), one of Word's marker colours (`"yellow"`, `"green"`, `"cyan"`, …), or any colour as a background, or `{"fill": "#dfd", "stroke": "0.5pt #393"}` with a line around the text. |
+| `number_type`, `number_width` | Digits that are `"lining"` or `"old_style"`, `"proportional"` or `"tabular"`, where the font has them. |
+| `ligatures`, `kerning`, `features` | Joined letters, closer pairs of letters, and features of the font by their tags: `{"ss01": 1}`. Word knows `ss01` to `ss20`, `calt`, `liga`, `clig`, `dlig` and `hlig`. |
+| `font_width` | How wide the letters are drawn, such as `"90%"`. |
+| `text_stroke` | A line around the letters. |
 | `script` | `"super"` or `"sub"`. `baseline_shift` raises or lowers by a length. |
 | `smallcaps`, `case` | Small capitals; `"case": "upper"` shows capitals whatever was typed. |
 | `tracking` | Extra space between letters; negative values tighten. |
 | `lang` | The language, for example `"en-GB"` or `"de-DE"`. Spelling and hyphenation in Word follow it. |
 | `dir` | `"ltr"` or `"rtl"`. Right-to-left paragraphs are aligned and numbered from the right. |
 | `hidden` | Hidden text. |
+
+Some words of text that Medu knows have no counterpart in Word: `overline`,
+`word_spacing`, `costs`, `justification_limits`, `linebreaks`,
+`cjk_latin_spacing`, `overhang`, `variations`, `top_edge` and `bottom_edge`.
+They are passed over, and a warning says so.
 
 ## Paragraph properties
 
@@ -190,6 +205,7 @@ code blocks.
 | `widow_control` | Avoids single lines at the top or bottom of a page. On by default. |
 | `page_break_before` | Starts a new page. |
 | `hyphenate` | Whether words may be hyphenated. |
+| `line_numbers` | `false` leaves the paragraph out where lines are numbered. |
 | `tight` | Drops the space between paragraphs of the same style. |
 | `outline_level` | A level in the outline of the document (1 to 9) for a paragraph that is not a heading. |
 
@@ -198,7 +214,7 @@ code blocks.
 | Element | Other spellings | Properties of its own |
 | --- | --- | --- |
 | `paragraph` | `par`, `p` | `text`, `style`, `label`, `drop_cap` (see [Large first letters](#large-first-letters)) |
-| `heading` | `h`, `h1` | `text`, `level` (1 to 9), `numbered`, `outlined`, `style`, `label` |
+| `heading` | `h`, `h1` | `text`, `level` (1 to 9), `numbered`, `numbering`, `outlined`, `style`, `label` |
 | `list` | `bullets`, `bullet_list` | `items`, `marker` (one, or one for each level), `indent`, `body_indent`, `tight`, `spacing`, text properties |
 | `enum` | `numbered_list`, `ordered_list` | `items`, `numbering`, `start`, `full`, `indent`, `body_indent`, `tight`, `spacing`, text properties |
 | `table` | | see [Tables](#tables) |
@@ -208,7 +224,8 @@ code blocks.
 | `stack` | | `items`, `dir`, `spacing`, `align`, `above`, `below`, text properties; see [Boxes and stacks](#boxes-and-stacks) |
 | `terms` | `term_list`, `description_list` | see [Lists of terms](#lists-of-terms) |
 | `quote` | `blockquote` | `content`, `attribution`; with `"block": false` a paragraph between quotation marks |
-| `code` | `raw` | `text`; spaces and line breaks are kept |
+| `title` | | `text`, `label`; see [Headings](#headings) |
+| `code` | `raw` | see [Code](#code) |
 | `toc` | `outline`, `contents`, `table_of_contents` | `title`, `depth`, `target` |
 | `index` | | see [Index](#index) |
 | `bibliography` | | see [Literature](#literature) |
@@ -222,7 +239,8 @@ code blocks.
 | `equation` | `formula`, `display_math` | see [Formulas](#formulas) |
 | `divider` | `hr`, `rule` | `stroke`, `above`, `below` |
 | `space` | `vspace`, `v` | `amount` |
-| `pagebreak` | `page_break` | |
+| `pagebreak` | `page_break` | `page`, `number`, `to`; see [Pages that change](#pages-that-change) |
+| `columns` | | `content`, `count`, `gutter`, `rule`; see [Pages that change](#pages-that-change) |
 | `colbreak` | `column_break` | |
 | `section` | | `page`, `content`, `cover` (see [Covers](#covers)); only at the top level of the content, or in a control there |
 
@@ -344,6 +362,33 @@ first level; `"1.a)"` gives 1. and then 1.a). Word does the counting, so the
 numbers stay right when headings are moved in Word. `"numbered": false` leaves
 one heading out, `"outlined": false` keeps it out of the table of contents.
 
+A heading may also say itself that it is numbered: `{"type": "heading", "text":
+"Results", "numbering": "1.1"}`. Those that say nothing are then left out.
+Word counts all headings in one way, so the longest pattern of them counts for
+all.
+
+`{"type": "title"}` is the title of the document, large and bold. Without
+`text` it shows the one in `info`, as a field. It is no heading: it has no
+number and is not in the table of contents.
+
+### Code
+
+```json
+{
+  "type": "code", "language": "rust", "line_numbers": true, "marked_lines": [2],
+  "text": "fn main() {\n    println!(\"Hello\");\n}"
+}
+```
+
+In `code` every space and every line counts. `language` gives it colours;
+known are Rust, Python, JavaScript and TypeScript, JSON, Java, Kotlin, C and
+C++, C#, Go, Swift, PHP, CSS, Ruby, shell scripts, YAML, TOML, SQL, XML and
+HTML. `line_numbers` numbers the lines from `first_line` on, `marked_lines`
+sets some of them on `marked_fill`, a light yellow. `tab` is the number of
+columns a tab reaches to; without it a tab stays a tab of Word. The look is
+that of the style `code`, and text and paragraph properties change it. In a
+line of text `code` takes `text`, `language` and `tab`.
+
 ### Lists
 
 An item is a string, one element, or an array of blocks. A list inside an item
@@ -359,7 +404,8 @@ is the next level, up to nine levels; bulleted and numbered lists can be mixed.
 
 `numbering` is a [pattern](#numbering-patterns) as for headings: `"1."`, `"a)"`,
 `"(i)"`, `"A."`.
-`start` sets the first number. Every `enum` starts counting again, also a
+`start` sets the first number, and an entry may bring its own: `{"number": 7,
+"content": "Seventh"}`; those after it count on. Every `enum` starts counting again, also a
 second one in the same entry; with `full` it goes on showing the numbers of the
 entries around it. `spacing`
 sets the space between the entries, `above` and `below` that around the list; text properties such as `size` reach all
@@ -993,6 +1039,9 @@ two braces are meant.
 | Property | Meaning |
 | --- | --- |
 | `tex` | The formula. `&` aligns several lines at a sign, also in more than one pair of columns. |
+| `formula` | The formula [from parts](#formulas-from-parts), instead of `tex`. |
+| `number_lines` | Only `equation`: every line has a number of its own. In a line `\\notag` leaves the number out, `\\label{name}` names the line for a `ref`, and `\\tag{A}` shows (A) instead of a number. |
+| `breakable` | Only `equation`: its lines may go on on the next page. A number of the whole then stands at the last line. |
 | `font`, `size`, `color` | The font is "Cambria Math", which every Word brings; another one must be a font for formulas. Size and colour are those of the text around. |
 | `alt` | The formula in words, for those who cannot see it. Without it Word reads the formula itself aloud. A formula has no place for a description in Word: that of an `equation` stands at the table it is in, that of a `math` is the title of an invisible control around it. |
 | `within` | Only `equation`: counts within headings, as for a [figure](#figures); for all with `"styles": {"equation": {"within": 1}}`. |
@@ -1029,6 +1078,62 @@ number in its last column, because only so every program shows it at the margin;
 lists it as a table. In a header or footer an equation has no number. A
 formula in an existing file is not changed.
 
+With `number_lines` or `breakable` every line is a row of that table, and a
+formula of its own for Word. The columns in which the lines meet are placed by
+a guess at how wide the parts are; the lines meet exactly, but the whole may
+stand a little beside the middle.
+
+#### Formulas from parts
+
+Instead of `tex` a formula may have `formula`, which puts it
+together from JSON. This suits formulas with data in them and formulas a
+program writes.
+
+```json
+{
+  "hieratic": 1,
+  "data": { "rate": 0.19, "steps": [1, 2, 3] },
+  "content": [
+    { "type": "equation", "formula": [
+      "x", "=",
+      { "type": "fraction", "above": ["a", "+", "{{rate}}"], "below": "b" }, "+",
+      { "type": "root", "of": [{ "type": "scripts", "of": "y", "above": 2 }, "-", "1"] }, "+",
+      { "type": "scripts", "of": "∑", "below": "i=1", "above": "n" }, "i"
+    ] },
+    { "type": "equation", "formula": [
+      { "type": "styled", "of": "v", "bold": true }, "=",
+      { "type": "matrix", "rows": [[{ "type": "each", "in": "steps", "as": "s", "content": ["{{s}}"] }]] }
+    ] },
+    { "type": "equation", "number_lines": true, "formula": { "type": "lines", "rows": [
+      ["a", "= b + c"],
+      { "cells": ["", "= d"], "label": "result" }
+    ] } }
+  ]
+}
+```
+
+A string holds plain signs: every letter is a variable, `*` and `-` become the
+signs of mathematics, and LaTeX in it is an error. A number is written out, or
+with a power of ten if it is very large or small. An array puts parts one
+after the other. Words from the data belong in a `text`. The other parts have a
+`type`. Numbers, labels and tags belong to the lines of the whole formula, so
+`lines` is then the outermost part.
+
+| `type` | What it has |
+| --- | --- |
+| `fraction` | `above`, `below`; `line` (on), `brackets` (without a line and with brackets it is a binomial) |
+| `root` | `of`, `index` |
+| `scripts` | `of`, `above`, `below`; `limits` puts them above and below |
+| `fenced` | `of` between `open` and `close`, which grow with it; `null` for none |
+| `matrix` | `rows`, `open`, `close`, `align` |
+| `cases` | `rows` of what is so and when |
+| `lines` | `rows`, each an array of cells that meet at the sign the second one begins with, or an object with `cells`, `label`, `tag` and `number` |
+| `accent` | `of`, `mark`: `hat`, `bar`, `vec`, `overbrace`, `underline` and the others of LaTeX |
+| `styled` | `of`; `letters` (`double`, `calligraphic`, `script`, `fraktur`, `sans`, `mono`), `bold`, `italic`, `size`, `color` |
+| `text`, `operator` | ordinary `text`; the `name` of a function, with `limits` as "lim" has them |
+| `cancel`, `boxed` | `of`; `down` turns the line of `cancel` around |
+| `tex` | a part in the notation of LaTeX |
+
 ## Inline elements
 
 | Element | Other spellings | Meaning |
@@ -1040,9 +1145,10 @@ formula in an existing file is not changed.
 | `smallcaps`, `upper` | `small_caps` | |
 | `code` | `raw` | Inline code. |
 | `quote` | | `content`, the words of others, between the quotation marks of the language; one inside another gets the inner marks. Text properties are allowed. |
-| `link` | `a`, `hyperlink` | `to`, `text`, `tooltip`. The target starts with `https:`, `http:`, `mailto:` or `tel:`, or is `"#"` and the `label` of an element of this document. Anything else is refused. |
+| `link` | `a`, `hyperlink` | `to`, `text`, `tooltip`. The target starts with `https:`, `http:`, `mailto:` or `tel:`, or is the `label` of an element of this document, with or without `"#"` before it. Anything else is refused. |
 | `linebreak` | `br`, `line_break` | |
 | `tab` | | |
+| `space` | `vspace`, `v` | Room in the line: `"amount": "2cm"`, or `"1fr"` for all that is left. |
 | `repeat` | | Fills the rest of the line with `content`: `"."`, `"·"`, `"-"`, `"_"`, or `" "` for nothing. What follows stands at the end of the line: `["Soup", {"type": "repeat", "content": "."}, "4.50"]`. Word sets the distance between the signs, so there is no `gap`. |
 | `page_number`, `page_count` | `pagenumber`, `pagecount` | Fields that Word fills in. `numbering` writes the number in another way, such as `"i"` or `"- 1 -"`; with `"1 / 1"` a `page_number` shows how many pages there are as well. |
 | `counter` | | A number that counts something of your own. See [Counters](#counters). |
@@ -1391,10 +1497,13 @@ takes the place of its own word, and an empty text leaves that out.
 | `columns` | How many, or the width of each: a length, a share of the table (`"30%"`), a part of what is left (`"1fr"`), or `"auto"`: beside columns with a part of what is left as wide as the content, otherwise an equal share. Worked out from the rows by default. At most 63. |
 | `width` | The width of the table: a length, a share of the text width, or `"auto"`. |
 | `header` | Header rows: bold, and repeated on every page the table runs over (`"repeat": false` turns that off). |
-| `rows` | The rows of the body. A row is an array of cells, or an object with `cells`, `height`, `exact_height` and `breakable`. A height is that of the whole row, with the distance from the lines to the content. |
+| `footer` | Rows at the end, such as a total, with a line above them. Word has no footer rows that come back on every page, so they stand once, at the end. |
+| `header_columns` | How many of the first columns name their rows. They are bold, and a screen reader is told of them. |
+| `rows` | The rows of the body. A row is an array of cells, or an object with `cells`, `height`, `exact_height`, `breakable`, `fill`, `header` and text properties for all its cells, in `header` and `footer` too. A height is that of the whole row, with the distance from the lines to the content. |
 | `column_align`, `align` | The alignment of each column, and of the table on the page. |
-| `stroke` | One line for everything, or an object with `outer`, `rows`, `columns`, `header`, `top`, `bottom` and `all`. |
-| `fill` | One colour, or an object with `all`, `odd`, `even` and `header` for striped tables. |
+| `stroke` | One line for everything, or an object with `outer`, `rows`, `columns`, `header`, `footer`, `top`, `bottom` and `all`. |
+| `rules` | Lines at single places, see below. |
+| `fill` | One colour, or an object with `all`, `odd`, `even`, `header` and `footer` for striped tables. The stripes count the rows between two headings. |
 | `inset` | The distance from the edge of a cell to its content. |
 | `grid` | `true` makes a layout grid: no lines and no bold header. |
 | `above`, `below` | The space above and below the table. Word has no such property: the space above is a paragraph of that height, the space below is carried by the paragraph that follows, or by a small one in front of a table, a table of contents or an index. If what follows wants a space above it as well, the larger one counts. |
@@ -1402,9 +1511,37 @@ takes the place of its own word, and an empty text leaves that out.
 | `style`, `label` | A [table style](#table-styles), and a name for links. |
 | `parts` | Which parts of the style are shown, see there. |
 
-A cell is content, or an object with `content`, `colspan`, `rowspan`, `align`,
-`valign`, `fill`, `stroke`, `inset` and text properties. Cells that a row
-leaves out are added empty. Tables may stand inside cells.
+A cell is content, or an object with `content`, `colspan`, `rowspan`, `column`,
+`align`, `valign`, `fill`, `stroke`, `inset` and text properties. Cells that a
+row leaves out are added empty. Tables may stand inside cells.
+
+Rows, places and lines can be set one by one:
+
+```json
+{
+  "type": "table",
+  "columns": ["1fr", "auto", "auto"],
+  "header": [["City", "2025", "2026"]],
+  "header_columns": 1,
+  "rows": [
+    {"header": 1, "fill": "#e8eef4", "cells": [{"colspan": 3, "content": "North"}]},
+    ["Kiel", "120", "131"],
+    ["Bremen", {"column": 3, "content": "88"}]
+  ],
+  "footer": [["Together", "120", "219"]],
+  "rules": [{"under": 3, "from": 2, "stroke": "1.5pt red"}, {"after": 1, "stroke": "0.5pt #999"}]
+}
+```
+
+- `header` in a row makes it a heading of the rows after it, at a level from 1
+  to 6: bold, and never alone at the end of a page. Word repeats only the rows
+  at the top of a table, not these.
+- `column` in a cell is the column it begins in, counted from 1. The cells
+  after it go on from there.
+- `rules` are lines `under` a row or `after` a column, counted from 1 over the
+  whole table; 0 is the top or the side where the table begins, and -1 the
+  end. `from` and `to` limit them. They replace what `stroke` and the cells say
+  there, also with `"none"`, and leave out cells that reach over the line.
 
 ### Grids
 
@@ -1423,8 +1560,7 @@ takes all properties of a table, and two more:
 Where nothing is coloured or framed, the room is part of the cells. With
 `fill` or `stroke` each cell is a card of its own, and empty columns and rows
 stand between them; then a grid has at most 32 columns, `stroke` is one line
-for all cells or stands at single cells, and the rows cannot be repeated by
-the reader. A grid with a table `style` has no room between its cells.
+for all cells or stands at single cells. A grid with a table `style` has no room between its cells.
 
 ## Pages
 
@@ -1445,7 +1581,7 @@ first page of the document alone.
 | `even_header`, `even_footer` | For even pages. Word switches this on for the whole document; a side that is not given repeats the usual header or footer. |
 | `header_distance`, `footer_distance` | Their distance from the edge of the page. |
 | `numbering`, `number_start`, `number_align` | How pages are numbered (`"1"`, `"i"`, `"I"`, `"a"`, `"A"` and other [counting signs](#numbering-patterns)) and from which number. Without a footer, the page gets one with the page number. A pattern such as `"- 1 -"` sets texts around it there, and `"1 / 1"` adds the number of all pages. |
-| `line_numbers` | `true`, or an object with `every`, `start`, `distance` and `restart` (`"page"`, `"section"`, `"never"`). |
+| `line_numbers` | `true`, or an object with `every`, `start`, `distance` `restart` (`"page"`, `"section"`, `"never"`) or `count` (`"page"`, `"document"`), and `style` with text properties for the numbers of the whole document. Word writes them as 1, 2, 3 before the text. |
 | `stroke` | A border around the page. |
 | `fill` | The colour of the paper. Word shows that of the document on screen; it prints it, and puts it into a PDF, only when "Print background colors and images" is switched on in Word. A section can have another colour: that one is a sheet drawn behind its pages, which is always printed. |
 | `watermark` | What lies behind the text of every page, see below. `false` in a section takes it away there. |
@@ -1460,6 +1596,29 @@ right tab stop at the right margin, as in Word:
 ```json
 "footer": [["Nordlicht Systems", {"type": "tab"}, {"type": "tab"}, "Page ", {"type": "page_number"}]]
 ```
+
+### Pages that change
+
+A page break can change the page from there on. What `page` names is different,
+the rest stays, also the margins of the sides that are not named, and `null`
+takes the header or the footer away. `number` is the number of the new page,
+and `to` goes on at the next `"odd"` or `"even"` one.
+
+```json
+{"type": "pagebreak", "number": 1, "page": {"numbering": "1", "header": null, "landscape": true}}
+```
+
+`columns` sets content in columns on the page, with text over the whole width
+before and after it. Word makes the columns equally high; a `colbreak` ends one
+earlier.
+
+```json
+{"type": "columns", "count": 2, "gutter": "8mm", "rule": true, "content": ["…", "…"]}
+```
+
+Both become sections in Word. They stand in the content of the document or of
+a `section`, not in tables, boxes and controls, and not on the cover. In a
+file that is changed, a `section` does the same.
 
 ### Watermarks
 

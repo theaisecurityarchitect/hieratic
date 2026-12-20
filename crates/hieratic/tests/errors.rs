@@ -95,8 +95,8 @@ fn unknown_words_come_with_a_suggestion() {
 fn values_out_of_range() {
     for (json, start) in [
         (
-            r#"[{"type": "paragraph", "text": "x", "size": "12em"}]"#,
-            "/content/0/size: the unit \"em\" cannot be used",
+            r#"[{"type": "paragraph", "text": "x", "size": "12%"}]"#,
+            "/content/0/size: the unit \"%\" cannot be used",
         ),
         (
             r#"[{"type": "paragraph", "text": "x", "size": "-3pt"}]"#,

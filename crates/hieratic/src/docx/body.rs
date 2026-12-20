@@ -10,16 +10,15 @@ use crate::docx::math::Formulas;
 use crate::docx::props::{ParExtra, RunExtra, border, ppr, rpr, shading};
 use crate::docx::styles::{HEADING_NUM_ID, Styles};
 use crate::docx::{Rels, rel};
+use crate::finer::{Highlight, Strike, Underline};
 use crate::model::{
-    Block, Case, Cell, Code, Divider, Document, Equation, Figure, Heading, Highlight, Inl, Inline,
-    Leader, Link, PageSetup, Par, ParProps, Quote, Row, Script, Slot, Space, Table, TextProps, Toc,
+    Block, Case, Cell, Code, Divider, Document, Equation, Figure, Heading, Inl, Inline, Leader,
+    Link, PageSetup, Par, ParProps, Quote, Row, Script, Slot, Space, Table, TextProps, Toc,
     Watermark,
 };
 use crate::numbering::Pattern;
 use crate::registers::{LEVEL, NEW};
-use crate::values::{
-    Color, Dir, HAlign, Length, Line, LineSpacing, Sides, Size, Stroke, Underline, Width,
-};
+use crate::values::{Color, Dir, HAlign, Length, Line, LineSpacing, Sides, Size, Stroke, Width};
 use crate::xml::Xml;
 
 mod index;
@@ -408,6 +407,8 @@ pub struct Body<'a> {
     figure_info: BTreeMap<*const Figure, FigureInfo>,
     /// The numbers of the equations, and how their fields write them.
     equations: BTreeMap<*const Equation, Number>,
+    /// The numbers of the lines of those that number each.
+    equation_lines: BTreeMap<*const Equation, Vec<Option<Number>>>,
     /// The counters, with their numbers.
     counters: HashMap<*const crate::tally::Counter, tally::Counted>,
     /// The bookmarks at the last counters of a name.
@@ -744,6 +745,7 @@ impl<'a> Body<'a> {
                     body: 0,
                     style: Some(format!("Heading{}", l + 1)),
                     space_after: true,
+                    to_the_left: false,
                     look: TextProps::default(),
                     raw: None,
                 });
@@ -775,6 +777,7 @@ impl<'a> Body<'a> {
         let mut targets = BTreeMap::new();
         let mut figure_info = BTreeMap::new();
         let mut equations = BTreeMap::new();
+        let mut equation_lines = BTreeMap::new();
         let mut figures: Vec<FigureEntry> = Vec::new();
         let mut chapters = Chapters::default();
         let within = |own: Option<crate::model::Within>, style: &str| {
@@ -910,7 +913,37 @@ impl<'a> Body<'a> {
                     },
                 );
             }
-            if let Block::Equation(e, _) = block
+            if let Block::Equation(e, formula) = block
+                && e.number_lines
+            {
+                let pattern = e.pattern().and_then(|p| Pattern::parse(p).ok());
+                let seq = crate::model::sequence_name("equation", lang);
+                let within = within(e.within, "equation");
+                let mut numbers = Vec::with_capacity(formula.lines.len());
+                for line in &formula.lines {
+                    let number = match &pattern {
+                        Some(p) if line.number && line.tag.is_none() => {
+                            Some(chapters.next(&seq, p.counter(0), within))
+                        }
+                        _ => None,
+                    };
+                    if let Some(label) = &line.label {
+                        bookmarks.insert(label.clone(), names.name(label));
+                        let shown = match (&number, &line.tag) {
+                            (Some(n), _) => Some(n.whole()),
+                            (None, Some(tag)) => Some(tag.clone()),
+                            (None, None) => None,
+                        };
+                        targets.insert(
+                            label.clone(),
+                            shown
+                                .map_or(Target::Other, |n| Target::Equation(e.supplement(lang), n)),
+                        );
+                    }
+                    numbers.push(number);
+                }
+                equation_lines.insert(std::ptr::from_ref::<Equation>(e), numbers);
+            } else if let Block::Equation(e, _) = block
                 && let Some(pattern) = e.pattern().and_then(|p| Pattern::parse(p).ok())
             {
                 let seq = crate::model::sequence_name("equation", lang);
@@ -1010,6 +1043,7 @@ impl<'a> Body<'a> {
             targets,
             figure_info,
             equations,
+            equation_lines,
             counters: counters_found,
             last_counters,
             marked_texts: BTreeMap::new(),
@@ -2012,6 +2046,8 @@ impl<'a> Body<'a> {
                     self.bare = false;
                     continue;
                 }
+                // These have become sections.
+                Block::Turn(_) => {}
                 Block::Pagebreak => {
                     // Two breaks in a row are two pages.
                     if self.page_break {
@@ -2191,7 +2227,8 @@ impl<'a> Body<'a> {
             }
             par
         };
-        let uncounted = self.lines_in_part && !self.section.numbered;
+        let uncounted =
+            self.lines_in_part && !self.section.numbered || par.line_numbers == Some(false);
         let was = self.was.take().map(|(was, old_style)| {
             let id = self.id();
             let author = self.signer(was.author.as_deref());
@@ -2489,7 +2526,7 @@ impl<'a> Body<'a> {
         props.size = Some(Size(Length::pt((letter_size * 2.0).round() / 2.0)));
         props.baseline_shift = Some(Length::pt(-down));
         props.font = cap.font.clone().or(props.font);
-        props.color = cap.color.or(props.color);
+        props.color = cap.color.map(Into::into).or(props.color);
         props.bold = cap.bold.or(props.bold);
         let frame = ParProps {
             above: par.above,
@@ -2639,11 +2676,91 @@ impl<'a> Body<'a> {
 
     fn code(&mut self, x: &mut Xml, c: &Code, cx: &BlockCx) {
         let text = cx.text.merged(&c.props);
-        self.open_par(x, Some("Code"), &text, &c.par, cx, None, None);
+        let lines = c.lines();
         let theme = &self.doc.theme;
-        let body = c.text.strip_suffix('\n').unwrap_or(&c.text);
-        run_text(x, body, &text, RunExtra::default(), theme);
-        x.close("w:p");
+        let pieces = |x: &mut Xml, line: &crate::highlight::Line| {
+            for (piece, class) in line {
+                match class.color() {
+                    Some(color) => {
+                        let own = TextProps {
+                            color: Some(color.into()),
+                            ..text.clone()
+                        };
+                        run_text(x, piece, &own, RunExtra::default(), theme);
+                    }
+                    None => run_text(x, piece, &text, RunExtra::default(), theme),
+                }
+            }
+        };
+        if !c.line_numbers && c.marked_lines.is_empty() {
+            self.open_par(x, Some("Code"), &text, &c.par, cx, None, None);
+            for (i, line) in lines.iter().enumerate() {
+                if i > 0 {
+                    x.open("w:r", &[]).empty("w:br", &[]).close("w:r");
+                }
+                pieces(x, line);
+            }
+            x.close("w:p");
+            return;
+        }
+        // Each line is a paragraph, so that it can have a number and a
+        // background. Between them is no space.
+        let last = lines.len() - 1;
+        let number = c.line_numbers.then(|| {
+            let size = text.size.map_or(9.5, |s| s.0.0);
+            let digits = (c.first_line as usize + last).to_string().len().max(2);
+            // The digits of a font for code are 0.6 of its size wide.
+            let wide = (digits as f64 * size * 0.6 * 20.0).ceil() as i32;
+            let indent = c.par.indent.map_or(0, |l| l.twips());
+            let mut def = Abstract {
+                within: self.open_lists,
+                ..Abstract::default()
+            };
+            let digits = Pattern::parse("1").unwrap_or_default();
+            def.levels[0] = Some(Level {
+                marker: Marker::Number(digits, false, c.first_line),
+                at: cx.indent + indent + wide,
+                body: 160,
+                style: None,
+                space_after: false,
+                to_the_left: true,
+                look: TextProps {
+                    color: Some(Color::hex(0x80_80_80).into()),
+                    ..TextProps::default()
+                },
+                raw: None,
+            });
+            (self.numbering.add(def), 0)
+        });
+        let none = Some(Size(Length::ZERO));
+        let mark = c.marked_fill.unwrap_or(Color::hex(0xFF_F3_BF));
+        let no_gap = std::mem::take(&mut self.no_gap);
+        for (i, line) in lines.iter().enumerate() {
+            self.no_gap = no_gap && i == last;
+            let mut par = c.par.clone();
+            if i > 0 {
+                par.above = none;
+                par.page_break_before = None;
+            }
+            if i < last {
+                par.below = none;
+            }
+            if c.marked_lines.contains(&(c.first_line + i as u32)) {
+                par.fill = Some(mark);
+            }
+            let cx = if number.is_some() {
+                par.indent = None;
+                &BlockCx {
+                    indent: 0,
+                    ..cx.clone()
+                }
+            } else {
+                cx
+            };
+            self.open_par(x, Some("Code"), &text, &par, cx, number, None);
+            pieces(x, line);
+            x.close("w:p");
+        }
     }
 
     fn divider(&mut self, x: &mut Xml, d: &Divider, cx: &BlockCx) {
@@ -2709,6 +2826,7 @@ impl<'a> Body<'a> {
                     body: l.body_indent.map_or(360, |s| s.0.twips()).max(60),
                     style: None,
                     space_after: false,
+                    to_the_left: false,
                     look: TextProps::default(),
                     raw: None,
                 })
@@ -2727,6 +2845,7 @@ impl<'a> Body<'a> {
                     body: e.body_indent.map_or(room, |s| s.0.twips()).max(60),
                     style: None,
                     space_after: false,
+                    to_the_left: false,
                     look: TextProps::default(),
                     raw: None,
                 })
@@ -2873,7 +2992,21 @@ impl<'a> Body<'a> {
         };
         let count = items.len();
         self.open_lists += 1;
+        let numbers = match block {
+            Block::Enum(e) => Some(&e.items.numbers),
+            _ => None,
+        };
+        let mut num_id = num_id;
         for (i, item) in items.iter().enumerate() {
+            let number = numbers.and_then(|n| n.get(&i));
+            if let Some(n) = number
+                && let Some(mut level) = self.numbering.level(num_id, depth).cloned()
+            {
+                if let Marker::Number(_, _, first) = &mut level.marker {
+                    *first = *n;
+                }
+                num_id = self.numbering.anew(num_id, depth, &level);
+            }
             let last = cx.flush_end && i + 1 == count;
             self.sublists.remove(&(num_id, depth as u8));
             let mut blocks = item.0.as_slice();
@@ -2980,8 +3113,8 @@ impl<'a> Body<'a> {
         match kind {
             "strong" => p.bold = Some(true),
             "emph" => p.italic = Some(true),
-            "underline" => p.underline = Some(Underline(Some("single"))),
-            "strike" => p.strike = Some(true),
+            "underline" => p.underline = Some(Underline::plain(true)),
+            "strike" => p.strike = Some(Strike(true)),
             "highlight" => p.highlight = Some(Highlight::Marker("yellow")),
             "sub" => p.script = Some(Script::Sub),
             "super" => p.script = Some(Script::Super),
@@ -3341,7 +3474,7 @@ impl<'a> Body<'a> {
         if empty {
             // What Word itself says in an empty control, in grey.
             let grey = TextProps {
-                color: Some(Color::hex(0x80_80_80)),
+                color: Some(Color::hex(0x80_80_80).into()),
                 ..props
             };
             run_text(x, &hint, &grey, extra, theme);
@@ -3497,7 +3630,7 @@ impl<'a> Body<'a> {
                 let hint = crate::model::Par {
                     text: crate::model::Inline(vec![Inl::Text(hint.clone())]),
                     props: TextProps {
-                        color: Some(Color::hex(0x80_80_80)),
+                        color: Some(Color::hex(0x80_80_80).into()),
                         ..TextProps::default()
                     },
                     ..crate::model::Par::default()
@@ -4072,6 +4205,10 @@ impl<'a> Body<'a> {
             Formulas::new(x, &props, e.font.as_ref(), true, theme).write(&formula.body);
             x.close("m:oMathPara");
         };
+        if e.by_line() {
+            self.equation_by_line(x, e, formula, cx);
+            return true;
+        }
         if !e.in_table() {
             let style = cx.style.clone();
             self.open_par(x, style.as_deref(), &cx.text, &par, cx, None, None);
@@ -4101,33 +4238,8 @@ impl<'a> Body<'a> {
             None => vec![total],
         };
         let middle = widths.len() / 2;
-        x.open("w:tbl", &[]).open("w:tblPr", &[]);
-        x.empty("w:tblW", &[("w:w", &total.to_string()), ("w:type", "dxa")]);
-        if cx.indent != 0 {
-            x.empty(
-                "w:tblInd",
-                &[("w:w", &cx.indent.to_string()), ("w:type", "dxa")],
-            );
-        }
-        x.empty("w:tblLayout", &[("w:type", "fixed")]);
-        x.open("w:tblCellMar", &[]);
-        for side in ["w:left", "w:right"] {
-            x.empty(side, &[("w:w", "0"), ("w:type", "dxa")]);
-        }
-        x.close("w:tblCellMar");
-        x.empty("w:tblLook", &[("w:val", "0000")]);
-        // A formula has no place for a description, a table has.
-        if let Some(alt) = e.said() {
-            x.val("w:tblDescription", alt);
-        }
-        x.close("w:tblPr").open("w:tblGrid", &[]);
-        for &w in &widths {
-            x.empty("w:gridCol", &[("w:w", &w.to_string())]);
-        }
-        x.close("w:tblGrid").open("w:tr", &[]);
-        x.open("w:trPr", &[])
-            .empty("w:cantSplit", &[])
-            .close("w:trPr");
+        Self::equation_table(x, e, &widths, cx);
+        Self::equation_row(x);
         let text = cx.text.clone();
         for (i, w) in widths.into_iter().enumerate() {
             let inner = BlockCx {
@@ -4177,6 +4289,252 @@ impl<'a> Body<'a> {
             given: false,
         });
         true
+    }
+
+    /// Opens the table without lines that an equation stands in.
+    fn equation_table(x: &mut Xml, e: &Equation, widths: &[i32], cx: &BlockCx) {
+        let total: i32 = widths.iter().sum();
+        x.open("w:tbl", &[]).open("w:tblPr", &[]);
+        x.empty("w:tblW", &[("w:w", &total.to_string()), ("w:type", "dxa")]);
+        if cx.indent != 0 {
+            x.empty(
+                "w:tblInd",
+                &[("w:w", &cx.indent.to_string()), ("w:type", "dxa")],
+            );
+        }
+        x.empty("w:tblLayout", &[("w:type", "fixed")]);
+        x.open("w:tblCellMar", &[]);
+        for side in ["w:left", "w:right"] {
+            x.empty(side, &[("w:w", "0"), ("w:type", "dxa")]);
+        }
+        x.close("w:tblCellMar");
+        x.empty("w:tblLook", &[("w:val", "0000")]);
+        // A formula has no place for a description, a table has.
+        if let Some(alt) = e.said() {
+            x.val("w:tblDescription", alt);
+        }
+        x.close("w:tblPr").open("w:tblGrid", &[]);
+        for w in widths {
+            x.empty("w:gridCol", &[("w:w", &w.to_string())]);
+        }
+        x.close("w:tblGrid");
+    }
+
+    /// Opens a row of it.
+    fn equation_row(x: &mut Xml) {
+        x.open("w:tr", &[]).open("w:trPr", &[]);
+        x.empty("w:cantSplit", &[]).close("w:trPr");
+    }
+
+    /// Writes an equation line by line: each is a row of a table, and the
+    /// columns stand where the lines are aligned with each other.
+    fn equation_by_line(
+        &mut self,
+        x: &mut Xml,
+        e: &Equation,
+        formula: &crate::math::Formula,
+        cx: &BlockCx,
+    ) {
+        use crate::math::{Math, Table, TextStyle};
+        let props = formula_props(&cx.text, e.size, e.color);
+        let theme = &self.doc.theme;
+        self.flush_breaks(x);
+        self.after_table = None;
+        let one;
+        let (rows, table): (Vec<&[Math]>, Option<&Table>) = match &formula.body {
+            Math::Table(t) if t.lines => (t.rows.iter().map(Vec::as_slice).collect(), Some(t)),
+            other => {
+                one = [other.clone()];
+                (vec![&one[..]], None)
+            }
+        };
+        let count = rows.len();
+        // What stands at the end of each line: the number and its bookmark,
+        // or the words in its place.
+        let pattern = e.pattern().and_then(|p| Pattern::parse(p).ok());
+        let around = pattern.as_ref().map_or(("(", ")"), |p| p.around());
+        let key = std::ptr::from_ref(e);
+        let mut ends: Vec<(Option<Number>, Option<&str>, Option<String>)> = Vec::new();
+        if e.number_lines {
+            let mut numbers = self.equation_lines.get(&key).cloned().unwrap_or_default();
+            numbers.resize(count, None);
+            for (line, number) in formula.lines.iter().zip(numbers) {
+                let mark = line.label.as_ref();
+                let mark = mark.and_then(|l| self.bookmarks.get(l).cloned());
+                ends.push((number, line.tag.as_deref(), mark));
+            }
+        } else if let Some(number) = self.equations.get(&key).cloned() {
+            let mark = e.label.as_ref();
+            let mark = mark.and_then(|l| self.bookmarks.get(&l.0).cloned());
+            ends.resize(count - 1, (None, None, None));
+            ends.push((Some(number), None, mark));
+        }
+        ends.resize(count, (None, None, None));
+        let signs = ends
+            .iter()
+            .filter_map(|(number, tag, _)| match (number, tag) {
+                (Some(n), _) => Some((around.0.len() + around.1.len(), n.whole().chars().count())),
+                (None, Some(tag)) => Some((2, tag.chars().count())),
+                (None, None) => None,
+            });
+        let signs = signs.map(|(a, b)| a + b).max();
+        let total = cx.avail.max(60);
+        let em = cx.text.size.map_or(11.0, |s| s.0.0) * 20.0;
+        let side = signs.map_or(0, |n| {
+            (((n as f64 * 0.62 + 1.0) * em).round() as i32).clamp(1, (total / 4).max(1))
+        });
+        let free = f64::from(total - side);
+        // Where the columns end, if the widest lines stand in the middle.
+        let em = props.size.map_or(11.0, |s| s.0.0) * 20.0;
+        let columns = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1);
+        // Word has at most 63 columns, and narrow ones show nothing.
+        let columns = columns.min(40);
+        let mut wide = vec![0.0f64; columns];
+        for row in &rows {
+            for (i, w) in crate::docx::math::widths(row).enumerate() {
+                // Room between the pairs, which is also what is left if
+                // the letters are wider than was guessed.
+                let gap = if i % 2 == 1 || i == 0 {
+                    1.2 + 0.15 * w
+                } else {
+                    1.0
+                };
+                let i = i.min(columns - 1);
+                wide[i] = wide[i].max((w + gap) * em);
+            }
+        }
+        let all: f64 = wide.iter().sum::<f64>().max(1.0);
+        let shrink = (free / all).min(1.0);
+        let mut at = ((f64::from(total) - all) / 2.0).clamp(0.0, (free - all * shrink).max(0.0));
+        let mut widths = Vec::with_capacity(columns + 1);
+        let mut from = 0i32;
+        for (i, w) in wide.iter().enumerate() {
+            at += w * shrink;
+            let to = if i + 1 == columns {
+                total - side
+            } else {
+                at.round() as i32
+            };
+            let to = to.clamp(from + 1, total);
+            widths.push(to - from);
+            from = to;
+        }
+        if side > 0 {
+            // One column stands in the middle of all.
+            if columns == 1 && total > 3 * side {
+                widths = vec![side, total - 2 * side];
+            }
+            widths.push(side);
+        }
+        let before = usize::from(side > 0 && columns == 1 && total > 3 * side);
+        Self::equation_table(x, e, &widths, cx);
+        let text = cx.text.clone();
+        let usual = Size(Length::pt(6.0));
+        let between = Some(Size(Length::pt(1.5)));
+        for (at, (row, (number, tag, mark))) in rows.iter().zip(ends).enumerate() {
+            let (first, last) = (at == 0, at + 1 == count);
+            let extra: f64 = table.map_or(0.0, |t| {
+                let extra = t.extra.iter().filter(|(r, ..)| *r == at);
+                extra
+                    .map(|(_, room, points)| if *points { *room } else { *room * em / 20.0 })
+                    .sum()
+            });
+            let par = ParProps {
+                above: if first {
+                    larger(Some(e.above.unwrap_or(usual)), cx.edge.above)
+                } else {
+                    between
+                },
+                below: if last {
+                    larger(Some(e.below.unwrap_or(usual)), cx.edge.below)
+                } else {
+                    Some(Size(Length::pt((1.5 + extra).clamp(0.0, 1000.0))))
+                },
+                ..ParProps::default()
+            };
+            Self::equation_row(x);
+            for (i, w) in widths.iter().copied().enumerate() {
+                let inner = BlockCx {
+                    style: cx.style.clone(),
+                    text: text.clone(),
+                    avail: w,
+                    sticky: if last { cx.sticky } else { !e.breakable },
+                    note_size: cx.note_size,
+                    ..BlockCx::default()
+                };
+                x.open("w:tc", &[]).open("w:tcPr", &[]);
+                x.empty("w:tcW", &[("w:w", &w.to_string()), ("w:type", "dxa")]);
+                x.val("w:vAlign", "center").close("w:tcPr");
+                let end = side > 0 && i + 1 == widths.len();
+                let column = i.checked_sub(before);
+                let (align, jc) = match column {
+                    _ if end => (HAlign::End, ""),
+                    _ if columns == 1 => (HAlign::Center, "center"),
+                    Some(c) if c % 2 == 0 => (HAlign::End, "right"),
+                    _ => (HAlign::Start, "left"),
+                };
+                let par = ParProps {
+                    align: Some(align),
+                    ..par.clone()
+                };
+                self.open_par(x, cx.style.as_deref(), &text, &par, &inner, None, None);
+                if end {
+                    let id = mark.as_ref();
+                    if let Some(number) = &number {
+                        run_text(x, around.0, &text, RunExtra::default(), theme);
+                        let id = id.map(|name| self.bookmark_start(x, name));
+                        self.counted(x, number, true, &text, RunExtra::default());
+                        if let Some(id) = id {
+                            Self::bookmark_end(x, id);
+                        }
+                        run_text(x, around.1, &text, RunExtra::default(), theme);
+                    } else if let Some(tag) = tag {
+                        run_text(x, "(", &text, RunExtra::default(), theme);
+                        let id = id.map(|name| self.bookmark_start(x, name));
+                        run_text(x, tag, &text, RunExtra::default(), theme);
+                        if let Some(id) = id {
+                            Self::bookmark_end(x, id);
+                        }
+                        run_text(x, ")", &text, RunExtra::default(), theme);
+                    }
+                } else if i == before
+                    && number.is_none()
+                    && tag.is_none()
+                    && let Some(name) = &mark
+                {
+                    let id = self.bookmark_start(x, name);
+                    Self::bookmark_end(x, id);
+                }
+                let cells: &[Math] = match column {
+                    _ if end => &[],
+                    None => &[],
+                    // What is beyond the last column stands in it.
+                    Some(c) if c + 1 == columns => row.get(c..).unwrap_or_default(),
+                    Some(c) => row.get(c..=c).unwrap_or_default(),
+                };
+                if !cells.is_empty() {
+                    let mut cell = cells.to_vec();
+                    if column.is_some_and(|c| c % 2 == 1) {
+                        // The sign at the start has something before it, or
+                        // it would get no room there.
+                        let before = Math::Text("\u{200b}".into(), TextStyle::default());
+                        cell.insert(0, before);
+                    }
+                    let cell = Math::Row(cell);
+                    x.open("m:oMathPara", &[]).open("m:oMathParaPr", &[]);
+                    x.empty("m:jc", &[("m:val", jc)]).close("m:oMathParaPr");
+                    Formulas::new(x, &props, e.font.as_ref(), true, theme).write(&cell);
+                    x.close("m:oMathPara");
+                }
+                x.close("w:p").close("w:tc");
+            }
+            x.close("w:tr");
+        }
+        x.close("w:tbl");
+        self.after_table = Some(After {
+            space: 0.0,
+            given: false,
+        });
     }
 
     /// Writes a number that Word counts. One that is not `listed` is found by
@@ -4854,7 +5212,8 @@ impl<'a> Body<'a> {
                 return;
             }
             let is_header = r < header_rows;
-            let repeated = t.repeated().filter(|_| !is_header);
+            let body_end = rows.len() - t.role.footer;
+            let repeated = t.repeated().filter(|_| !is_header && r < body_end);
             let part = |r: usize| r.checked_sub(header_rows).and_then(|r| row_parts.get(r));
             if let Some(spec) = repeated {
                 if r == header_rows {
@@ -5030,7 +5389,7 @@ impl<'a> Body<'a> {
                             align: cell.align.or(t.column_align.get(c).copied()),
                             gap: t.role.gap,
                             note_size: None,
-                            sticky: cx.sticky || t.role.sticky,
+                            sticky: cx.sticky || t.role.sticky || row.header.is_some(),
                             indent: 0,
                             avail: (width - own_pad).max(20),
                             list: None,
@@ -5091,7 +5450,7 @@ impl<'a> Body<'a> {
                 if part(r) != part(r + 1) {
                     x.close("w:sdtContent").close("w:sdt");
                 }
-                if r + 1 == rows.len() {
+                if r + 1 == body_end {
                     x.close("w:sdtContent").close("w:sdt");
                 }
             }
@@ -5311,7 +5670,7 @@ fn keep_in_line(x: &mut Xml, items: &[Inl]) {
 fn formula_props(base: &TextProps, size: Option<Size>, color: Option<Color>) -> TextProps {
     base.merged(&TextProps {
         size,
-        color,
+        color: color.map(Into::into),
         ..TextProps::default()
     })
 }
@@ -6112,6 +6471,7 @@ fn styled_list(style: &crate::model::Style, id: &str) -> Abstract {
             body: l.body_indent.map_or(room, |s| s.0.twips()).max(60),
             style: None,
             space_after: false,
+            to_the_left: false,
             look: l.props.clone(),
             raw: None,
         };

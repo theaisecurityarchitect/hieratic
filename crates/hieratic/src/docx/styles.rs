@@ -458,6 +458,22 @@ impl Styles {
                 x.close("w:pPr").close("w:style");
             }
         }
+        // Word writes the numbers of lines in this style.
+        let look = std::iter::once(&doc.page)
+            .chain(doc.sections().into_iter().map(|s| &s.page))
+            .find_map(|p| p.line_numbers.as_ref()?.0.as_ref()?.style.as_deref());
+        if let Some(look) = look
+            && !has("LineNumber")
+        {
+            let attrs = [("w:type", "character"), ("w:styleId", "LineNumber")];
+            x.open("w:style", &attrs);
+            x.val("w:name", "line number")
+                .val("w:basedOn", "DefaultParagraphFont")
+                .val("w:uiPriority", 99);
+            x.empty("w:semiHidden", &[]).empty("w:unhideWhenUsed", &[]);
+            crate::docx::props::rpr(&mut x, look, RunExtra::default(), theme);
+            x.close("w:style");
+        }
         // Styles Word expects in every document.
         if !has("DefaultParagraphFont") {
             let mut attrs = vec![("w:type", "character")];
@@ -981,7 +997,7 @@ fn builtin(key: &str, id: &str, name: &str, kind: StyleKind, text_width: i32) ->
             d.text.size = size(pt);
             d.text.bold = bold.then_some(true);
             d.text.italic = italic.then_some(true);
-            d.text.color = Some(Color::Theme(4));
+            d.text.color = Some(Color::Theme(4).into());
             d.par.sticky = Some(true);
             d.par.breakable = Some(false);
             d.par.above = size(above);
@@ -993,7 +1009,7 @@ fn builtin(key: &str, id: &str, name: &str, kind: StyleKind, text_width: i32) ->
             d.quick = true;
             d.major_font = true;
             d.text.size = size(26.0);
-            d.text.color = Some(Color::Theme(4));
+            d.text.color = Some(Color::Theme(4).into());
             d.par.below = size(6.0);
             d.par.line_spacing = Some(LineSpacing::Multiple(1.0));
             d.par.tight = Some(true);
@@ -1003,14 +1019,14 @@ fn builtin(key: &str, id: &str, name: &str, kind: StyleKind, text_width: i32) ->
             d.priority = 11;
             d.quick = true;
             d.text.size = size(14.0);
-            d.text.color = grey;
+            d.text.color = grey.map(Into::into);
             d.par.below = size(14.0);
         }
         "quote" => {
             d.priority = 29;
             d.quick = true;
             d.text.italic = Some(true);
-            d.text.color = Some(Color::hex(0x404040));
+            d.text.color = Some(Color::hex(0x404040).into());
             d.par.indent = Some(Length::mm(10.0));
             d.par.indent_end = Some(Length::mm(10.0));
             d.par.above = size(6.0);
@@ -1038,7 +1054,7 @@ fn builtin(key: &str, id: &str, name: &str, kind: StyleKind, text_width: i32) ->
             d.quick = true;
             d.text.size = size(9.0);
             d.text.italic = Some(true);
-            d.text.color = grey;
+            d.text.color = grey.map(Into::into);
             d.par.below = size(10.0);
         }
         "list" => {
@@ -1109,8 +1125,8 @@ fn builtin(key: &str, id: &str, name: &str, kind: StyleKind, text_width: i32) ->
             d.text.script = Some(crate::model::Script::Super);
         }
         "link" => {
-            d.text.color = Some(Color::Theme(10));
-            d.text.underline = Some(crate::values::Underline(Some("single")));
+            d.text.color = Some(Color::Theme(10).into());
+            d.text.underline = Some(crate::finer::Underline::plain(true));
         }
         "table" => {
             d.priority = 39;

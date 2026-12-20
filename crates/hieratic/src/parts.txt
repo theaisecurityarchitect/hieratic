@@ -134,6 +134,10 @@
 # pagebreak
 {"hieratic": 1, "content": ["First page.", {"type": "pagebreak"}, "Second page."]}
 
+# columns
+{"hieratic": 1,
+ "content": ["Over the whole width.", {"type": "columns", "count": 2, "content": ["On the left.", "On the right."]}, "Below."]}
+
 # colbreak
 {"hieratic": 1, "page": {"columns": 2}, "content": ["First column.", {"type": "colbreak"}, "Second column."]}
 
@@ -145,14 +149,19 @@
  ]}
 
 # quote
-{"hieratic": 1, "content": [{"type": "quote", "content": "Less is more.", "attribution": "Mies van der Rohe"}]}
+{"hieratic": 1, "lang": "de-DE",
+ "content": [["Sie sagte ", {"type": "quote", "content": "noch nicht"}, "."],
+   {"type": "quote", "content": "Ich weiß, dass ich nichts weiß.", "attribution": "Sokrates"}]}
 
 # code
 {"hieratic": 1,
  "content": [
    ["Call ", {"type": "code", "text": "main()"}, " first:"],
-   {"type": "code", "text": "fn main() {\n    println!(\"Hello\");\n}"}
+   {"type": "code", "language": "rust", "line_numbers": true, "text": "fn main() {\n    println!(\"Hello\");\n}"}
  ]}
+
+# title
+{"hieratic": 1, "info": {"title": "Annual report"}, "content": [{"type": "title"}, "The year in short."]}
 
 # divider space
 {"hieratic": 1,
@@ -190,7 +199,9 @@
 {"hieratic": 1,
  "content": [
    ["With ", {"type": "math", "tex": "a \\neq 0"}, " it follows:"],
-   {"type": "equation", "tex": "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"}
+   {"type": "equation", "tex": "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"},
+   {"type": "equation", "formula": ["x = ", {"type": "fraction", "above": ["a", "+", 1], "below": "b"}]},
+   {"type": "equation", "number_lines": true, "tex": "a &= b + c \\label{first} \\\\ &= d \\notag"}
  ]}
 
 # control
@@ -293,8 +304,3 @@
 {"hieratic": 1,
  "content": [["Press ", {"type": "box", "stroke": "0.5pt", "inset": 2, "radius": 3, "content": "Ctrl+C"}, "."],
    ["Name: ", {"type": "box", "width": "1fr", "stroke": {"bottom": "0.5pt"}}]]}
-
-# quote
-{"hieratic": 1, "lang": "de-DE",
- "content": [["Sie sagte ", {"type": "quote", "content": "noch nicht"}, "."],
-   {"type": "quote", "content": "Ich weiß, dass ich nichts weiß.", "attribution": "Sokrates"}]}

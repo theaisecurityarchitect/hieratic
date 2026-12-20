@@ -414,3 +414,108 @@ fn a_file_with_formulas_can_be_changed() {
     assert_eq!(text_of(changed.document().descendants("w:p")[0]), "new");
     assert_eq!(changed.document().descendants("m:oMath").len(), 2);
 }
+
+#[test]
+fn parts_make_the_same_formula_as_the_notation() {
+    let same = |tex: &str, parts: &str| {
+        let tex = serde_json::to_string(tex).expect("text");
+        let a = render_content(&format!(r#"[{{"type": "equation", "tex": {tex}}}]"#));
+        let b = render_content(&format!(r#"[{{"type": "equation", "formula": {parts}}}]"#));
+        assert_eq!(a.raw("word/document.xml"), b.raw("word/document.xml"));
+    };
+    same(
+        r"\frac{a+b}{2} = \sqrt[3]{x}",
+        r#"[{"type": "fraction", "above": "a + b", "below": 2}, "=", {"type": "root", "of": "x", "index": 3}]"#,
+    );
+    same(
+        r"\begin{pmatrix}1 & 2\\3 & 4\end{pmatrix}",
+        r#"{"type": "matrix", "rows": [[1, 2], [3, "4"]]}"#,
+    );
+    same(
+        r"\sum_{i=1}^{n} x_i",
+        r#"[{"type": "scripts", "of": "∑", "below": "i=1", "above": "n"}, {"type": "scripts", "of": "x", "below": "i"}]"#,
+    );
+    same(
+        r"\mathbb{R} \overbrace{ab} \cancel{x} \boxed{y}",
+        r#"[{"type": "styled", "of": "R", "letters": "double"}, {"type": "accent", "of": "ab", "mark": "overbrace"}, {"type": "cancel", "of": "x"}, {"type": "boxed", "of": "y"}]"#,
+    );
+}
+
+#[test]
+fn a_mistake_in_a_part_is_named() {
+    let wrong = |formula: &str, what: &str| {
+        let doc = format!(
+            r#"{{"hieratic": 1, "content": [{{"type": "equation", "formula": {formula}}}]}}"#
+        );
+        let found = problems(&doc);
+        assert!(
+            found.iter().any(|p| p.to_string().contains(what)),
+            "{formula}: {found:?}"
+        );
+    };
+    wrong(r#""\\frac{a}{b}""#, "has no meaning in a part");
+    wrong(r#"{"type": "fractoin", "above": 1}"#, "fraction");
+    wrong(r#"{"above": 1}"#, "needs a \"type\"");
+    wrong(r#"{"type": "scripts", "of": "x"}"#, "\"above\", \"below\"");
+    wrong(
+        r#"{"type": "fenced", "of": "x", "open": "x"}"#,
+        "no bracket",
+    );
+    wrong(r#"{"type": "tex", "tex": "\\frac{a"}"#, "/formula/tex");
+    wrong(
+        r#"[1, {"type": "lines", "rows": [{"cells": ["a"], "label": "q"}]}]"#,
+        "outermost",
+    );
+    let both = problems(
+        r#"{"hieratic": 1, "content": [{"type": "equation", "tex": "a", "formula": "b"}]}"#,
+    );
+    assert!(both[0].to_string().contains("not by both"));
+}
+
+#[test]
+fn every_line_of_an_equation_may_have_a_number() {
+    let file = render_content(
+        r#"["See ", [{"type": "ref", "to": "b"}, " and ", {"type": "ref", "to": "t"}],
+            {"type": "equation", "number_lines": true, "tex":
+             "a &= b \\label{a} \\\\ &= c \\notag \\\\ d &= e \\label{b} \\\\ f &= g \\tag{X} \\label{t}"}]"#,
+    );
+    let doc = file.document();
+    let rows = doc.descendants("w:tr");
+    assert_eq!(rows.len(), 4);
+    let ends: Vec<String> = rows
+        .iter()
+        .map(|r| text_of(r.descendants("w:tc").last().expect("a cell")))
+        .collect();
+    assert_eq!(ends, ["(1)", "", "(2)", "(X)"]);
+    let text = text_of(&doc);
+    assert!(text.contains("Equation\u{a0}2"), "{text}");
+    assert!(text.contains("Equation\u{a0}X"), "{text}");
+    // All but the last line keep with the next.
+    let kept: Vec<bool> = rows
+        .iter()
+        .map(|r| !r.descendants("w:keepNext").is_empty())
+        .collect();
+    assert_eq!(kept, [true, true, true, false]);
+
+    let found = problems(
+        r#"{"hieratic": 1, "content": [{"type": "equation", "tex": "a \\label{x} \\\\ b"}]}"#,
+    );
+    assert!(found[0].to_string().contains("number_lines"), "{found:?}");
+    let found = problems(
+        r#"{"hieratic": 1, "content": [{"type": "equation", "number_lines": true, "tex": "a \\label{x} \\\\ b \\label{x}"}]}"#,
+    );
+    assert!(found[0].to_string().contains("x"), "{found:?}");
+}
+
+#[test]
+fn the_lines_of_an_equation_may_go_on_on_the_next_page() {
+    let file = render_content(
+        r#"[{"type": "equation", "breakable": true, "numbering": "(1)", "tex": "a &= b \\\\ &= c"},
+            {"type": "equation", "breakable": true, "tex": "a = b"}]"#,
+    );
+    let doc = file.document();
+    let rows = doc.descendants("w:tr");
+    assert_eq!(rows.len(), 2, "one line is no table");
+    assert!(doc.descendants("w:keepNext").is_empty());
+    assert!(text_of(rows[1]).ends_with("(1)"));
+}

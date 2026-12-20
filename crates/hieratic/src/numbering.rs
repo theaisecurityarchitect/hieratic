@@ -391,7 +391,7 @@ fn chinese(n: u32, formal: bool) -> String {
 
 /// A parsed numbering pattern: counting signs with the text before each, and
 /// the text after the last.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Pattern {
     pieces: Vec<(String, Counter)>,
     suffix: String,

@@ -184,7 +184,7 @@ impl<'a> Formulas<'a> {
     fn run_props(&self) -> TextProps {
         let mut p = self.props.clone();
         if let Some(color) = self.color {
-            p.color = Some(color);
+            p.color = Some(color.into());
         }
         p
     }
@@ -197,7 +197,7 @@ impl<'a> Formulas<'a> {
         let text = std::mem::take(&mut self.pending);
         let look = std::mem::take(&mut self.look);
         let mut p = self.run_props();
-        p.color = look.color.or(self.props.color);
+        p.color = look.color.map(Into::into).or(self.props.color);
         self.x.open("m:r", &[]);
         if look
             != (Look {
@@ -1194,6 +1194,8 @@ impl<'a> Formulas<'a> {
                 alphabet: Alphabet::Plain,
                 bold: false,
                 italic: None,
+                own_family: false,
+                own_bold: false,
             },
             Limits::Never,
         );
@@ -1265,6 +1267,11 @@ fn width(m: &Math) -> f64 {
             rows.fold(0.0, f64::max)
         }
     }
+}
+
+/// How wide the cells of a line are, each in sizes of its letters, roughly.
+pub fn widths(cells: &[Math]) -> impl Iterator<Item = f64> {
+    cells.iter().map(width)
 }
 
 /// Whether a part holds no matrix, so that it may be written twice.

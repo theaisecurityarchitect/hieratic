@@ -51,6 +51,24 @@ impl Length {
         (self.0 * 12700.0).round() as i64
     }
 
+    /// Reads a length such as `1.2em`, where `em` is the size of the text
+    /// around, as far as the document says it.
+    fn relative(s: &str, em: f64) -> Option<Result<Self, String>> {
+        let number = s.trim().strip_suffix("em")?.trim();
+        // It was checked to be a number, and a point is the usual unit.
+        let plain = number.ends_with(|c: char| c.is_ascii_digit() || c == '.');
+        plain.then(|| {
+            let length = Self::parse(number)?;
+            let v = length.0 * em;
+            if v.abs() > MAX_LENGTH_PT {
+                return Err(format!(
+                    "the length is too large; the most is {MAX_LENGTH_PT} pt (22 in)"
+                ));
+            }
+            Ok(Self(v))
+        })
+    }
+
     /// Parses a length such as `12pt`, `2.5cm` or `-3mm`.
     pub fn parse(s: &str) -> Result<Self, String> {
         let t = s.trim();
@@ -100,7 +118,7 @@ impl Decode for Length {
                     None
                 }
             },
-            Value::String(s) => match Self::parse(s) {
+            Value::String(s) => match Self::relative(s, cx.em).unwrap_or_else(|| Self::parse(s)) {
                 Ok(l) => Some(l),
                 Err(e) => {
                     cx.error_hint(e, LENGTH_HINT);
@@ -117,7 +135,7 @@ impl Decode for Length {
     fn schema(defs: &mut Defs) -> Value {
         defs.named("Length", |_| {
             json!({
-                "description": "A length: a number of points, or a string with a unit: pt, mm, cm, in, px.",
+                "description": "A length: a number of points, or a string with a unit: pt, mm, cm, in, px, or em for the size of the text.",
                 "anyOf": [{ "type": "number" }, { "type": "string" }]
             })
         })
@@ -246,6 +264,9 @@ impl Color {
                 _ => Err(None),
             };
         }
+        if t.ends_with(')') {
+            return crate::color::function(&t).map_err(|e| Some(e.to_owned()));
+        }
         if let Some((_, v)) = NAMED_COLORS.iter().find(|(n, _)| *n == t) {
             return Ok(Self::hex(*v));
         }
@@ -271,7 +292,7 @@ impl Decode for Color {
                 cx.error(
                     format!("\"{}\" is not a colour", shorten(s)),
                     hint.or_else(|| {
-                        Some("write \"#rrggbb\", a name such as \"navy\", a theme colour such as \"accent1\", or \"auto\"".into())
+                        Some("write \"#rrggbb\", a name such as \"navy\", \"rgb(20, 40, 60)\", a theme colour such as \"accent1\", or \"auto\"".into())
                     }),
                 );
                 None
@@ -282,7 +303,7 @@ impl Decode for Color {
     fn schema(defs: &mut Defs) -> Value {
         defs.named("Color", |_| {
             json!({
-                "description": "A colour: \"#rgb\", \"#rrggbb\", a name such as \"navy\", a theme colour (dark1, light1, dark2, light2, accent1 to accent6, hyperlink), or \"auto\".",
+                "description": "A colour: \"#rgb\", \"#rrggbb\", a name such as \"navy\", rgb(), luma(), cmyk(), oklab(), oklch(), hsl(), hsv() or linear-rgb(), a theme colour (dark1, light1, dark2, light2, accent1 to accent6, hyperlink), or \"auto\".",
                 "type": "string"
             })
         })
@@ -637,7 +658,7 @@ impl Decode for Stroke {
             Value::String(s) => {
                 let mut line = Line::default();
                 let mut words = 0;
-                for word in s.split_whitespace().filter(|w| *w != "+") {
+                for word in crate::color::words(s).filter(|w| *w != "+") {
                     words += 1;
                     if words > 4 {
                         cx.error("a line has a thickness, a colour and a pattern", None);
@@ -737,57 +758,6 @@ impl Decode for Weight {
         json!({
             "description": "A font weight: a number from 100 to 900, or thin, light, regular, medium, semibold, bold, extrabold, black. Word shows 600 and more as bold.",
             "anyOf": [{ "type": "integer", "minimum": 1, "maximum": 1000 }, { "type": "string" }]
-        })
-    }
-}
-
-/// An underline: on, off, or a pattern.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Underline(pub Option<&'static str>);
-
-const UNDERLINES: &[(&str, &str)] = &[
-    ("single", "single"),
-    ("solid", "single"),
-    ("double", "double"),
-    ("dotted", "dotted"),
-    ("dashed", "dash"),
-    ("dash_dotted", "dotDash"),
-    ("thick", "thick"),
-    ("wavy", "wave"),
-    ("words", "words"),
-];
-
-impl Decode for Underline {
-    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
-        match v {
-            Value::Bool(true) => Some(Self(Some("single"))),
-            Value::Bool(false) | Value::Null => Some(Self(None)),
-            Value::String(s) => {
-                let t = s.trim().to_ascii_lowercase().replace('-', "_");
-                if t == "none" {
-                    return Some(Self(None));
-                }
-                if let Some((_, w)) = UNDERLINES.iter().find(|(n, _)| *n == t) {
-                    return Some(Self(Some(w)));
-                }
-                let names: Vec<&str> = UNDERLINES.iter().map(|(n, _)| *n).collect();
-                cx.error(
-                    format!("\"{}\" is not a kind of underline", shorten(s)),
-                    suggest(&t, &names),
-                );
-                None
-            }
-            _ => {
-                cx.expected("true, false or a kind of underline", v);
-                None
-            }
-        }
-    }
-
-    fn schema(_: &mut Defs) -> Value {
-        json!({
-            "description": "An underline: true, false, or single, double, dotted, dashed, dash_dotted, thick, wavy, words.",
-            "anyOf": [{ "type": "boolean" }, { "type": "string" }]
         })
     }
 }

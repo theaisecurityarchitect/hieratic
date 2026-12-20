@@ -1,7 +1,8 @@
 //! Writes the properties of text and of paragraphs. The order of the
 //! elements is the one the schema of the file format demands.
 
-use crate::model::{Case, Highlight, Leader, ParProps, Script, TabAlign, TextProps, Theme};
+use crate::finer::Highlight;
+use crate::model::{Case, Leader, ParProps, Script, TabAlign, TextProps, Theme};
 use crate::values::{Color, Dir, HAlign, LineSpacing, Sides, Size, Stroke};
 use crate::xml::Xml;
 
@@ -76,7 +77,7 @@ pub fn run_props(x: &mut Xml, p: &TextProps, extra: RunExtra, theme: &Theme) {
         x.flag("w:smallCaps", sc);
     }
     if let Some(s) = p.strike {
-        x.flag("w:strike", s);
+        x.flag("w:strike", s.0);
     }
     if let Some(s) = p.double_strike {
         x.flag("w:dstrike", s);
@@ -88,7 +89,7 @@ pub fn run_props(x: &mut Xml, p: &TextProps, extra: RunExtra, theme: &Theme) {
         x.flag("w:vanish", h);
     }
     if let Some(c) = p.color {
-        let (hex, theme_name) = color_attrs(c, theme);
+        let (hex, theme_name) = color_attrs(c.flat, theme);
         match theme_name {
             Some(t) => x.empty("w:color", &[("w:val", &hex), ("w:themeColor", t)]),
             None => x.empty("w:color", &[("w:val", &hex)]),
@@ -96,6 +97,13 @@ pub fn run_props(x: &mut Xml, p: &TextProps, extra: RunExtra, theme: &Theme) {
     }
     if let Some(t) = p.tracking {
         x.val("w:spacing", t.twips());
+    }
+    if let Some(w) = p.finer.font_width {
+        x.val("w:w", w.0);
+    }
+    if let Some(on) = p.finer.kerning {
+        // From which size on, in half points; 0 is off.
+        x.val("w:kern", if on { 2 } else { 0 });
     }
     if let Some(shift) = p.baseline_shift {
         x.val("w:position", shift.half_points());
@@ -114,10 +122,25 @@ pub fn run_props(x: &mut Xml, p: &TextProps, extra: RunExtra, theme: &Theme) {
         _ => {}
     }
     if let Some(u) = p.underline {
-        x.val("w:u", u.0.unwrap_or("none"));
+        let kind = u.kind.unwrap_or("none");
+        match u.color.map(|c| color_attrs(c, theme)) {
+            Some((hex, Some(t))) => x.empty(
+                "w:u",
+                &[("w:val", kind), ("w:color", &hex), ("w:themeColor", t)],
+            ),
+            Some((hex, None)) => x.empty("w:u", &[("w:val", kind), ("w:color", &hex)]),
+            None => x.val("w:u", kind),
+        };
     }
-    if let Some(Highlight::Shade(c)) = p.highlight {
-        shading(x, c, theme);
+    match &p.highlight {
+        Some(Highlight::Shade(c)) => shading(x, *c, theme),
+        Some(Highlight::Framed(fill, line)) => {
+            border(x, "w:bdr", &Stroke::Line(line.clone()), 0, theme);
+            if let Some(c) = fill {
+                shading(x, *c, theme);
+            }
+        }
+        _ => {}
     }
     if let Some(script) = p.script {
         x.val(
@@ -142,6 +165,7 @@ pub fn run_props(x: &mut Xml, p: &TextProps, extra: RunExtra, theme: &Theme) {
             ],
         );
     }
+    crate::finer::write(x, p, theme);
 }
 
 /// Writes `w:rPr` if there is anything to say.

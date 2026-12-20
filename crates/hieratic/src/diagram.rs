@@ -22,7 +22,7 @@ use crate::shape::{
     Fill, FillFit, Flip, Form, Group, GroupSpec, LineEnd, Part, Parts, Shape, ShapeSpec, Side, Tip,
 };
 use crate::values::{
-    Color, Dash, HAlign, Length, Line, LineSpacing, Sides, Size, Stroke, Underline, VAlign, Width,
+    Color, Dash, HAlign, Length, Line, LineSpacing, Sides, Size, Stroke, VAlign, Width,
 };
 
 /// The size of normal text in a diagram, in the units of Iteru.
@@ -1259,14 +1259,14 @@ impl Drawing<'_> {
             let runs = l.runs.iter().filter(|r| !r.text.is_empty()).map(|r| {
                 let props = TextProps {
                     size: Some(size),
-                    color: Some(self.letters(r.color, behind)),
+                    color: Some(self.letters(r.color, behind).into()),
                     bold: Some(r.bold),
                     italic: Some(r.italic),
-                    underline: Some(Underline(r.underline.then_some("single"))),
-                    strike: Some(r.strike),
+                    underline: Some(crate::finer::Underline::plain(r.underline)),
+                    strike: Some(crate::finer::Strike(r.strike)),
                     // What the text around has is not for a diagram.
                     double_strike: Some(false),
-                    highlight: Some(crate::model::Highlight::None),
+                    highlight: Some(crate::finer::Highlight::None),
                     smallcaps: Some(false),
                     case: Some(crate::model::Case::Normal),
                     script: Some(crate::model::Script::Normal),

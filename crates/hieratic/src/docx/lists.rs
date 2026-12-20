@@ -26,6 +26,8 @@ pub struct Level {
     pub style: Option<String>,
     /// Whether a space follows the marker in place of a tab, for headings.
     pub space_after: bool,
+    /// Whether the marker ends where it would start, as numbers of lines do.
+    pub to_the_left: bool,
     /// The look of the marker.
     pub look: crate::model::TextProps,
     /// The level as a template says it. It is written as it is; the rest
@@ -133,8 +135,14 @@ impl Numbering {
 
     /// Gives a list a level it does not have yet.
     pub fn set_level(&mut self, num_id: u32, depth: usize, level: Level) {
-        if let Some(i) = self.at(num_id) {
-            self.abstracts[i].levels[depth] = Some(level);
+        let Some(i) = self.at(num_id) else { return };
+        // A list that only begins anew shares the levels of the first one.
+        // Word shows no marks at all where it brings a level of its own and
+        // another begins anew.
+        let root = self.abstracts[i].of.and_then(|(id, _)| self.at(id));
+        match root.filter(|r| self.abstracts[*r].levels[depth].is_none()) {
+            Some(root) => self.abstracts[root].levels[depth] = Some(level),
+            None => self.abstracts[i].levels[depth] = Some(level),
         }
     }
 
@@ -325,6 +333,7 @@ fn fill(def: &Abstract) -> Vec<Level> {
                 style: None,
                 space_after: prev.space_after,
                 look: prev.look.clone(),
+                to_the_left: false,
                 raw: None,
             },
             (None, None) => Level {
@@ -333,6 +342,7 @@ fn fill(def: &Abstract) -> Vec<Level> {
                 body: 360,
                 style: None,
                 space_after: false,
+                to_the_left: false,
                 look: Default::default(),
                 raw: None,
             },
@@ -404,7 +414,7 @@ fn write_level(x: &mut Xml, l: usize, level: &Level, theme: &crate::model::Theme
             x.val("w:lvlText", pattern.level_text(l, *full));
         }
     }
-    x.val("w:lvlJc", "left");
+    x.val("w:lvlJc", if level.to_the_left { "right" } else { "left" });
     x.open("w:pPr", &[]);
     let left = (level.at + level.body).to_string();
     let hanging = level.body.to_string();
@@ -446,6 +456,7 @@ fn raw_level(e: &crate::xml::Element, depth: usize) -> Level {
         body: hanging,
         style: val("w:pStyle").map(str::to_owned),
         space_after: false,
+        to_the_left: val("w:lvlJc") == Some("right"),
         look: Default::default(),
         raw: Some(e.clone()),
     }

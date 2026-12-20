@@ -172,7 +172,7 @@ pub(crate) fn decode(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
             bottom: size(inset[3]),
         }),
         valign: Some(VAlign::Top),
-        color: b.props.color,
+        color: b.props.color.map(|c| c.flat),
         decorative: empty,
         content: b.content,
         ..ShapeSpec::default()
@@ -209,7 +209,7 @@ fn rest_of_line(line: Option<Line>, mut props: TextProps) -> Inl {
         },
     };
     if let Some(paint) = line.and_then(|l| l.paint) {
-        props.color = Some(paint);
+        props.color = Some(paint.into());
     }
     Inl::Repeat(leader, Box::new(props))
 }

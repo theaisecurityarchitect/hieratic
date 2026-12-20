@@ -9,9 +9,11 @@ use serde_json::{Map, Value, json};
 use crate::decode::{
     Cx, Decode, Defs, Object, OneOrMany, decode_map, object_schema, shorten, suggest,
 };
+use crate::finer::{Highlight, Ink, Strike, Underline};
+use crate::math::json::Part;
 use crate::values::{
-    Color, Dir, HAlign, Length, LineSpacing, Sides, Size, Stroke, THEME_COLORS, Underline, VAlign,
-    Weight, Width,
+    Color, Dir, HAlign, Length, LineSpacing, Sides, Size, Stroke, THEME_COLORS, VAlign, Weight,
+    Width,
 };
 use crate::{keyword, object};
 
@@ -495,65 +497,6 @@ keyword! {
     }
 }
 
-/// A highlight behind text: one of Word's marker colours, or any colour as
-/// shading.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Highlight {
-    /// Switched off.
-    None,
-    /// One of the sixteen marker colours of Word, by its Word name.
-    Marker(&'static str),
-    /// Any other colour, written as shading behind the text.
-    Shade(Color),
-}
-
-const MARKERS: &[(&str, &str)] = &[
-    ("yellow", "yellow"),
-    ("green", "green"),
-    ("cyan", "cyan"),
-    ("magenta", "magenta"),
-    ("blue", "blue"),
-    ("red", "red"),
-    ("dark_blue", "darkBlue"),
-    ("dark_cyan", "darkCyan"),
-    ("dark_green", "darkGreen"),
-    ("dark_magenta", "darkMagenta"),
-    ("dark_red", "darkRed"),
-    ("dark_yellow", "darkYellow"),
-    ("dark_gray", "darkGray"),
-    ("light_gray", "lightGray"),
-];
-
-impl Decode for Highlight {
-    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
-        match v {
-            Value::Bool(true) => Some(Self::Marker("yellow")),
-            Value::Bool(false) | Value::Null => Some(Self::None),
-            Value::String(s) => {
-                let t = s.trim().to_ascii_lowercase().replace('-', "_");
-                if t == "none" {
-                    return Some(Self::None);
-                }
-                if let Some((_, w)) = MARKERS.iter().find(|(n, _)| *n == t) {
-                    return Some(Self::Marker(w));
-                }
-                Color::decode(v, cx).map(Self::Shade)
-            }
-            _ => {
-                cx.expected("true, false or a colour", v);
-                None
-            }
-        }
-    }
-
-    fn schema(_: &mut Defs) -> Value {
-        json!({
-            "description": "A highlight: true (yellow), false, a marker colour of Word (yellow, green, cyan, magenta, blue, red, dark_blue, dark_cyan, dark_green, dark_magenta, dark_red, dark_yellow, dark_gray, light_gray), or any colour such as \"#ffe9a8\".",
-            "anyOf": [{ "type": "boolean" }, { "type": "string" }]
-        })
-    }
-}
-
 object! {
     /// How text looks. Every property is optional; what is left out comes
     /// from the style.
@@ -568,12 +511,12 @@ object! {
         pub bold: Option<bool>,
         /// Italic.
         pub italic: Option<bool>,
-        /// The colour of the text.
-        pub color: Option<Color>,
+        /// The colour of the text, or a gradient of up to ten colours.
+        pub color: Option<Ink>,
         /// An underline.
         pub underline: Option<Underline>,
         /// A line through the text.
-        pub strike: Option<bool>,
+        pub strike: Option<Strike>,
         /// Two lines through the text.
         pub double_strike: Option<bool>,
         /// A highlight behind the text.
@@ -595,6 +538,7 @@ object! {
         /// Hidden text: kept in the file, not shown or printed.
         pub hidden: Option<bool>,
     }
+    flatten(finer: crate::finer::Finer)
 }
 
 impl TextProps {
@@ -611,7 +555,10 @@ impl TextProps {
     /// These properties with those of `over` on top.
     pub fn merged(&self, over: &Self) -> Self {
         macro_rules! pick {
-            ($($f:ident),*) => { Self { $($f: over.$f.clone().or_else(|| self.$f.clone()),)* } };
+            ($($f:ident),*) => { Self {
+                $($f: over.$f.clone().or_else(|| self.$f.clone()),)*
+                finer: self.finer.merged(&over.finer),
+            } };
         }
         let mut out = pick!(
             font,
@@ -731,6 +678,8 @@ object! {
         pub hyphenate: Option<bool>,
         /// Whether the space between paragraphs of the same style is dropped.
         pub tight: Option<bool>,
+        /// Whether the lines are counted where lines are numbered. For the document: numbers beside all lines, as in "page".
+        pub line_numbers: Option<bool>,
         /// The level in the outline of the document, 1 to 9, for paragraphs that are not headings.
         pub outline_level: Option<u8>,
     }
@@ -767,6 +716,7 @@ impl ParProps {
             inset,
             hyphenate,
             tight,
+            line_numbers,
             outline_level
         );
         if over.align.is_some() {
@@ -2630,6 +2580,10 @@ impl Decode for LinkTo {
         }
         match link_address(to) {
             Ok(address) => Some(Self(address)),
+            Err(_) if may_be_label(to) => {
+                cx.refer_or_address(to);
+                Some(Self(format!("#{to}")))
+            }
             Err(hint) => {
                 cx.error(
                     format!("\"{}\" cannot be the target of a link", shorten(to)),
@@ -2749,6 +2703,27 @@ pub(crate) fn link_address(to: &str) -> Result<String, &'static str> {
     Ok(out)
 }
 
+/// Whether the target of a link without "#" names an element of the document.
+pub(crate) fn may_be_label(to: &str) -> bool {
+    let word = to.split(':').next().unwrap_or(to).to_ascii_lowercase();
+    !to.is_empty()
+        && !to.starts_with("www.")
+        && !to.contains(['/', '\\', '@', '(', '?', '%'])
+        && !to.chars().any(|c| c.is_control() || c.is_whitespace())
+        && ![
+            "http",
+            "https",
+            "mailto",
+            "tel",
+            "ftp",
+            "file",
+            "data",
+            "javascript",
+            "vbscript",
+        ]
+        .contains(&word.as_str())
+}
+
 fn check_link(link: &mut Link, cx: &mut Cx) {
     let to = link.to.trim().to_owned();
     if let Some(label) = to.strip_prefix('#') {
@@ -2757,6 +2732,11 @@ fn check_link(link: &mut Link, cx: &mut Cx) {
         return;
     }
     match link_address(&to) {
+        // Without "#" it may be the label of an element as well.
+        Err(_) if may_be_label(&to) => {
+            cx.key("to", |cx| cx.refer_or_address(&to));
+            link.to = format!("#{to}");
+        }
         Ok(address) => {
             // The text shown stays as written.
             if link.text.0.is_empty() {
@@ -2874,8 +2854,13 @@ const BLOCK_ELEMENTS: &[(&str, &str)] = &[
     ("pad", "Space around content."),
     ("stack", "Content one below the other, or side by side."),
     ("terms", "A list of terms, each with what it means."),
-    ("pagebreak", "A page break."),
+    (
+        "pagebreak",
+        "A page break, perhaps with another page setup from there on.",
+    ),
     ("colbreak", "A column break."),
+    ("columns", "Content set in columns."),
+    ("title", "The title of the document, large and bold."),
     ("section", "A part of the document with its own page setup."),
     ("toc", "A table of contents."),
     ("index", "The index: the marked terms with their pages."),
@@ -3039,10 +3024,77 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
     crate::quoting::apart(&tag, cx, |cx| decode_inline_tag(&tag, map, cx))
 }
 
+object! {
+    /// The end of a line.
+    pub struct LineBreak {
+        /// Whether the line it ends is stretched. Without effect in Word.
+        pub justify: Option<bool>,
+    }
+}
+
+/// Room in a line, in points: blanks as wide as the letters are high, drawn
+/// wider or narrower.
+fn blank(points: f64) -> Inl {
+    const HEIGHT: f64 = 8.0;
+    let signs = (points / (HEIGHT * 6.0)).ceil().max(1.0);
+    let width = (points / (HEIGHT * signs) * 100.0)
+        .round()
+        .clamp(1.0, 600.0);
+    Inl::Span(Span {
+        text: Inline(vec![Inl::Text("\u{2003}".repeat(signs as usize))]),
+        kind: "span".into(),
+        props: TextProps {
+            size: Some(Size(Length::pt(HEIGHT))),
+            finer: crate::finer::Finer {
+                font_width: Some(crate::finer::FontWidth(width as u16)),
+                ..Default::default()
+            },
+            ..TextProps::default()
+        },
+        ..Span::default()
+    })
+}
+
+/// Reads a piece of code in a line, with colours.
+fn code_in_line(map: &Map<String, Value>, cx: &mut Cx) -> Inl {
+    let code: Code = decode_map(map, cx, &["type"]);
+    code.check(cx);
+    let mut text = Vec::new();
+    for (i, line) in code.lines().into_iter().enumerate() {
+        if i > 0 {
+            text.push(Inl::Linebreak);
+        }
+        for (piece, class) in line {
+            let piece = Inl::Text(piece);
+            text.push(match class.color() {
+                Some(color) => Inl::Span(Span {
+                    text: Inline(vec![piece]),
+                    kind: "span".into(),
+                    props: TextProps {
+                        color: Some(color.into()),
+                        ..TextProps::default()
+                    },
+                    ..Span::default()
+                }),
+                None => piece,
+            });
+        }
+    }
+    Inl::Span(Span {
+        text: Inline(text),
+        kind: "code".into(),
+        props: code.props,
+        ..Span::default()
+    })
+}
+
 /// Reads an element in a line, by its name.
 fn decode_inline_tag(tag: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
     match tag {
         "quote" => crate::quoting::quote(map, cx),
+        "code" if map.contains_key("language") || map.contains_key("tab") => {
+            Some(code_in_line(map, cx))
+        }
         "link" => {
             let mut link: Link = decode_map(map, cx, &["type"]);
             check_link(&mut link, cx);
@@ -3051,8 +3103,24 @@ fn decode_inline_tag(tag: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option
             }
             Some(Inl::Link(link))
         }
+        "space" => {
+            if map
+                .get("amount")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.trim().ends_with("fr"))
+            {
+                return Some(Inl::Repeat(Leader::None, Box::default()));
+            }
+            let s: Space = decode_map(map, cx, &["type"]);
+            Some(blank(s.amount.0.0))
+        }
         "linebreak" => {
-            decode_map::<Empty>(map, cx, &["type"]);
+            let b: LineBreak = decode_map(map, cx, &["type"]);
+            if b.justify == Some(true) {
+                cx.key("justify", |cx| {
+                    cx.warn("has no effect: Word decides for the whole document whether lines before a break are stretched", None);
+                });
+            }
             Some(Inl::Linebreak)
         }
         "tab" => {
@@ -3149,7 +3217,17 @@ fn decode_inline_tag(tag: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option
         "math" => {
             let m: InlineMath = decode_map(map, cx, &["type"]);
             check_formula_alt(m.alt.as_deref(), cx);
-            let formula = read_formula(&m.tex, map, cx)?;
+            let formula = read_formula(&m.tex, &m.formula, map, cx)?;
+            if formula
+                .lines
+                .iter()
+                .any(|l| l.label.is_some() || l.tag.is_some())
+            {
+                cx.error_hint(
+                    "a formula in a line of text has no label and no tag",
+                    "use an \"equation\"",
+                );
+            }
             Some(Inl::Math(Box::new(m), Box::new(formula)))
         }
         "comment" => decode_comment(map, cx).map(|c| Inl::Comment(Box::new(c))),
@@ -3436,6 +3514,8 @@ pub enum Block {
     Terms(Box<crate::arrange::Terms>),
     /// A page break.
     Pagebreak,
+    /// A place from which the page is another one. It becomes a section.
+    Turn(Box<crate::turns::Turn>),
     /// A column break.
     Colbreak,
     /// A part with its own page setup.
@@ -3693,6 +3773,8 @@ object! {
         pub level: u8 = 1,
         /// Whether the heading is numbered, if headings are numbered at all. Set "numbering" in the style "heading" to number headings.
         pub numbered: bool = true,
+        /// How this heading is numbered, such as "1.1", or "none". Word counts all headings in one way: where the style "heading" does not say one, the longest pattern of a heading counts for all that have one.
+        pub numbering: Option<String>,
         /// Whether the heading appears in the table of contents.
         pub outlined: bool = true,
         /// A name by which the heading can be referred to.
@@ -3748,8 +3830,8 @@ object! {
 object! {
     /// A numbered list. A list inside an item is the next level.
     pub struct Enum {
-        /// The entries. Each is a string, an element, or an array of blocks.
-        pub items: Vec<Item>,
+        /// The entries. Each is a string, an element, or an array of blocks, or brings its number as {"number": 7, "content": …}; those after it count on.
+        pub items: Entries,
         /// How the entries are numbered, for example "1.", "a)", "(i)" or "1.1"; "1." by default. The signs 1, a, A, i and I count; everything else is written as it is.
         pub numbering: Option<String>,
         /// A list style, which gives the marks and indents of all levels.
@@ -3772,6 +3854,73 @@ object! {
         pub below: Option<Size>,
     }
     flatten(props: TextProps)
+}
+
+/// The entries of a numbered list, and the numbers some of them bring.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Entries {
+    items: Vec<Item>,
+    /// The numbers, by the place of the entry.
+    pub numbers: BTreeMap<usize, u32>,
+}
+
+impl std::ops::Deref for Entries {
+    type Target = [Item];
+
+    fn deref(&self) -> &[Item] {
+        &self.items
+    }
+}
+
+object! {
+    /// An entry of a numbered list that brings its number.
+    pub struct Entry {
+        /// The number. The entries after it count on.
+        pub number: Option<u32>,
+        /// The entry.
+        pub content: Content,
+    }
+    required(content)
+}
+
+impl Decode for Entries {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let Value::Array(list) = v else {
+            return Vec::<Item>::decode(v, cx).map(|items| Self {
+                items,
+                ..Self::default()
+            });
+        };
+        let mut out = Self::default();
+        for (i, v) in list.iter().enumerate() {
+            let own = v
+                .as_object()
+                .filter(|m| m.contains_key("number") && !m.contains_key("type"));
+            let item = cx.index(i, |cx| {
+                let Some(map) = own else {
+                    return Content::decode(v, cx);
+                };
+                let entry: Entry = decode_map(map, cx, &[]);
+                match entry.number {
+                    Some(n) if n > 32_767 => cx.key("number", |cx| {
+                        cx.error("the highest number of a list in Word is 32767", None);
+                    }),
+                    Some(n) => {
+                        out.numbers.insert(out.items.len(), n);
+                    }
+                    None => {}
+                }
+                Some(entry.content)
+            });
+            out.items.extend(item);
+        }
+        Some(out)
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        let options = [Content::schema(defs), Entry::schema(defs)];
+        json!({ "type": "array", "items": { "anyOf": options } })
+    }
 }
 
 /// The most sections a document may have.
@@ -3846,6 +3995,8 @@ object! {
     pub struct InlineMath {
         /// The formula in the notation of LaTeX, such as "\\frac{a}{b}".
         pub tex: String,
+        /// The formula put together from parts, instead of "tex".
+        pub formula: Part,
         /// Another font for formulas. "Cambria Math" by default.
         pub font: Option<FontName>,
         /// The size of the formula. By default that of the text around.
@@ -3855,7 +4006,6 @@ object! {
         /// The formula in words, for those who cannot see it. Without it Word reads the formula itself aloud.
         pub alt: Option<String>,
     }
-    required(tex)
 }
 
 object! {
@@ -3863,6 +4013,12 @@ object! {
     pub struct Equation {
         /// The formula in the notation of LaTeX. "&" aligns several lines, "\\\\" ends a line.
         pub tex: String,
+        /// The formula put together from parts, instead of "tex".
+        pub formula: Part,
+        /// Whether every line has a number of its own. "\\notag" leaves a line without one, "\\label{…}" names it and "\\tag{…}" says what stands there instead.
+        pub number_lines: bool,
+        /// Whether the lines may go on on the next page. A number of the whole then stands at the last line.
+        pub breakable: bool,
         /// The numbering pattern, such as "(1)". An equation with a label is numbered unless this is "none".
         pub numbering: Option<String>,
         /// How many levels of heading numbers stand before the number, which then starts anew with each of these headings. By default what the style "equation" says.
@@ -3884,11 +4040,39 @@ object! {
         /// The space below.
         pub below: Option<Size>,
     }
-    required(tex)
 }
 
 /// Reads the formula of an element.
-fn read_formula(tex: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option<crate::math::Formula> {
+fn read_formula(
+    tex: &str,
+    parts: &Part,
+    map: &Map<String, Value>,
+    cx: &mut Cx,
+) -> Option<crate::math::Formula> {
+    match (map.contains_key("tex"), map.contains_key("formula")) {
+        (true, true) => {
+            cx.error(
+                "a formula is given by \"tex\" or by \"formula\", not by both",
+                None,
+            );
+            return None;
+        }
+        (false, false) => {
+            cx.error("a formula needs \"tex\" or \"formula\"", None);
+            return None;
+        }
+        (false, true) => {
+            return cx.key("formula", |cx| {
+                let formula = crate::math::json::formula(parts, cx)?;
+                if let Some((message, hint)) = crate::docx::math::unsupported(&formula.body) {
+                    cx.error_hint(message, hint);
+                    return None;
+                }
+                Some(formula)
+            });
+        }
+        (true, false) => {}
+    }
     // A formula that is missing or no text was reported already.
     if !matches!(map.get("tex"), Some(Value::String(_) | Value::Number(_))) {
         return None;
@@ -3922,7 +4106,7 @@ impl Equation {
     /// Whether it stands in a table without lines, which holds its number
     /// or its description.
     pub fn in_table(&self) -> bool {
-        self.pattern().is_some() || self.said().is_some()
+        self.by_line() || self.pattern().is_some() || self.said().is_some()
     }
 
     /// The pattern of the number, or `None` for an equation without one.
@@ -3930,8 +4114,57 @@ impl Equation {
         match self.numbering.as_deref().map(str::trim) {
             Some(p) if p.eq_ignore_ascii_case("none") => None,
             Some(p) => Some(p),
-            None => self.label.as_ref().map(|_| "(1)"),
+            None => (self.number_lines || self.label.is_some()).then_some("(1)"),
         }
+    }
+
+    /// Whether each line is a row of the table.
+    pub fn by_line(&self) -> bool {
+        self.number_lines || self.breakable
+    }
+
+    /// Checks what is said about the lines, and makes their labels known.
+    fn check_lines(
+        &mut self,
+        formula: &crate::math::Formula,
+        map: &Map<String, Value>,
+        cx: &mut Cx,
+    ) {
+        // One line has nowhere to break.
+        self.breakable &= formula.lines.len() > 1;
+        let key = if map.contains_key("tex") {
+            "tex"
+        } else {
+            "formula"
+        };
+        if !self.number_lines {
+            if formula
+                .lines
+                .iter()
+                .any(|l| l.label.is_some() || l.tag.is_some())
+            {
+                cx.key(key, |cx| {
+                    cx.error_hint(
+                        "labels and tags of lines need numbers of lines",
+                        "set \"number_lines\": true; for the formula as a whole use \"label\" and \"numbering\" of the equation",
+                    );
+                });
+            }
+            return;
+        }
+        if self.label.is_some() {
+            cx.key("label", |cx| {
+                cx.error_hint(
+                    "with \"number_lines\" every line has a label of its own",
+                    "write \\label{…} in the line, or \"label\" beside its \"cells\"",
+                );
+            });
+        }
+        cx.key(key, |cx| {
+            for label in formula.lines.iter().filter_map(|l| l.label.as_ref()) {
+                Label::decode(&Value::String(label.clone()), cx);
+            }
+        });
     }
 
     /// The word before the number in references, for a document in the
@@ -4246,10 +4479,100 @@ object! {
 }
 
 object! {
+    /// The title of the document. It is no heading: it has no number and
+    /// is not in the table of contents.
+    pub struct Title {
+        /// The text. By default the title in "info".
+        pub text: Inline,
+        /// A name by which the title can be referred to.
+        pub label: Option<Label>,
+    }
+    flatten(props: TextProps, par: ParProps)
+}
+
+impl Code {
+    fn check(&self, cx: &mut Cx) {
+        if let Some(name) = &self.language
+            && !crate::highlight::knows(name)
+        {
+            let hint = cx.suggest(name, &crate::highlight::names());
+            cx.key("language", |cx| {
+                cx.warn(
+                    format!("there are no colours for code in \"{}\"", shorten(name)),
+                    hint,
+                );
+            });
+        }
+        if !self.tab.is_none_or(|t| (1..=32).contains(&t)) {
+            cx.key("tab", |cx| cx.error("a tab reaches 1 to 32 columns", None));
+        }
+        let last = self.first_line as usize + self.text.lines().count();
+        if self.first_line > 32_767 {
+            cx.key("first_line", |cx| {
+                cx.error("the first number of a list in Word is at most 32767", None);
+            });
+        } else if let Some(n) = self
+            .marked_lines
+            .iter()
+            .find(|n| **n < self.first_line || **n as usize >= last)
+        {
+            cx.key("marked_lines", |cx| {
+                cx.warn(format!("has no effect: there is no line {n}"), None);
+            });
+        }
+    }
+
+    /// The lines of the code in coloured pieces.
+    pub(crate) fn lines(&self) -> Vec<crate::highlight::Line> {
+        let text = match self.tab {
+            Some(tab) => crate::highlight::even_out(&self.text, tab.clamp(1, 32) as usize),
+            None => self.text.replace("\r\n", "\n").replace('\r', "\n"),
+        };
+        // An end of line at the very end begins no further line.
+        let text = text.strip_suffix('\n').unwrap_or(&text);
+        crate::highlight::lines(text, self.language.as_deref())
+    }
+}
+
+/// Reads the title: a paragraph with the style of titles.
+fn title(map: &Map<String, Value>, cx: &mut Cx) -> Block {
+    let t: Title = decode_map(map, cx, &["type"]);
+    check_par_props(&t.par, cx);
+    let mut text = t.text;
+    if text.0.is_empty() {
+        cx.titles.push(cx.pointer());
+        text.0.push(Inl::Field(Box::new(Field {
+            name: Some(FieldName::Title),
+            ..Field::default()
+        })));
+    }
+    Block::Par(Par {
+        text,
+        style: Some(StyleRef("title".into())),
+        label: t.label,
+        props: t.props,
+        par: t.par,
+        ..Par::default()
+    })
+}
+
+object! {
     /// A block of code. Line breaks and spaces are kept.
     pub struct Code {
         /// The code.
         pub text: String,
+        /// The language, for colours: "rust", "python", "json", "sql", "html" and others. Without it all has one colour.
+        pub language: Option<String>,
+        /// Whether the lines are numbered.
+        pub line_numbers: bool,
+        /// The number of the first line.
+        pub first_line: u32 = 1,
+        /// The numbers of the lines that are marked with a background.
+        pub marked_lines: Vec<u32>,
+        /// The background of marked lines, a light yellow by default.
+        pub marked_fill: Option<Color>,
+        /// Up to which column a tab reaches: a multiple of this number. Without it a tab stays a tab of Word.
+        pub tab: Option<u32>,
     }
     flatten(props: TextProps, par: ParProps)
     required(text)
@@ -4320,6 +4643,8 @@ object! {
         pub colspan: u8 = 1,
         /// How many rows the cell spans.
         pub rowspan: u16 = 1,
+        /// The column the cell begins in, counted from 1. Those after it go on from there.
+        pub column: Option<u8>,
         /// The background colour.
         pub fill: Option<Color>,
         /// Lines around the cell.
@@ -4403,9 +4728,14 @@ object! {
         pub exact_height: bool,
         /// Whether the row may break across pages.
         pub breakable: Option<bool>,
+        /// The background of all its cells.
+        pub fill: Option<Color>,
+        /// Makes the row a heading of those after it, at a level from 1 to 6: bold, and on the page of what follows.
+        pub header: Option<u8>,
         /// Marks the row as a tracked change: "inserted", "deleted", or an object with "kind", "author" and "date".
         pub change: Option<crate::track::RowChanged>,
     }
+    flatten(props: TextProps)
 }
 
 /// A row written in JSON: an array of cells, or an object with "cells".
@@ -4464,6 +4794,8 @@ object! {
         pub columns: Stroke,
         /// The line under the header rows.
         pub header: Stroke,
+        /// The line above the footer rows.
+        pub footer: Stroke,
         /// The line at the top, if it differs from the frame.
         pub top: Stroke,
         /// The line at the bottom, if it differs from the frame.
@@ -4507,7 +4839,7 @@ impl Decode for TableStroke {
         let stroke = Stroke::schema(defs);
         let lines = TableLines::schema(defs);
         json!({
-            "description": "The lines of a table: one line for all of them, or an object with all, outer, rows, columns, header, top and bottom.",
+            "description": "The lines of a table: one line for all of them, or an object with all, outer, rows, columns, header, footer, top and bottom.",
             "anyOf": [stroke, lines]
         })
     }
@@ -4524,6 +4856,8 @@ object! {
         pub even: Option<Color>,
         /// The header rows.
         pub header: Option<Color>,
+        /// The footer rows.
+        pub footer: Option<Color>,
     }
 }
 
@@ -4547,7 +4881,7 @@ impl Decode for TableFill {
     fn schema(defs: &mut Defs) -> Value {
         let color = Color::schema(defs);
         let fill = CellFill::schema(defs);
-        json!({ "description": "The background of the cells: one colour, or an object with all, odd, even and header.", "anyOf": [color, fill] })
+        json!({ "description": "The background of the cells: one colour, or an object with all, odd, even, header and footer.", "anyOf": [color, fill] })
     }
 }
 
@@ -4560,6 +4894,12 @@ object! {
         pub rows: Vec<RowSpec>,
         /// Header rows, shown in bold and repeated on every page the table runs over.
         pub header: Vec<RowSpec>,
+        /// Rows at the end, such as a total. Word does not repeat them on other pages.
+        pub footer: Vec<RowSpec>,
+        /// How many of the first columns name their rows: they are bold, and read out as names.
+        pub header_columns: Option<u8>,
+        /// Lines at single places: [{"under": 1, "from": 2, "stroke": "0.5pt"}].
+        pub rules: Vec<crate::rows::Rule>,
         /// Whether the header rows are repeated on every page.
         pub repeat: bool = true,
         /// The lines. Thin grey lines by default.
@@ -4667,7 +5007,10 @@ impl Table {
             // A row is as wide as what hangs into it from above and its
             // own cells need, never wider: the memory follows the table,
             // not the largest table there could be.
-            let own: usize = row.cells.iter().map(|c| usize::from(c.0.colspan)).sum();
+            let own = row.cells.iter().fold(0, |at: usize, c| {
+                let first = c.0.column.map_or(0, |n| usize::from(n).saturating_sub(1));
+                at.max(first) + usize::from(c.0.colspan)
+            });
             let room = fixed.unwrap_or_else(|| (open_end + own).min(limit));
             let mut slots = vec![Slot::Empty; room];
             let mut col = 0;
@@ -4694,6 +5037,13 @@ impl Table {
             }
             open_end = still_open;
             for (i, cell) in row.cells.iter().enumerate() {
+                if let Some(n) = cell.0.column {
+                    let first = usize::from(n).saturating_sub(1);
+                    if n == 0 || first < col {
+                        break;
+                    }
+                    col = first;
+                }
                 while col < room && slots[col] != Slot::Empty {
                     col += 1;
                 }
@@ -4756,6 +5106,8 @@ impl Table {
                 .count();
             let (key, index) = if r < header_len {
                 ("header", r)
+            } else if r >= total - self.role.footer {
+                ("footer", r + self.role.footer - total)
             } else {
                 ("rows", r - header_len)
             };
@@ -4765,10 +5117,18 @@ impl Table {
                 let taken = grid[r].iter().filter(|s| **s != Slot::Empty).count();
                 let wanted = usize::from(row.cells[placed].0.colspan);
                 let full = taken + wanted > limit;
+                let named = row.cells[placed].0.column;
                 cx.key(key, |cx| {
                     cx.index(index, |cx| {
                         cx.index(placed, |cx| {
-                            if full {
+                            if let Some(n) = named {
+                                cx.key("column", |cx| {
+                                    cx.error_hint(
+                                        format!("the cell cannot begin in column {n}: the table does not have it, or it is taken"),
+                                        "columns are counted from 1, and cells stand in their order",
+                                    );
+                                });
+                            } else if full {
                                 cx.error(
                                     format!(
                                         "this cell does not fit: the row is full after {limit} columns"
@@ -4791,7 +5151,13 @@ impl Table {
             }
             for (i, cell) in row.cells.iter().enumerate().take(placed) {
                 let span = usize::from(cell.0.rowspan);
-                let end = if r < header_len { header_len } else { total };
+                let end = if r < header_len {
+                    header_len
+                } else if r < total - self.role.footer {
+                    total - self.role.footer
+                } else {
+                    total
+                };
                 let kind = |r: &Row| r.change.as_ref().map(|c| c.deleted);
                 if span > 1
                     && all[r..end.min(r + span)]
@@ -4828,7 +5194,7 @@ impl Table {
                 }
             }
         }
-        if self.repeated().is_some() && self.rows.is_empty() {
+        if self.repeated().is_some() && self.rows.len() == self.role.footer {
             cx.key("repeat_rows", |cx| {
                 cx.error_hint(
                     "there is no row that could be repeated",
@@ -5064,6 +5430,26 @@ object! {
         pub distance: Option<Size>,
         /// When the numbers start again.
         pub restart: LineNumberRestart,
+        /// From where lines are counted, in place of "restart": "document" or "page".
+        pub count: Option<LineCount>,
+        /// How the numbers look: the size, the colour and so on. It counts for the whole document.
+        pub style: Option<Box<TextProps>>,
+        /// The pattern of the numbers. Word writes plain numbers: "1".
+        pub pattern: Option<String>,
+        /// The side the numbers stand on. Word sets them before the text.
+        pub side: Option<HAlign>,
+        /// How the numbers are aligned. Word aligns them towards the text.
+        pub align: Option<HAlign>,
+    }
+}
+
+keyword! {
+    /// From where the lines are counted.
+    pub enum LineCount {
+        /// Through the whole document.
+        Document = "document",
+        /// Anew on every page.
+        Page = "page",
     }
 }
 
@@ -5071,13 +5457,42 @@ object! {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineNumbersSpec(pub Option<LineNumbers>);
 
+/// Says that Word numbers lines with plain digits only.
+fn plain_numbers(pattern: &str, cx: &mut Cx) {
+    if pattern.trim() != "1" {
+        cx.warn("has no effect: Word numbers lines 1, 2, 3 only", None);
+    }
+}
+
 impl Decode for LineNumbersSpec {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         match v {
             Value::Bool(true) => Some(Self(Some(LineNumbers::default()))),
             Value::Bool(false) | Value::Null => Some(Self(None)),
+            Value::String(pattern) => {
+                plain_numbers(pattern, cx);
+                Some(Self(Some(LineNumbers::default())))
+            }
             _ => {
-                let n = LineNumbers::decode(v, cx)?;
+                let mut n = LineNumbers::decode(v, cx)?;
+                if let Some(pattern) = &n.pattern {
+                    cx.key("pattern", |cx| plain_numbers(pattern, cx));
+                }
+                for (key, given, usual) in [
+                    ("side", n.side, [HAlign::Start, HAlign::Left]),
+                    ("align", n.align, [HAlign::End, HAlign::Right]),
+                ] {
+                    if given.is_some_and(|g| !usual.contains(&g)) {
+                        cx.key(key, |cx| {
+                            cx.warn("has no effect: Word sets the numbers of lines before the text, aligned towards it", None);
+                        });
+                    }
+                }
+                n.restart = match n.count {
+                    Some(LineCount::Document) => LineNumberRestart::Never,
+                    Some(LineCount::Page) => LineNumberRestart::Page,
+                    None => n.restart,
+                };
                 if n.every == 0 || n.every > 100 || n.start == 0 || n.start > 32767 {
                     cx.error(
                         "line numbers count from 1, and show every 1 to 100 lines",
@@ -5092,7 +5507,7 @@ impl Decode for LineNumbersSpec {
 
     fn schema(defs: &mut Defs) -> Value {
         let n = LineNumbers::schema(defs);
-        json!({ "description": "Line numbers: true, false, or an object with every, start, distance and restart.", "anyOf": [{ "type": "boolean" }, n] })
+        json!({ "description": "Line numbers: true, false, or an object with every, start, distance, restart and style.", "anyOf": [{ "type": "boolean" }, { "type": "string" }, n] })
     }
 }
 
@@ -5605,11 +6020,19 @@ impl PageSetup {
         (Length(w).twips(), Length(h).twips())
     }
 
+    /// The margins where nothing is said.
+    pub(crate) fn usual_margin() -> Sides<Size> {
+        Sides::all(Size(Length::mm(25.0)))
+    }
+
+    /// The number of columns that is given, 1 without one.
+    pub(crate) fn column_count_given(&self) -> u8 {
+        self.columns.as_ref().map_or(1, |c| c.count)
+    }
+
     /// The margins in twips.
     pub fn margins(&self) -> Sides<i32> {
-        let m = self
-            .margin
-            .unwrap_or_else(|| Sides::all(Size(Length::mm(25.0))));
+        let m = self.margin.unwrap_or_else(Self::usual_margin);
         Sides {
             left: m.left.0.twips(),
             top: m.top.0.twips(),
@@ -5930,6 +6353,22 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                 return None;
             }
             check_par_props(&h.par, cx);
+            match h.numbering.as_deref() {
+                Some("none") => h.numbered = false,
+                Some(pattern) => {
+                    if let Err(msg) = crate::numbering::Pattern::parse(pattern) {
+                        cx.key("numbering", |cx| {
+                            cx.error_hint(msg, "write a pattern such as \"1.1\" or \"1.a)\"");
+                        });
+                    } else if cx.template.is_some() || cx.in_change {
+                        cx.key("numbering", |cx| {
+                            cx.warn("has no effect: the file that is there says how headings are numbered", None);
+                        });
+                    }
+                }
+                None if cx.headings_count => h.numbered = false,
+                None => {}
+            }
             if let Some(label) = &h.label
                 && refers_to(&h.text.0, &label.0)
             {
@@ -6014,20 +6453,27 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
                 t.grid = true;
                 t.role.plain = t.style.is_none();
             }
+            t.settle_rows(cx);
             t.check(cx);
+            if cx.problem_count() == before {
+                t.settle_places(cx);
+            }
             if cx.problem_count() == before {
                 t.settle_gutters(cx);
             }
             if let Some(bind) = t.repeated().and_then(|r| r.bind.as_ref()) {
                 let inner = format!("{}/rows/", cx.pointer());
-                cx.binds.repeat(bind, inner, t.row_parts());
+                let mut parts = t.row_parts();
+                parts.truncate(t.rows.len() - t.role.footer);
+                cx.binds.repeat(bind, inner, parts);
             }
             Block::Table(Box::new(t))
         }
         "pagebreak" => {
-            decode_map::<Empty>(map, cx, skip);
-            Block::Pagebreak
+            return crate::turns::page_break(map, cx);
         }
+        "columns" => return crate::turns::columns(map, cx),
+        "title" => title(map, cx),
         "colbreak" => {
             decode_map::<Empty>(map, cx, skip);
             Block::Colbreak
@@ -6163,6 +6609,7 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         "code" => {
             let c: Code = decode_map(map, cx, skip);
             check_par_props(&c.par, cx);
+            c.check(cx);
             Block::Code(c)
         }
         "divider" => Block::Divider(decode_map(map, cx, skip)),
@@ -6236,8 +6683,9 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             })
         }
         "equation" => {
-            let e: Equation = decode_map(map, cx, &["type"]);
-            let formula = read_formula(&e.tex, map, cx)?;
+            let mut e: Equation = decode_map(map, cx, &["type"]);
+            let formula = read_formula(&e.tex, &e.formula, map, cx)?;
+            e.check_lines(&formula, map, cx);
             e.check(cx);
             Block::Equation(Box::new(e), Box::new(formula))
         }
@@ -6311,7 +6759,7 @@ impl PageSetup {
     }
 
     /// Checks a setup that may still take values from the document.
-    fn check_partial(&self, cx: &mut Cx) {
+    pub(crate) fn check_partial(&self, cx: &mut Cx) {
         if let Some(n) = self.columns.as_ref().map(|c| c.count)
             && !(1..=45).contains(&n)
         {
@@ -6427,6 +6875,9 @@ fn block_schema(defs: &mut Defs) -> Value {
                 "pad" => crate::arrange::Pad::schema(defs),
                 "stack" => crate::arrange::Stack::schema(defs),
                 "terms" => crate::arrange::TermList::schema(defs),
+                "pagebreak" => crate::turns::PageBreak::schema(defs),
+                "columns" => crate::turns::Columns::schema(defs),
+                "title" => Title::schema(defs),
                 "section" => Section::schema(defs),
                 "toc" => Toc::schema(defs),
                 "index" => crate::index::Index::schema(defs),
@@ -6648,6 +7099,24 @@ object! {
         /// The colour of links that were followed.
         pub followed_hyperlink: Option<Color>,
     }
+    flatten(inks: Inks)
+}
+
+/// What is known about the colours of text in the styles of a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Inks {
+    /// Whether a style draws text in colours that go over into each other.
+    /// One colour has to say then that it takes their place.
+    pub blended: bool,
+}
+
+impl Object for Inks {
+    const NAME: &'static str = "Inks";
+    fn field_names(_: &mut Vec<&'static str>) {}
+    fn set_field(&mut self, _: &str, _: &Value, _: &mut Cx) -> bool {
+        false
+    }
+    fn field_schemas(_: &mut Defs, _: &mut Map<String, Value>) {}
 }
 
 impl Theme {
@@ -7175,6 +7644,8 @@ object! {
         pub info: Info,
         /// The page setup.
         pub page: PageSetup,
+        /// Numbers beside the lines: true, or an object as in "page".
+        pub line_numbers: Option<LineNumbersSpec>,
         /// The colours and fonts of the theme.
         pub theme: Theme,
         /// Font files (TrueType) that travel inside the document, by the names they were handed over under, so that it looks the same where they are not installed. In the text a font is named by its family, as always.
@@ -8694,6 +9165,37 @@ fn named_sections(document: &Value) -> std::collections::BTreeSet<u32> {
     found
 }
 
+/// The pattern that counts for all headings, where single headings say how
+/// they are numbered and the style of headings does not: the longest.
+fn heading_pattern(document: &Map<String, Value>) -> Option<String> {
+    let style = document.get("styles").and_then(|s| s.get("heading"));
+    if document.contains_key("template")
+        || document.contains_key("edit")
+        || style.is_some_and(|s| s.get("numbering").is_some())
+    {
+        return None;
+    }
+    let mut found: Option<&str> = None;
+    let mut stack: Vec<&Value> = document.get("content").into_iter().collect();
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::Array(list) => stack.extend(list),
+            Value::Object(map) => {
+                if map.get("type").and_then(Value::as_str) == Some("heading")
+                    && let Some(Value::String(pattern)) = map.get("numbering")
+                    && pattern != "none"
+                    && found.is_none_or(|f| pattern.len() >= f.len())
+                {
+                    found = Some(pattern);
+                }
+                stack.extend(map.values());
+            }
+            _ => {}
+        }
+    }
+    found.map(str::to_owned)
+}
+
 /// The most styles a document may define.
 pub const MAX_STYLES: usize = 500;
 
@@ -8749,7 +9251,13 @@ impl Document {
                 cx.style_names.insert(name.clone(), kind.word());
             }
         }
+        let pattern = heading_pattern(map);
+        cx.headings_count = pattern.is_some();
         let mut doc: Self = decode_map(map, cx, &[]);
+        doc.page.line_numbers = doc.page.line_numbers.or(doc.line_numbers.take());
+        if pattern.is_some() {
+            doc.styles.entry("heading".into()).or_default().numbering = pattern;
+        }
         if map.contains_key("edit") {
             doc.edit_file(map, ground, cx);
             return Some(doc);
@@ -8796,6 +9304,7 @@ impl Document {
         cx.key("endnotes", |cx| doc.endnotes.check(true, cx));
         check_par_props(&doc.par, cx);
         cx.key("styles", |cx| doc.check_styles(cx));
+        cx.key("content", |cx| doc.settle_turns(cx));
         cx.key("content", |cx| doc.check_sections(cx));
         cx.check_refs();
         doc.draw_diagrams(cx);
@@ -8864,6 +9373,20 @@ impl Document {
                 Some(hint),
             );
         }
+        // A title shows that of the document.
+        if doc
+            .info
+            .title
+            .as_deref()
+            .is_none_or(|t| t.trim().is_empty())
+            && let Some(path) = cx.titles.first().cloned()
+        {
+            cx.error_at(
+                path,
+                "the document has no title to show here",
+                Some("write \"info\": {\"title\": \"…\"} at the document, or \"text\" here".into()),
+            );
+        }
         if !cx.indexed
             && let Some(path) = cx.index_places.first().cloned()
         {
@@ -8881,6 +9404,10 @@ impl Document {
         }
         doc.mark_styles(cx);
         doc.read_literature(cx);
+        doc.theme.inks.blended = doc
+            .styles
+            .values()
+            .any(|s| s.props.color.is_some_and(|c| c.blend.is_some()));
         doc.derived.number_refs = std::mem::take(&mut cx.number_refs);
         doc.derived.store = crate::control::settle(cx, None).map(std::sync::Arc::new);
         // A list of figures names a kind that the document has.

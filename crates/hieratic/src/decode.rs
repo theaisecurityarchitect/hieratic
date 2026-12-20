@@ -62,6 +62,8 @@ pub struct Cx {
     elements: usize,
     elements_reported: bool,
     deadline: Option<std::time::Instant>,
+    /// The size of the text around what is read, in points.
+    pub em: f64,
     timed_out: bool,
     /// How many sections were read.
     pub sections: usize,
@@ -95,6 +97,8 @@ pub struct Cx {
     /// References to labels, checked when the whole document is read: the
     /// path of the reference and the label it names.
     pub refs: Vec<(String, String)>,
+    /// Those of them that may be an address without its beginning.
+    pub bare_targets: std::collections::BTreeSet<String>,
     /// The pictures the document may name, and their limits.
     pub pictures: Pictures,
     /// The fonts the document brings along: where, and the family.
@@ -105,6 +109,9 @@ pub struct Cx {
     pub named_fonts: std::collections::BTreeSet<String>,
     /// Whether a figure is being read.
     pub in_figure: bool,
+    /// Whether single headings say that they are numbered, so that those
+    /// that say nothing are not.
+    pub headings_count: bool,
     /// Whether the text a comment is about is being read.
     pub in_comment: bool,
     /// How many comments and answers were read.
@@ -115,6 +122,8 @@ pub struct Cx {
     pub number_refs: std::collections::BTreeSet<String>,
     /// The lists of figures: where each stands and the kind it names.
     pub figure_lists: Vec<(String, String)>,
+    /// Where the title of the document is shown.
+    pub titles: Vec<String>,
     /// Where an index stands.
     pub index_places: Vec<String>,
     /// Whether a term is marked for the index.
@@ -203,6 +212,7 @@ impl Cx {
             elements: 0,
             elements_reported: false,
             deadline: None,
+            em: 11.0,
             timed_out: false,
             sections: 0,
             tocs: 0,
@@ -218,13 +228,16 @@ impl Cx {
             style_names: BTreeMap::new(),
             labels: BTreeMap::new(),
             refs: Vec::new(),
+            bare_targets: std::collections::BTreeSet::new(),
             in_figure: false,
+            headings_count: false,
             figure_kinds: std::collections::BTreeSet::new(),
             number_refs: std::collections::BTreeSet::new(),
             in_comment: false,
             in_tracked: None,
             comments: 0,
             figure_lists: Vec::new(),
+            titles: Vec::new(),
             index_places: Vec::new(),
             indexed: false,
             mark_names: std::collections::BTreeSet::new(),
@@ -490,6 +503,15 @@ impl Cx {
         self.refs.push((self.pointer(), label.to_owned()));
     }
 
+    /// Notes the target of a link that is written without "#": a label, or an
+    /// address that lacks its beginning.
+    pub fn refer_or_address(&mut self, label: &str) {
+        self.refs.push((self.pointer(), label.to_owned()));
+        if label.contains('.') {
+            self.bare_targets.insert(self.pointer());
+        }
+    }
+
     /// Reports every reference to a label that does not exist.
     pub fn check_refs(&mut self) {
         let refs = std::mem::take(&mut self.refs);
@@ -502,7 +524,11 @@ impl Cx {
             if labels.contains_key(&label) {
                 continue;
             }
-            let hint = self.suggest(&label, &names);
+            let hint = if self.bare_targets.contains(&path) {
+                Some("the address of a page starts with https:".into())
+            } else {
+                self.suggest(&label, &names)
+            };
             self.error_at(
                 path,
                 format!("there is no element with the label \"{}\"", shorten(&label)),
@@ -659,6 +685,20 @@ pub struct Defs {
 }
 
 impl Defs {
+    /// Says more about a property of a named schema, or with an empty name
+    /// about the object itself.
+    pub fn refine(&mut self, name: &str, property: &str, more: Value) {
+        let Some(mut at) = self.defs.get_mut(name) else {
+            return;
+        };
+        if !property.is_empty() {
+            at = &mut at["properties"][property];
+        }
+        if let (Value::Object(at), Value::Object(more)) = (at, more) {
+            at.extend(more);
+        }
+    }
+
     /// Registers a named schema once and returns a reference to it. The name
     /// is reserved before `build` runs, so recursive types end.
     pub fn named(&mut self, name: &str, build: impl FnOnce(&mut Self) -> Value) -> Value {
@@ -714,12 +754,36 @@ pub fn decode_object<T: Object>(v: &Value, cx: &mut Cx) -> Option<T> {
     Some(decode_map(map, cx, &["type"]))
 }
 
+/// The size of the text in an element, if it says one.
+fn own_size<T: Object>(map: &Map<String, Value>, around: f64) -> f64 {
+    let Some(size) = map.get("size") else {
+        return around;
+    };
+    let mut names = Vec::new();
+    T::field_names(&mut names);
+    if !names.contains(&"tracking") {
+        return around;
+    }
+    let size = match size {
+        Value::String(s) => match s.trim().strip_suffix("em") {
+            Some(n) => n.trim().parse::<f64>().ok().map(|n| n * around),
+            None => crate::values::Length::parse(s).ok().map(|l| l.0),
+        },
+        v => v.as_f64(),
+    };
+    size.filter(|s| *s > 0.0 && *s <= 1638.0).unwrap_or(around)
+}
+
 /// Decodes an [`Object`] from the entries of a JSON object. Keys in `skip`
 /// belong to the caller. Unknown and missing keys are reported. A key may be
 /// written with `-` in place of `_`.
 pub fn decode_map<T: Object>(map: &Map<String, Value>, cx: &mut Cx, skip: &[&str]) -> T {
     let mut out = T::default();
+    let around = cx.em;
+    let inner = own_size::<T>(map, around);
     for (key, fv) in map {
+        // A size counts in that of the text around, all else in the size.
+        cx.em = if key == "size" { around } else { inner };
         if skip.contains(&key.as_str()) {
             continue;
         }
@@ -745,13 +809,15 @@ pub fn decode_map<T: Object>(map: &Map<String, Value>, cx: &mut Cx, skip: &[&str
         }
         let known = cx.key(key, |cx| out.set_field(k, fv, cx));
         if !known {
-            let hint = if cx.full() {
-                None
-            } else {
-                let mut names = Vec::new();
-                T::field_names(&mut names);
-                suggest(k, &names)
-            };
+            let mut names = Vec::new();
+            T::field_names(&mut names);
+            if names.contains(&"tracking")
+                && let Some(why) = crate::finer::unknown_to_word(k)
+            {
+                cx.key(key, |cx| cx.warn(format!("has no effect: {why}"), None));
+                continue;
+            }
+            let hint = if cx.full() { None } else { suggest(k, &names) };
             cx.key(key, |cx| {
                 cx.error(
                     format!("unknown property \"{}\" in {}", shorten(key), T::NAME),
@@ -760,6 +826,7 @@ pub fn decode_map<T: Object>(map: &Map<String, Value>, cx: &mut Cx, skip: &[&str
             });
         }
     }
+    cx.em = around;
     for req in T::required() {
         if !map.contains_key(*req) && !map.contains_key(&req.replace('_', "-")) {
             cx.error(format!("{} needs the property \"{req}\"", T::NAME), None);
