@@ -203,8 +203,10 @@ const MAX_PARENTS: usize = 16;
 const MAX_NOTES: usize = 20;
 
 fn note(notes: &mut Vec<String>, text: impl FnOnce() -> String) {
-    if notes.len() < MAX_NOTES {
-        notes.push(text());
+    match notes.len() {
+        n if n < MAX_NOTES => notes.push(text()),
+        MAX_NOTES => notes.push("more is left out here, which is not listed".into()),
+        _ => {}
     }
 }
 

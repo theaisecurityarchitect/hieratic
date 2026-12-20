@@ -407,9 +407,11 @@ is.
 In BibTeX, macros, accents, names with "von" and "Jr", "and others", `\url` and
 `\href`, and letters protected by braces are understood. An entry takes what it
 lacks from the entries named in `xdata` and `crossref`. Other commands of LaTeX
-are not run, and their arguments stay as text; formulas in titles are plain
-text. A field longer than 64 KB, and a value in a CSL-JSON file that cannot be
-read, are left out without a message. In a document with `data`, two braces in
+are not run, and their arguments stay as text. Formulas between `$` or `\(` and
+`\)` are written as formulas of Word; in a text of CSL-JSON they stand in
+`<math>` and `</math>`. A field longer than 64 KB, and a value in a CSL-JSON
+file that cannot be read, are left out with a warning (the first 20 of a
+source are named). In a document with `data`, two braces in
 a text of `sources` begin a placeholder: write `title={The TeXbook}` instead of
 `title={{The TeXbook}}`, or `\\{{`, or hand the BibTeX over as a file, where
 nothing is filled in.
@@ -441,10 +443,11 @@ notes, `"normal"` and `"prose"` become footnotes that are numbered together
 with the others; the space in front of the mark is taken away. Styles that
 refer to an earlier note by its number ("see n. 5") count the footnotes of the
 whole document, so do not let them begin anew with `restart`. The public CSL
-styles have a licence of their own (CC BY-SA) and do not come with Hieratic. Of
-CSL 1.0.2 these parts are missing: a style that only refers to another one is
-refused, so hand over that one; `line-spacing` and `entry-spacing` are not
-used; ordinals do not follow the gender of what they count; an attribute or
+styles have a licence of their own (CC BY-SA) and do not come with Hieratic.
+A style that only refers to another one needs that one handed over too, under
+the name it has in the public collection, such as `apa.csl`. The spacing of
+entries and lines is that of the style, as far as it says one, and ordinals
+follow the gender of what they count ("1ʳᵉ éd.", "1ᵉʳ vol."). An attribute or
 term longer than 4096 bytes is refused. Words are built in for English, German,
 French, Spanish, Italian, Dutch, Portuguese, Polish, Swedish and Danish.
 
@@ -453,7 +456,7 @@ French, Spanish, Italian, Dutch, Portuguese, Polish, Swedish and Danish.
 | `title` | The title; "Bibliography" in the language of the document by default, none with an empty text. It is a heading and stands in the table of contents. |
 | `level` | Its level as a heading, 1 by default. |
 | `all` | Whether works are listed that are not cited. |
-| `spacing` | The space between the entries. |
+| `spacing` | The space between the entries; that of the citation style by default. |
 | `label` | A name by which a `ref` leads to the title. |
 
 Every citation is a link to its entry, and addresses in an entry are links. The

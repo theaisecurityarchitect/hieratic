@@ -620,6 +620,11 @@ impl Package {
         root
     }
 
+    /// A part as it is written.
+    pub fn raw(&self, name: &str) -> String {
+        String::from_utf8(self.parts[name].clone()).expect("UTF-8")
+    }
+
     /// The text of the paragraphs of the main document.
     pub fn paragraphs(&self) -> Vec<String> {
         self.document()

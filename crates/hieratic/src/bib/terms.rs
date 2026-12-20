@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use super::csl::{DatePart, Form, Format, Own, Style};
+use super::csl::{DatePart, Ending, Form, Format, Gender, Own, Style};
 
 /// The languages of the table of words, in the order of its columns.
 const LANGUAGES: [&str; 10] = ["en", "de", "fr", "es", "it", "nl", "pt", "pl", "sv", "da"];
@@ -145,27 +145,128 @@ impl<'a> Language<'a> {
             .unwrap_or(self.lang == "en" && matches!(self.region.as_deref(), None | Some("US")))
     }
 
-    /// The ending of a number that counts, such as "st" of "1st".
-    pub fn ordinal(&self, n: u64) -> String {
-        let own = |name: String| {
+    /// The gender of the word for something that is counted, such as an
+    /// edition, if it matters in the language.
+    pub fn gender(&self, name: &str) -> Option<Gender> {
+        use Gender::{Feminine as F, Masculine as M, Neuter as N};
+        if let Some(own) = self.own.iter().find_map(|o| o.genders.get(name)) {
+            return Some(*own);
+        }
+        let word = match name {
+            "edition" => 0,
+            "volume" => 1,
+            "issue" | "number" | "collection-number" => 2,
+            "chapter" | "chapter-number" => 3,
+            "section" => 4,
+            "part" | "part-number" => 5,
+            "page" | "page-first" => 6,
+            _ => return None,
+        };
+        let row = match self.lang.as_str() {
+            "de" => [F, M, F, N, M, M, F],
+            "fr" | "es" | "it" | "pt" => [F, M, M, M, F, F, F],
+            "pl" => [N, M, M, M, F, F, F],
+            "da" => [M, N, N, N, N, M, M],
+            _ => return None,
+        };
+        row.get(word).copied()
+    }
+
+    /// What the style says for a number, for this gender or for all.
+    fn counted(&self, name: &str, gender: Option<Gender>) -> Option<String> {
+        let one = gender.and_then(|g| {
+            let key = (name.to_owned(), g);
+            self.own.iter().find_map(|o| o.gendered.get(&key))
+        });
+        one.or_else(|| {
+            let key = (name.to_owned(), Form::Long);
             self.own
                 .iter()
-                .find_map(|o| o.terms.get(&(name.clone(), Form::Long)))
-        };
+                .find_map(|o| o.terms.get(&key))
+                .map(|t| &t.0)
+        })
+        .cloned()
+    }
+
+    /// A number from 1 to 10 as a word that counts, such as "first".
+    pub fn long_ordinal(&self, n: u64, gender: Option<Gender>) -> Option<String> {
+        use Gender::{Feminine, Masculine, Neuter};
+        let name = format!("long-ordinal-{n:02}");
+        if let Some(own) = self.counted(&name, gender) {
+            return Some(own);
+        }
+        let word = self.term(&name, Form::Long, false)?;
+        // The words of the table are those for an edition.
+        Some(match (self.lang.as_str(), gender) {
+            ("de", Some(Masculine)) => word + "r",
+            ("de", Some(Neuter)) => word + "s",
+            ("fr", Some(Masculine)) if n == 1 => "premier".into(),
+            ("es" | "it" | "pt", Some(Masculine)) => match word.strip_suffix('a') {
+                Some(stem) => format!("{stem}o"),
+                None => word,
+            },
+            ("pl", Some(Masculine)) => {
+                const WORDS: [&str; 10] = [
+                    "pierwszy",
+                    "drugi",
+                    "trzeci",
+                    "czwarty",
+                    "piąty",
+                    "szósty",
+                    "siódmy",
+                    "ósmy",
+                    "dziewiąty",
+                    "dziesiąty",
+                ];
+                usize::try_from(n)
+                    .ok()
+                    .and_then(|n| WORDS.get(n.checked_sub(1)?))
+                    .map_or(word, |w| (*w).to_owned())
+            }
+            ("pl", Some(Feminine)) if n == 2 => "druga".into(),
+            ("pl", Some(Feminine)) => match word.strip_suffix('e') {
+                Some(stem) => format!("{stem}a"),
+                None => word,
+            },
+            ("da", Some(Neuter)) if n == 2 => "andet".into(),
+            _ => word,
+        })
+    }
+
+    /// The ending of a number that counts, such as "st" of "1st".
+    pub fn ordinal(&self, n: u64, gender: Option<Gender>) -> String {
         if self.own_ordinals {
-            let found = (n >= 10)
-                .then(|| own(format!("ordinal-{:02}", n % 100)).filter(|_| n % 100 >= 10))
+            let of = |last: u64, usual: Ending| {
+                let name = format!("ordinal-{last:02}");
+                let rule = self
+                    .own
+                    .iter()
+                    .find_map(|o| o.endings.get(&name))
+                    .copied()
+                    .unwrap_or(usual);
+                let fits = match rule {
+                    Ending::LastDigit => n % 10 == last,
+                    Ending::LastTwoDigits => n % 100 == last,
+                    Ending::Whole => n == last,
+                };
+                fits.then(|| self.counted(&name, gender)).flatten()
+            };
+            let found = (n % 100 >= 10)
+                .then(|| of(n % 100, Ending::LastTwoDigits))
                 .flatten()
-                .or_else(|| own(format!("ordinal-{:02}", n % 10)))
-                .or_else(|| own("ordinal".into()));
-            if let Some((ending, _)) = found {
-                return ending.clone();
+                .or_else(|| of(n % 10, Ending::LastDigit))
+                .or_else(|| self.counted("ordinal", gender));
+            if let Some(ending) = found {
+                return ending;
             }
         }
+        let masculine = gender == Some(Gender::Masculine);
         match self.lang.as_str() {
             "de" | "da" | "nb" | "no" | "nn" | "pl" => ".",
+            "fr" if n == 1 && masculine => "ᵉʳ",
             "fr" if n == 1 => "ʳᵉ",
             "fr" | "nl" => "ᵉ",
+            "es" | "it" | "pt" if masculine => "º",
             "es" | "it" | "pt" => "ª",
             "sv" if matches!(n % 10, 1 | 2) && !matches!(n % 100, 11 | 12) => ":a",
             "sv" => ":e",
@@ -181,7 +282,7 @@ impl<'a> Language<'a> {
     }
 
     /// The ending of the number of a day, where a language has one.
-    pub fn day_ordinal(&self, day: u8) -> String {
+    pub fn day_ordinal(&self, day: u8, month: u8) -> String {
         let only_first = self
             .own
             .iter()
@@ -190,10 +291,14 @@ impl<'a> Language<'a> {
         if only_first && day > 1 {
             return String::new();
         }
+        if self.own_ordinals {
+            let gender = self.gender(&format!("month-{month:02}"));
+            return self.ordinal(u64::from(day), gender.or(Some(Gender::Masculine)));
+        }
         match self.lang.as_str() {
             "fr" => "ᵉʳ".into(),
             "es" | "it" | "pt" | "nl" | "sv" => String::new(),
-            _ => self.ordinal(u64::from(day)),
+            _ => self.ordinal(u64::from(day), None),
         }
     }
 

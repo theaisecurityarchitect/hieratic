@@ -9,6 +9,7 @@ use crate::docx::Rels;
 use crate::docx::props::RunExtra;
 use crate::literature::{BibliographyBlock, CiteShow, Cited};
 use crate::model::{Block, Inl, ParProps, Script, TextProps, link_address};
+use crate::values::LineSpacing;
 use crate::xml::Xml;
 
 /// The namespace of the works.
@@ -44,6 +45,11 @@ fn whole_links(runs: &[Run]) -> Vec<Run> {
     }
     out.retain(|r| !r.text.is_empty());
     out
+}
+
+/// Whether a text is still what a formula says.
+fn same_words(words: &str, text: &str) -> bool {
+    words.chars().filter(|c| !c.is_control()).eq(text.chars())
 }
 
 impl Body<'_> {
@@ -163,7 +169,18 @@ impl Body<'_> {
                 no_proof: web.is_some(),
                 ..RunExtra::default()
             };
-            super::run_text(x, &run.text, &props, extra, theme);
+            let formula = look.math.as_ref().and_then(|tex| {
+                // Changed by the style it is no formula any more.
+                crate::math::parse(tex)
+                    .ok()
+                    .filter(|f| same_words(&f.words, &run.text))
+            });
+            match formula {
+                Some(f) => {
+                    super::Formulas::new(x, &props, None, false, theme).write(&f.body);
+                }
+                None => super::run_text(x, &run.text, &props, extra, theme),
+            }
             if to.is_some() {
                 x.close("w:hyperlink");
             }
@@ -209,7 +226,16 @@ impl Body<'_> {
             indent: cx.style.is_none().then_some(crate::values::Length::ZERO),
             hanging_indent: (hang > 0.0)
                 .then(|| crate::values::Size(crate::values::Length::pt(hang))),
-            below: b.spec.spacing,
+            below: b.spec.spacing.or_else(|| {
+                let template = doc.template().and_then(|t| t.styles.as_ref());
+                let size = props.size.map(|s| s.0.0);
+                let size = size.or_else(|| self.styles.letters("Bibliography", template).0);
+                let line = size.unwrap_or(11.0) * 1.2;
+                literature
+                    .entry_spacing
+                    .map(|lines| crate::values::Size(crate::values::Length::pt(lines * line)))
+            }),
+            line_spacing: literature.line_spacing.map(LineSpacing::Multiple),
             ..ParProps::default()
         };
         for entry in &literature.entries {

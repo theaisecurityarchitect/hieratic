@@ -183,12 +183,7 @@ pub fn marked(value: &str) -> String {
                 let end = chars[i..].iter().position(|c| *c == '$');
                 let Some(end) = end else { continue };
                 let tex: String = chars[i..i + end].iter().collect();
-                // Control characters would be taken for marks.
-                let clean = |t: &str| t.chars().filter(|c| !c.is_control()).collect::<String>();
-                match crate::math::parse(&tex) {
-                    Ok(formula) => out.push_str(&clean(&formula.words)),
-                    Err(_) => out.push_str(&clean(&tex)),
-                }
+                out.push_str(&super::text::formula(&tex));
                 i += end + 1;
             }
             '~' => out.push('\u{a0}'),
@@ -244,6 +239,13 @@ fn command(chars: &[char], mut i: usize, out: &mut String, next: &mut (char, cha
         return i;
     };
     let start = i;
+    if first == '('
+        && let Some(end) = chars[i..].windows(2).position(|w| w == ['\\', ')'])
+    {
+        let tex: String = chars[i + 1..i + end].iter().collect();
+        out.push_str(&super::text::formula(&tex));
+        return i + end + 2;
+    }
     if first.is_ascii_alphabetic() {
         while chars.get(i).is_some_and(char::is_ascii_alphabetic) {
             i += 1;

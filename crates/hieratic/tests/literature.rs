@@ -306,3 +306,91 @@ fn hostile_sources_do_no_harm() {
         assert!(with_files(&content, &[("x.csl", text)]).is_err(), "{text}");
     }
 }
+
+#[test]
+fn a_style_may_refer_to_another_one() {
+    let own = r#"<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0"><info><title>J</title><link href="http://www.zotero.org/styles/base" rel="independent-parent"/></info></style>"#;
+    let base = hieratic::bib::STYLES
+        .iter()
+        .find(|(n, _)| *n == "author-date")
+        .unwrap()
+        .1;
+    let content = format!(
+        r#"[[{{"type": "cite", "to": "tex"}}], {}]"#,
+        list(r#", "citation_style": "own.csl""#)
+    );
+    let p = with_files(&content, &[("own.csl", own), ("x/base.csl", base)]).unwrap();
+    assert!(p.paragraphs().iter().any(|l| l == "(Knuth, 1984)"));
+    let alone = with_files(&content, &[("own.csl", own)]).err().unwrap();
+    assert!(alone.contains("base"), "{alone}");
+    // One that leads back to itself ends with a message.
+    let round = own.replace("styles/base", "styles/own");
+    assert!(with_files(&content, &[("own.csl", &round)]).is_err());
+}
+
+#[test]
+fn the_style_spaces_the_list() {
+    let base = hieratic::bib::STYLES
+        .iter()
+        .find(|(n, _)| *n == "author-date")
+        .unwrap()
+        .1;
+    let spaced = base.replacen(
+        "<bibliography",
+        r#"<bibliography entry-spacing="2" line-spacing="1.5""#,
+        1,
+    );
+    let spaced = spaced.replacen(r#" entry-spacing="0""#, "", 1);
+    let of = |more: &str| {
+        let content = format!(
+            "[{}]",
+            list(&format!(
+                r#", "all": true, "citation_style": "s.csl"{more}"#
+            ))
+        );
+        with_files(&content, &[("s.csl", &spaced)])
+            .unwrap()
+            .raw("word/document.xml")
+    };
+    let xml = of("");
+    assert!(xml.contains(r#"w:line="360""#), "{xml}");
+    assert!(!xml.contains(r#"w:after="60""#));
+    assert!(of(r#", "spacing": 3"#).contains(r#"w:after="60""#));
+}
+
+#[test]
+fn formulas_in_titles_are_formulas() {
+    let content = r#"[{"type": "bibliography", "all": true, "sources": [
+        "@book{a, title={On $\\frac{a}{b}$ and \\(x^2\\) too}, year=2001}",
+        {"key": "b", "type": "book", "title": "Where <math>\\sqrt{y}</math> is, <math>\\nonsense{</math>"}]}]"#;
+    let p = render_content(content);
+    let xml = p.raw("word/document.xml");
+    for piece in ["<m:f>", "<m:sSup>", "<m:rad>"] {
+        assert!(xml.contains(piece), "{piece} in {xml}");
+    }
+    assert!(!xml.contains("frac"), "{xml}");
+    assert!(
+        !xml.chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\r')
+    );
+}
+
+#[test]
+fn what_is_left_out_is_told() {
+    let long = format!("@misc{{a, title={{T}}, note={{{}}}}}", "x".repeat(70_000));
+    let mut files = hieratic::Files::new();
+    assert!(files.insert("a.bib", long.into_bytes()));
+    let options = hieratic::Options {
+        files,
+        ..hieratic::Options::default()
+    };
+    let json = r#"{"hieratic": 1, "content": [{"type": "bibliography", "all": true, "sources": ["a.bib"]}]}"#;
+    let (_, warnings) = hieratic::render_and_warn(json.as_bytes(), &options).unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.path.contains("/sources/0") && w.message.contains("note")),
+        "{:?}",
+        warnings
+    );
+}

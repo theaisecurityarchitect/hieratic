@@ -8,11 +8,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::csl::{
-    Case, DatePart, Display, Form, Format, Inverted, Match, NameSet, Names, Node, NumberForm,
-    Pages, Particle, Plural, Precedes, SameRule, Source, Style, Test,
+    Case, DatePart, Display, Form, Format, Gender, Inverted, Match, NameSet, Names, Node,
+    NumberForm, Pages, Particle, Plural, Precedes, SameRule, Source, Style, Test,
 };
 use super::terms::Language;
-use super::text::{BOLD, ITALIC, LOWERED, PROTECT, RAISED, SMALL, bare};
+use super::text::{BOLD, ITALIC, LOWERED, MATH, PROTECT, RAISED, SMALL, bare};
 use super::{Date, Day, Person, Work};
 
 /// How a piece of text looks. What is open is decided further out.
@@ -27,6 +27,9 @@ pub struct Look {
     pub underline: Option<bool>,
     pub raise: Option<i8>,
     pub link: Option<Arc<str>>,
+    /// For a formula: its source in LaTeX. The text is what it says in plain
+    /// characters.
+    pub math: Option<Arc<str>>,
 }
 
 impl Look {
@@ -317,7 +320,11 @@ impl<'a> Cx<'a> {
                     && is_numeric(&run.text)
                     && *form != NumberForm::Numeric
                 {
-                    run.text = self.number(&run.text, *form);
+                    let gender = match (variable.as_str(), &self.place.locator) {
+                        ("locator", Some((kind, _))) => self.lang.gender(kind),
+                        (name, _) => self.lang.gender(name),
+                    };
+                    run.text = self.number(&run.text, *form, gender);
                 }
                 out.runs = self.finish(out.runs, format);
                 Ok(out)
@@ -619,7 +626,7 @@ impl<'a> Cx<'a> {
             self.fuel.charge(length / 16);
         }
         if f.strip_periods {
-            for run in &mut runs {
+            for run in runs.iter_mut().filter(|r| r.look.math.is_none()) {
                 run.text.retain(|c| c != '.');
             }
         }
@@ -681,7 +688,7 @@ impl<'a> Cx<'a> {
 
     // -- Numbers -----------------------------------------------------------
 
-    fn number(&self, text: &str, form: NumberForm) -> String {
+    fn number(&self, text: &str, form: NumberForm, gender: Option<Gender>) -> String {
         let mut out = String::new();
         let mut digits = String::new();
         let flush = |digits: &mut String, out: &mut String| {
@@ -702,20 +709,17 @@ impl<'a> Cx<'a> {
                     }
                     NumberForm::Roman => out.push_str(digits),
                     NumberForm::LongOrdinal if (1..=10).contains(&n) => {
-                        match self
-                            .lang
-                            .term(&format!("long-ordinal-{n:02}"), Form::Long, false)
-                        {
+                        match self.lang.long_ordinal(n, gender) {
                             Some(word) => out.push_str(&word),
                             None => {
                                 out.push_str(digits);
-                                out.push_str(&self.lang.ordinal(n));
+                                out.push_str(&self.lang.ordinal(n, gender));
                             }
                         }
                     }
                     _ => {
                         out.push_str(digits);
-                        out.push_str(&self.lang.ordinal(n));
+                        out.push_str(&self.lang.ordinal(n, gender));
                     }
                 },
                 Err(_) => out.push_str(digits),
@@ -926,7 +930,7 @@ impl<'a> Cx<'a> {
             }
             _ => match p.form.as_str() {
                 "numeric-leading-zeros" => format!("{:02}", d.day),
-                "ordinal" => format!("{}{}", d.day, self.lang.day_ordinal(d.day)),
+                "ordinal" => format!("{}{}", d.day, self.lang.day_ordinal(d.day, d.month)),
                 _ => d.day.to_string(),
             },
         }
@@ -1480,6 +1484,12 @@ pub fn marked(text: &str) -> Vec<Run> {
     let (mut keep, mut italic) = (0usize, 0usize);
     let mut from = 0;
     for (at, c) in text.char_indices().filter(|(_, c)| c.is_control()) {
+        if c == MATH.1 {
+            now.look.math = Some(text[from..at].into());
+            from = at + c.len_utf8();
+            now.keep = true;
+            continue;
+        }
         if at > from {
             let next = Run {
                 text: String::new(),
@@ -1501,6 +1511,7 @@ pub fn marked(text: &str) -> Vec<Run> {
             c if c == RAISED.1 || c == LOWERED.1 => now.look.raise = None,
             c if c == SMALL.0 => now.look.small_caps = Some(true),
             c if c == SMALL.1 => now.look.small_caps = None,
+            c if c == MATH.2 => now.look.math = None,
             _ => {}
         }
         now.keep = keep > 0;

@@ -120,7 +120,7 @@ Charts and diagrams
 - [x] Lines that hold on to their boxes, in diagrams and in groups (written as Word writes them and seen in Word, LibreOffice and Pages; a box was not yet moved by hand)
 
 Literature
-- [ ] CSL: styles that refer to another one, `line-spacing`, `entry-spacing`, ordinals by gender; formulas in titles; a message for every value that is left out
+- [x] CSL: styles that refer to another one, `line-spacing`, `entry-spacing`, ordinals by gender; formulas in titles; a message for every value that is left out
 
 Fields, controls and notes
 - [ ] Dates with the names of months and days; cells over several rows in rows that repeat; sections and the bibliography in a control

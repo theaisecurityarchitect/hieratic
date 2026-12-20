@@ -1072,3 +1072,54 @@ fn huge_texts_and_lists_stop_in_time() {
     let e = write(&style, &lang, &works, &list, true, Some(Instant::now())).unwrap_err();
     assert!(e.contains("time limit"), "{e}");
 }
+
+#[test]
+fn ordinals_follow_the_gender() {
+    let source = |head: &str| {
+        small(
+            head,
+            r#"><layout><group delimiter="|"><number variable="volume" form="ordinal"/><number variable="edition" form="ordinal"/><number variable="volume" form="long-ordinal"/><number variable="edition" form="long-ordinal"/></group></layout>"#,
+            "><layout/>",
+        )
+    };
+    let works = bib("@book{a, title={T}, volume={1}, edition={1}}");
+    let of = |head: &str, lang: &str| {
+        let style = csl::parse(&source(head)).unwrap();
+        all_of(&works, &style, lang, Show::Normal).0
+    };
+    assert_eq!(of("", "fr"), "1ᵉʳ|1ʳᵉ|premier|première");
+    assert_eq!(of("", "es"), "1º|1ª|primero|primera");
+    assert_eq!(of("", "de"), "1.|1.|erster|erste");
+    assert_eq!(of("", "pl"), "1.|1.|pierwszy|pierwsze");
+    assert_eq!(of("", "en"), "1st|1st|first|first");
+    // What the style says goes first.
+    let own = r#"<locale><terms><term name="edition" gender="masculine">x</term><term name="volume" gender="feminine">y</term><term name="ordinal">o</term><term name="ordinal-01" gender-form="masculine" match="whole-number">M</term><term name="ordinal-01" gender-form="feminine" match="whole-number">F</term></terms></locale>"#;
+    assert!(of(own, "fr").starts_with("1F|1M|"), "{}", of(own, "fr"));
+    let works = bib("@book{a, title={T}, volume={21}, edition={21}}");
+    let style = csl::parse(&source(own)).unwrap();
+    assert!(
+        all_of(&works, &style, "fr", Show::Normal)
+            .0
+            .starts_with("21o|21o|")
+    );
+}
+
+#[test]
+fn what_a_style_refers_to_is_known() {
+    let dependent = r#"<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0" default-locale="de-DE"><info><title>J</title><link href="http://www.zotero.org/styles/apa" rel="independent-parent"/></info></style>"#;
+    assert_eq!(
+        csl::parent(dependent),
+        Some(("apa".into(), Some("de-DE".into())))
+    );
+    assert_eq!(csl::parent(&small("", "><layout/>", "><layout/>")), None);
+    let spaced = small(
+        "",
+        "><layout/>",
+        r#" entry-spacing="0" line-spacing="2"><layout/>"#,
+    );
+    let style = csl::parse(&spaced).unwrap();
+    assert_eq!(
+        (style.entry_spacing, style.line_spacing),
+        (Some(0.0), Some(2.0))
+    );
+}

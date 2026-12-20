@@ -402,6 +402,10 @@ pub struct Literature {
     pub entries: Vec<Entry>,
     /// Whether lines after the first are indented.
     pub hanging: bool,
+    /// The space between the entries in lines, if the style says it.
+    pub entry_spacing: Option<f64>,
+    /// How far apart the lines of an entry stand, if the style says it.
+    pub line_spacing: Option<f64>,
     /// The works.
     pub works: Vec<Work>,
     /// Whether the style puts citations into notes.
@@ -423,11 +427,25 @@ fn word_for_sources(lang: &str) -> &'static str {
 
 /// The citation style a document names.
 fn style_of(name: &str, cx: &mut Cx) -> Option<Style> {
+    let mut asked = None;
     let parsed = match STYLES.iter().find(|(n, _)| *n == name.replace('_', "-")) {
         Some((_, source)) => csl::parse(source),
         None => match cx.pictures.files.get(name) {
             Some(data) => match std::str::from_utf8(data) {
-                Ok(text) => csl::parse(text.trim_start_matches('\u{feff}')),
+                Ok(text) => {
+                    let text = text.trim_start_matches('\u{feff}');
+                    match csl::parent(text) {
+                        // A style that is the same as another one.
+                        Some((parent, lang)) => match style_file(&parent, cx) {
+                            Some(text) => {
+                                asked = lang;
+                                csl::parse(text.trim_start_matches('\u{feff}'))
+                            }
+                            None => csl::parse(text),
+                        },
+                        None => csl::parse(text),
+                    }
+                }
                 Err(_) => Err("the file is not text in UTF-8".into()),
             },
             None => {
@@ -442,7 +460,23 @@ fn style_of(name: &str, cx: &mut Cx) -> Option<Style> {
             }
         },
     };
-    parsed.map_err(|e| cx.error(e, None)).ok()
+    let mut style = parsed.map_err(|e| cx.error(e, None)).ok()?;
+    if asked.is_some() {
+        style.default_lang = asked;
+    }
+    Some(style)
+}
+
+/// The file of a style that was handed over as well, by the name the public
+/// styles have.
+fn style_file(name: &str, cx: &Cx) -> Option<String> {
+    let files = &cx.pictures.files;
+    let found = files.names().find(|file| {
+        let file = file.rsplit(['/', '\\']).next().unwrap_or(file);
+        file.strip_suffix(".csl").unwrap_or(file) == name
+    })?;
+    let data = files.get(found)?;
+    std::str::from_utf8(data).ok().map(str::to_owned)
 }
 
 impl Bibliography {
@@ -618,6 +652,8 @@ impl Bibliography {
             cites: vec![Default::default(); cites.len()],
             entries: written.entries,
             hanging: style.hanging,
+            entry_spacing: style.entry_spacing,
+            line_spacing: style.line_spacing,
             works,
             in_notes: style.notes,
             ..Literature::default()
@@ -724,6 +760,18 @@ fn read_works(
                 }
             },
         };
+        for text in left_out {
+            at(cx, i, &mut |cx| {
+                let path = cx.pointer();
+                if cx.told.len() < 100 {
+                    cx.told.push(crate::Problem {
+                        path,
+                        message: text.clone(),
+                        hint: None,
+                    });
+                }
+            });
+        }
         match found {
             Ok(found) => {
                 for work in found {
