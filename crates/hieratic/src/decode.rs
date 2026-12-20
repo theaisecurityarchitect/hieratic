@@ -94,7 +94,7 @@ pub struct Cx {
     /// The pictures the document may name, and their limits.
     pub pictures: Pictures,
     /// The fonts the document brings along: where, and the family.
-    pub brought_fonts: Vec<(String, String)>,
+    pub brought_fonts: Vec<(String, Vec<String>)>,
     /// The fonts that are named anywhere, in lower case.
     pub named_fonts: std::collections::BTreeSet<String>,
     /// Whether a figure is being read.

@@ -110,7 +110,7 @@ Templates
 - [ ] Charts and SmartArt in headers and footers of a template; headers and footers with tracked changes, comments or notes
 
 Fonts and pictures
-- [ ] Collections, fonts for web pages (WOFF, WOFF2), PostScript outlines, variable fonts, long names of families
+- [x] Collections, fonts for web pages (WOFF, WOFF2), PostScript outlines, variable fonts, long names of families
 - [ ] WebP; the bitmap for an SVG drawn by Hieratic itself; SVG with a document type, links or `@` rules cleaned instead of refused
 
 Charts and diagrams

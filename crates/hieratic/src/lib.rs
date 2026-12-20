@@ -49,6 +49,7 @@ pub mod numbering;
 mod parts;
 pub mod picture;
 pub mod places;
+mod reshape;
 pub mod revision;
 pub mod shape;
 mod strict;

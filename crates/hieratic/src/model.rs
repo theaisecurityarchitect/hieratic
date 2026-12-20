@@ -8231,25 +8231,50 @@ impl Document {
             // Some are used without being named: the usual ones of the text
             // and of code, and that of formulas.
             let table = crate::docx::font_table(&doc);
-            let usual: Vec<&str> = table
+            let usual: Vec<String> = table
                 .elements()
                 .filter_map(|e| e.attr("w:name"))
-                .chain(["Cambria Math"])
+                .map(str::to_owned)
+                .chain(["Cambria Math".to_owned()])
                 .collect();
-            for (path, family) in std::mem::take(&mut cx.brought_fonts) {
-                if !cx.named_fonts.contains(&family.to_lowercase())
-                    && !usual.iter().any(|u| crate::font::same(u, &family))
-                {
-                    cx.error_at(
-                        path,
-                        format!("no text uses the font \"{}\"", shorten(&family)),
-                        Some(format!(
-                            "name it, for example \"theme\": {{\"body_font\": {}}}, or leave it out",
-                            json!(family)
-                        )),
-                    );
+            for (path, families) in std::mem::take(&mut cx.brought_fonts) {
+                let used = |family: &String| {
+                    cx.named_fonts.contains(&family.to_lowercase())
+                        || usual.iter().any(|u| crate::font::same(u, family))
+                };
+                let (kept, idle): (Vec<&String>, Vec<&String>) =
+                    families.iter().partition(|f| used(f));
+                // Of a collection only what is used goes into the document.
+                if !kept.is_empty() {
+                    doc.fonts.0.retain(|f| {
+                        let name = f.long.as_ref().unwrap_or(&f.family);
+                        !idle.iter().any(|i| crate::font::same(i, name))
+                    });
+                    continue;
                 }
+                let Some(family) = families.first() else {
+                    continue;
+                };
+                cx.error_at(
+                    path,
+                    format!("no text uses the font \"{}\"", shorten(family)),
+                    Some(format!(
+                        "name it, for example \"theme\": {{\"body_font\": {}}}, or leave it out",
+                        json!(family)
+                    )),
+                );
             }
+        }
+        if doc.fonts.0.len() > crate::font::MAX_FONTS {
+            cx.key("fonts", |cx| {
+                cx.error_hint(
+                    format!(
+                        "a document brings along at most {} fonts",
+                        crate::font::MAX_FONTS
+                    ),
+                    "hand over single fonts in place of a collection",
+                );
+            });
         }
         // A field names a property that the document has.
         for (path, name) in std::mem::take(&mut cx.property_fields) {

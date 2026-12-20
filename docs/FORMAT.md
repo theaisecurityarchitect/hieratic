@@ -130,10 +130,16 @@ break elsewhere. A font that travels inside the document is there everywhere:
 naming the family, as Word shows it. A font no text uses is reported, with the
 name its family has.
 
-- Word takes TrueType fonts (`.ttf`). Fonts with PostScript outlines (most
-  `.otf`), collections, variable fonts and fonts for web pages are refused with a
-  word on what to take instead, and so are names of families longer than 31
-  characters, which Word does not find again.
+- All usual kinds are taken: TrueType and OpenType (`.ttf`, `.otf`),
+  collections (`.ttc`, `.otc`), fonts for web pages (`.woff`, `.woff2`) and
+  variable fonts. Word itself only shows plain TrueType fonts from a document,
+  so the others are turned into that. Curves of PostScript outlines are drawn
+  anew within a thousandth of the letter's size; hints for coarse screens get
+  lost.
+- Of a collection, every face a text uses goes in. Of a variable font, the
+  regular and the bold weight go in, and their italics if the font has them.
+- Word does not find a family again whose name is longer than 31 characters. It
+  gets a shorter name in the document; in the JSON it keeps its own.
 - What the maker of the font allows stands in the font, and is kept to: one that
   may not be embedded, or only in documents that nobody changes any more, is
   refused. Whether its licence allows passing it on is for you to know.

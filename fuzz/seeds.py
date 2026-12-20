@@ -74,7 +74,7 @@ for i, text in enumerate([
 ]):
     put("data", str(i), text)
 for p in map(pathlib.Path, sys.argv[2:]):
-    put("font" if p.suffix.lower() in (".ttf", ".otf") else "bibliography", p.name, p.read_bytes())
+    put("font" if p.suffix.lower() in (".ttf", ".otf", ".ttc", ".woff", ".woff2") else "bibliography", p.name, p.read_bytes())
 
 # Words for the targets that read JSON or a Word file.
 schema = json.loads(run("schema"))

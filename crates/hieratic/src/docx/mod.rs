@@ -352,6 +352,23 @@ pub fn write(
             fonts.push(font);
         }
     }
+    // A family whose name is too long for Word goes by a shorter one.
+    let short: Vec<(String, String)> = doc
+        .fonts
+        .0
+        .iter()
+        .filter_map(|f| Some((f.long.clone()?, f.family.clone())))
+        .collect();
+    for node in &mut font_table.children {
+        if let crate::xml::Node::Element(entry) = node {
+            for (key, value) in &mut entry.attrs {
+                let found = short.iter().find(|(l, _)| crate::font::same(l, value));
+                if let Some((_, name)) = found.filter(|_| key == "w:name") {
+                    value.clone_from(name);
+                }
+            }
+        }
+    }
     let fonts = crate::font::embed(&mut font_table, &fonts);
 
     // [Content_Types].xml
@@ -503,8 +520,11 @@ pub fn write(
         root_rels.add(rel::CUSTOM, "docProps/custom.xml", false);
     }
 
-    let mut zip = ZipWriter::new();
-    zip.max_bytes = max_bytes;
+    let mut zip = Parts {
+        zip: ZipWriter::new(),
+        short,
+    };
+    zip.zip.max_bytes = max_bytes;
     zip.add("[Content_Types].xml", ct.finish().as_bytes())?;
     zip.add("_rels/.rels", root_rels.write().as_bytes())?;
     zip.add("word/document.xml", document.as_bytes())?;
@@ -639,6 +659,55 @@ pub fn write(
         zip.add("docProps/custom.xml", custom_props(doc).as_bytes())?;
     }
     zip.finish()
+}
+
+/// Writes the parts, and says the short names of fonts in them.
+struct Parts {
+    zip: ZipWriter,
+    short: Vec<(String, String)>,
+}
+
+impl Parts {
+    fn add(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
+        if self.short.is_empty() || !name.ends_with(".xml") || !name.starts_with("word/") {
+            return self.zip.add(name, data);
+        }
+        let Ok(text) = std::str::from_utf8(data) else {
+            return self.zip.add(name, data);
+        };
+        let mut text = text.to_owned();
+        for key in [
+            " w:ascii=\"",
+            " w:hAnsi=\"",
+            " w:cs=\"",
+            " w:eastAsia=\"",
+            " w:font=\"",
+            " typeface=\"",
+        ] {
+            let mut out = String::with_capacity(text.len());
+            let mut rest = text.as_str();
+            while let Some(at) = rest.find(key).map(|at| at + key.len()) {
+                out.push_str(&rest[..at]);
+                rest = &rest[at..];
+                let said = &rest[..rest.find('"').unwrap_or(rest.len())];
+                let found = self
+                    .short
+                    .iter()
+                    .find(|(long, _)| crate::font::same(&crate::xml::escape(long), said));
+                if let Some((_, short)) = found {
+                    out.push_str(&crate::xml::escape(short));
+                    rest = &rest[said.len()..];
+                }
+            }
+            out.push_str(rest);
+            text = out;
+        }
+        self.zip.add(name, text.as_bytes())
+    }
+
+    fn finish(self) -> Result<Vec<u8>, String> {
+        self.zip.finish()
+    }
 }
 
 /// The content type of a workbook without macros.

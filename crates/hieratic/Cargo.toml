@@ -29,6 +29,13 @@ kheru-ooxml = { version = "0.0.1", git = "file://~/Projekte/kheru", rev = "c3382
 # is left out; Liberation Sans (SIL Open Font License 1.1, 0.8 MB) is part of
 # it, to measure text with.
 iteru = { version = "0.0.1", git = "file://~/Projekte/iteru", rev = "23b5c63f0bd37b220f072768788e187ff4342c39", default-features = false }
+# Reads the outlines of letters, also of PostScript and variable fonts, so that
+# they can be written as the plain TrueType fonts Word embeds. Pure Rust, no
+# unsafe code; its base, `read-fonts`, is here already through Iteru.
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
+# Unpacks fonts for web pages (WOFF2). Pure Rust; its feature "unsafe" stays
+# off.
+brotli-decompressor = { version = "5.0.3", default-features = false, features = ["std"] }
 # SHA-512 in pure Rust, for the password that ends a protection.
 sha2 = { version = "0.11", default-features = false }
 

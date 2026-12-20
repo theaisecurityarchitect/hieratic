@@ -127,9 +127,9 @@ fn what_is_no_font_for_word_is_refused() {
     refused(Vec::new(), "not a font");
     refused(b"hello, this is text".to_vec(), "not a font");
     let start = |tag: &[u8]| [tag, &good[4..]].concat();
-    refused(start(b"OTTO"), "PostScript outlines");
-    refused(start(b"ttcf"), "collection");
-    refused(start(b"wOF2"), "web pages");
+    refused(start(b"ttcf"), "a collection holds");
+    refused(start(b"wOFF"), "cannot be unpacked");
+    refused(start(b"wOF2"), "cannot be unpacked");
     for table in ["glyf", "head", "name", "OS/2", "cmap"] {
         let font = Made {
             leave_out: table,
@@ -141,7 +141,7 @@ fn what_is_no_font_for_word_is_refused() {
         more: Some(b"fvar"),
         ..Made::new("Test Sans")
     };
-    refused(moving.font(), "variable font");
+    refused(moving.font(), "letters cannot be read");
     let twice = Made {
         more: Some(b"head"),
         ..Made::new("Test Sans")
@@ -149,10 +149,130 @@ fn what_is_no_font_for_word_is_refused() {
     refused(twice.font(), "a table twice");
     refused(Made::new("").font(), "name of its family");
     refused(Made::new("A\u{202E}B").font(), "name of its family");
-    refused(
-        Made::new("A family with a name that is far too long").font(),
-        "longer than 31",
+}
+
+/// A font packed for web pages: each table with its length before.
+fn for_the_web(font: &[u8]) -> Vec<u8> {
+    let word = |at: usize| u32::from_be_bytes(font[at..at + 4].try_into().unwrap());
+    let count = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    let mut out = b"wOFF\0\x01\0\0\0\0\0\0".to_vec();
+    out.extend((count as u16).to_be_bytes());
+    out.resize(44, 0);
+    let mut body: Vec<u8> = Vec::new();
+    for i in 0..count {
+        let at = 12 + i * 16;
+        let (start, len) = (word(at + 8) as usize, word(at + 12) as usize);
+        let plain = &font[start..start + len];
+        let packed = miniz_oxide::deflate::compress_to_vec_zlib(plain, 6);
+        let packed = if packed.len() < len { &packed } else { plain };
+        out.extend(&font[at..at + 4]);
+        for n in [44 + count * 20 + body.len(), packed.len(), len, 0] {
+            out.extend((n as u32).to_be_bytes());
+        }
+        body.extend(packed);
+    }
+    out.extend(body);
+    out
+}
+
+/// Several fonts in one file.
+fn together(fonts: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"ttcf\0\x01\0\0".to_vec();
+    out.extend((fonts.len() as u32).to_be_bytes());
+    let head = 12 + fonts.len() * 4;
+    let mut body: Vec<u8> = Vec::new();
+    for font in fonts {
+        let begin = head + body.len();
+        out.extend((begin as u32).to_be_bytes());
+        let mut font = font.clone();
+        for i in 0..usize::from(font[5]) {
+            let at = 12 + i * 16 + 8;
+            let old = u32::from_be_bytes(font[at..at + 4].try_into().unwrap());
+            font[at..at + 4].copy_from_slice(&(old + begin as u32).to_be_bytes());
+        }
+        body.extend(font);
+    }
+    out.extend(body);
+    out
+}
+
+#[test]
+fn packed_fonts_and_collections_are_taken_apart() {
+    let good = Made::new("Test Sans").font();
+    let p = Package::open(&with(&[("a.ttf", for_the_web(&good))], ONE).unwrap());
+    let tables = |font: &[u8]| {
+        let mut list: Vec<Vec<u8>> = (0..usize::from(font[5]))
+            .map(|i| font[12 + i * 16..16 + i * 16].to_vec())
+            .collect();
+        list.sort();
+        list
+    };
+    assert_eq!(tables(&stored(&p)[0].2), tables(&good));
+    // Of a collection what is used comes along.
+    let both = together(&[good, Made::new("Other Sans").font()]);
+    let p = Package::open(&with(&[("a.ttf", both.clone())], ONE).unwrap());
+    assert_eq!(stored(&p).len(), 1);
+    let found = with(
+        &[("a.ttf", both.clone())],
+        &ONE.replace("Test Sans", "Arial"),
     );
+    assert!(found.unwrap_err()[0].contains("no text uses the font"));
+    // Cut off or changed anywhere, they give an answer.
+    for font in [for_the_web(&Made::new("Test Sans").font()), both] {
+        for at in 0..font.len().min(700) {
+            let _ = with(&[("a.ttf", font[..at].to_vec())], ONE);
+            for value in [0, 1, 0x7F, 0xFF] {
+                let mut bad = font.clone();
+                bad[at] = value;
+                let _ = with(&[("a.ttf", bad)], ONE);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_too_long_for_word_is_shortened_everywhere() {
+    let long = "A family with a name that is far too long";
+    let json = format!(
+        r#"{{"hieratic": 1, "fonts": ["a.ttf"], "content": [{{"type": "paragraph", "font": "{}", "text": "{long}"}}]}}"#,
+        long.to_uppercase()
+    );
+    let p = Package::open(&with(&[("a.ttf", Made::new(long).font())], &json).unwrap());
+    let document = p.document();
+    let fonts = document.descendants("w:rFonts");
+    let name = fonts[0].attr("w:ascii").unwrap();
+    assert!(
+        name.len() <= 31 && name.starts_with("A family with"),
+        "{name}"
+    );
+    assert!(common::text_of(&document).contains(long));
+    let table = p.xml("word/fontTable.xml");
+    let entry = table
+        .descendants("w:font")
+        .into_iter()
+        .find(|e| e.attr("w:name") == Some(name))
+        .unwrap();
+    assert!(entry.child("w:embedRegular").is_some());
+    // The font itself says the same name.
+    let font = &stored(&p)[0].2;
+    let utf16: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    assert!(font.windows(utf16.len()).any(|w| w == utf16));
+}
+
+#[test]
+fn letters_beside_signs_make_no_font_of_signs() {
+    let font = Made {
+        pages: 1 << 31 | 1,
+        ..Made::new("Test Sans")
+    };
+    let p = Package::open(&with(&[("a.ttf", font.font())], ONE).unwrap());
+    let table = p.xml("word/fontTable.xml");
+    let entry = table.descendants("w:font");
+    let entry = entry
+        .iter()
+        .find(|e| e.attr("w:name") == Some("Test Sans"))
+        .unwrap();
+    assert_eq!(entry.child("w:charset").unwrap().attr("w:val"), Some("00"));
 }
 
 #[test]

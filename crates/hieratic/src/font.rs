@@ -45,6 +45,8 @@ pub struct Font {
     covers: [u32; 6],
     /// Whether all signs are equally wide.
     fixed: bool,
+    /// The name the maker gave the family, if it was too long for Word.
+    pub long: Option<String>,
     data: Arc<[u8]>,
 }
 
@@ -71,17 +73,54 @@ impl<'a> Bytes<'a> {
 const DAMAGED: &str = "hand over a whole font file (TrueType, .ttf)";
 
 impl Font {
-    /// Reads a font and checks that it can and may be put into a document.
+    /// Reads all fonts of a file, whatever its kind: those of a collection,
+    /// the plain and the bold weight of a variable font, and fonts for web
+    /// pages or with PostScript outlines in the form Word takes.
+    pub fn read_all(data: &[u8]) -> Result<Vec<Self>, Fault> {
+        let names = |table: &[u8]| family(&Bytes(table));
+        let mut out: Vec<Self> = Vec::new();
+        for face in crate::reshape::faces(data, names)? {
+            let mut font = Self::read(&face)?;
+            if font.family.encode_utf16().count() > MAX_NAME {
+                // Word does not find such a name again, so the font goes by
+                // a shorter one in the document.
+                let short = short_name(&font.family);
+                let word = match (font.bold, font.italic) {
+                    (false, false) => "Regular",
+                    (true, false) => "Bold",
+                    (false, true) => "Italic",
+                    (true, true) => "Bold Italic",
+                };
+                let data = crate::reshape::renamed(&font.data, &short, word).ok_or_else(|| {
+                    (
+                        "the font is damaged: its names cannot be read".into(),
+                        DAMAGED,
+                    )
+                })?;
+                font.long = Some(std::mem::replace(&mut font.family, short));
+                font.data = data.into();
+            }
+            let twin = |f: &Self| {
+                same(&f.family, &font.family) && (f.bold, f.italic) == (font.bold, font.italic)
+            };
+            // Of several weights of one family in a collection, such as
+            // light and regular, the first one counts that Word would show.
+            if !out.iter().any(twin) {
+                out.push(font);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Reads a plain font and checks that it can and may be put into a
+    /// document.
     pub fn read(data: &[u8]) -> Result<Self, Fault> {
         let fault = |message: &str, hint| Err((message.to_owned(), hint));
         let broken = |what: &str| (format!("the font is damaged: {what}"), DAMAGED);
         match data.get(..4) {
             Some([0, 1, 0, 0] | b"true") => {}
             Some(b"OTTO") => {
-                return fault(
-                    "this font has PostScript outlines, which Word does not take into a document",
-                    "take the TrueType version of the font (.ttf)",
-                );
+                return fault("the font is damaged: its tables cannot be read", DAMAGED);
             }
             Some(b"ttcf") => {
                 return fault(
@@ -163,15 +202,6 @@ impl Font {
 
         let family = family(&table(b"name")?)
             .ok_or_else(|| broken("it does not say the name of its family"))?;
-        if family.encode_utf16().count() > MAX_NAME {
-            return Err((
-                format!(
-                    "the name of the family, \"{}\", is longer than {MAX_NAME} characters, and Word does not find it again",
-                    shorten(&family)
-                ),
-                "take another font, or one with a shorter name",
-            ));
-        }
         Ok(Self {
             family,
             bold: look & 0x20 != 0 || mac & 1 != 0,
@@ -179,6 +209,7 @@ impl Font {
             panose,
             covers,
             fixed: table(b"post")?.u32(12).is_some_and(|f| f != 0),
+            long: None,
             // What stands behind the last table is no part of the font.
             data: data[..end.min(data.len())].into(),
         })
@@ -247,6 +278,26 @@ impl Font {
         scramble(&mut data, key);
         Self::read(&data).ok()
     }
+}
+
+/// A name Word finds again for one that is too long: as many of its words as
+/// fit, with a number made from all of it so that two stay apart.
+fn short_name(name: &str) -> String {
+    let sum = name
+        .encode_utf16()
+        .fold(0u32, |n, c| n.wrapping_mul(31).wrapping_add(c.into()));
+    let tail = format!(" {:04X}", sum & 0xFFFF);
+    let mut out = String::new();
+    for c in name.chars() {
+        if out.encode_utf16().count() + c.len_utf16() + tail.len() > MAX_NAME {
+            break;
+        }
+        out.push(c);
+    }
+    if let Some(at) = out.rfind(' ').filter(|at| *at > 12) {
+        out.truncate(at);
+    }
+    out.trim_end().to_owned() + &tail
 }
 
 /// The first 32 bytes are mixed with the key, read from its end. Twice gives
@@ -371,25 +422,33 @@ impl Decode for Fonts {
                     );
                     return;
                 };
-                let font = match Font::read(&data) {
-                    Ok(font) => font,
+                let found = match Font::read_all(&data) {
+                    Ok(found) => found,
                     Err((message, hint)) => {
                         cx.error(message, Some(hint.into()));
                         return;
                     }
                 };
-                let twin = |f: &Arc<Font>| {
-                    same(&f.family, &font.family) && (f.bold, f.italic) == (font.bold, font.italic)
-                };
-                if fonts.iter().any(twin) {
-                    cx.error(
-                        format!("\"{}\" {} is there already", font.family, font.face()),
-                        Some("a family has one font for each of regular, bold, italic and bold italic".into()),
-                    );
-                    return;
+                let mut families: Vec<String> = Vec::new();
+                for font in found {
+                    let twin = |f: &Arc<Font>| {
+                        same(&f.family, &font.family)
+                            && (f.bold, f.italic) == (font.bold, font.italic)
+                    };
+                    if fonts.iter().any(twin) {
+                        cx.error(
+                            format!("\"{}\" {} is there already", font.family, font.face()),
+                            Some("a family has one font for each of regular, bold, italic and bold italic".into()),
+                        );
+                        return;
+                    }
+                    let name = font.long.as_ref().unwrap_or(&font.family);
+                    if !families.iter().any(|f| same(f, name)) {
+                        families.push(name.clone());
+                    }
+                    fonts.push(Arc::new(font));
                 }
-                cx.brought_fonts.push((cx.pointer(), font.family.clone()));
-                fonts.push(Arc::new(font));
+                cx.brought_fonts.push((cx.pointer(), families));
             });
         }
         Some(Self(fonts))
@@ -478,10 +537,11 @@ fn entry<'a>(table: &'a mut Element, font: &Font) -> &'a mut Element {
         let pitch = if font.fixed { "fixed" } else { "variable" };
         entry.children = [
             val("w:panose1", &panose),
-            // The code page of signs, such as Wingdings.
+            // A font of signs only, such as Wingdings. One that covers
+            // letters as well would lose them in Word as a font of signs.
             val(
                 "w:charset",
-                if font.covers[4] >> 31 == 1 {
+                if font.covers[4] >> 31 == 1 && font.covers[4] & 1 == 0 {
                     "02"
                 } else {
                     "00"
