@@ -223,7 +223,7 @@ code blocks.
 | `space` | `vspace`, `v` | `amount` |
 | `pagebreak` | `page_break` | |
 | `colbreak` | `column_break` | |
-| `section` | | `page`, `content`, `cover` (see [Covers](#covers)); only at the top level of the content |
+| `section` | | `page`, `content`, `cover` (see [Covers](#covers)); only at the top level of the content, or in a control there |
 
 ### Boxes and stacks
 
@@ -1166,7 +1166,7 @@ follow below.
 | `options` | For `choice` and `combo`: texts, or objects with the `text` shown and the `value` stored. Up to 500. |
 | `checked` | For `checkbox`. |
 | `multiline` | For `text`: the text may have several lines. |
-| `format` | For `date`: how the date is shown, from the parts `d`, `dd`, `M`, `MM`, `yy`, `yyyy`, such as `"dd.MM.yyyy"`. `"yyyy-MM-dd"` by default. Hieratic writes no names of months and days, so a format with `MMMM` is refused; the reader can still choose one in Word. |
+| `format` | For `date`: how the date is shown, from the parts `d`, `dd`, `ddd`, `dddd` (the name of the day), `M`, `MM`, `MMM`, `MMMM` (the name of the month), `yy`, `yyyy`, such as `"dd.MM.yyyy"` or `"dddd, d. MMMM yyyy"`; words stand between single quotes: `"d 'de' MMMM"`. `"yyyy-MM-dd"` by default. The names are those of the language of the text, in English, German, French, Spanish, Italian, Dutch, Portuguese, Polish, Swedish, Danish and Norwegian; in other languages Hieratic writes the English ones, until a date is chosen in Word. |
 | `lock` | `"control"`: it cannot be removed. `"content"`: it cannot be changed. `"both"`. |
 | `bind` | A name in the data of the document, see below. |
 | `temporary` | The control goes away as soon as it is filled in, and leaves its text. |
@@ -1186,8 +1186,8 @@ it, or is a place for a longer text:
 It has `title`, `tag`, `frame` and `frame_color` as above, a `placeholder`
 that is shown while `content` is empty, and `lock`, which here can also be
 `"text"`: the text is fixed, but the controls in it can be filled in, without
-protecting the whole document. Sections and the bibliography cannot stand in
-it.
+protecting the whole document. At the top level of the content a control may
+also hold sections and the bibliography.
 
 **Parts the reader can repeat.** With `items` in place of `content` the
 control holds parts of the same kind, each a list of blocks, and Word shows a
@@ -1195,8 +1195,8 @@ plus to add another one, which is a copy of the one before. `item_title` is
 what one part is called in Word's menu; `"adding": false` keeps the reader
 from adding and removing parts. In a table, `repeat_rows` does the same for
 the rows of the body: `true`, or an object with `title`, `tag`, `item_title`,
-`adding`, `bind`, `frame` and `frame_color`. A cell of such rows cannot span
-several of them.
+`adding`, `bind`, `frame` and `frame_color`. Rows that a cell spans are
+repeated together, as one part.
 
 **Data.** `bind` connects controls with data the document carries along as
 XML. All controls with the same name show the same value, also in headers and

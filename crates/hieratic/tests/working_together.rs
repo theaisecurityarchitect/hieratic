@@ -411,8 +411,8 @@ fn what_is_wrong_with_a_control_is_said() {
         "is a date",
     );
     refused(
-        r#"[{"type": "control", "kind": "date", "format": "d MMMM yyyy"}]"#,
-        "names of months",
+        r#"[{"type": "control", "kind": "date", "format": "d MMMMM yyyy"}]"#,
+        "a date format is made of",
     );
     refused(
         r#"[{"type": "control", "format": "dd"}]"#,

@@ -311,6 +311,45 @@ pub struct Body<'a> {
     hint_places: BTreeMap<String, usize>,
 }
 
+/// What a document is written from, one after the other.
+enum Piece<'d> {
+    /// Blocks beside one another.
+    Blocks(&'d [Block]),
+    /// A section, which begins and ends pages of its own.
+    Section(&'d crate::model::Section),
+    /// The start of a control that holds sections.
+    Control(&'d crate::control::BlockControl),
+    /// Its end.
+    End,
+}
+
+/// Cuts content at its sections, also those in controls.
+fn cut<'d>(blocks: &'d [Block], out: &mut Vec<Piece<'d>>) {
+    let mut start = 0;
+    let mut until = |i: usize, out: &mut Vec<Piece<'d>>| {
+        if start < i {
+            out.push(Piece::Blocks(&blocks[start..i]));
+        }
+        start = i + 1;
+    };
+    for (i, block) in blocks.iter().enumerate() {
+        match block {
+            Block::Section(s) => {
+                until(i, out);
+                out.push(Piece::Section(s));
+            }
+            Block::Control(c) if c.has_sections() => {
+                until(i, out);
+                out.push(Piece::Control(c));
+                cut(&c.content.0, out);
+                out.push(Piece::End);
+            }
+            _ => {}
+        }
+    }
+    until(blocks.len(), out);
+}
+
 /// Visits all blocks, those in lists, tables, notes and shapes too.
 pub(crate) fn walk<'d>(blocks: &'d [Block], f: &mut impl FnMut(&'d Block)) {
     for block in blocks {
@@ -671,27 +710,18 @@ impl<'a> Body<'a> {
             footer_count: 0,
             // Word switches odd and even pages on for the whole document.
             even_headers: std::iter::once(&doc.page)
-                .chain(doc.content.0.iter().filter_map(|b| match b {
-                    Block::Section(s) => Some(&s.page),
-                    _ => None,
-                }))
+                .chain(doc.sections().into_iter().map(|s| &s.page))
                 .any(|p| p.even_header.is_some() || p.even_footer.is_some())
                 || doc.template().is_some_and(|t| {
                     t.even_pages
                         && std::iter::once(doc.page.template_section)
-                            .chain(doc.content.0.iter().filter_map(|b| match b {
-                                Block::Section(s) => Some(s.page.template_section),
-                                _ => None,
-                            }))
+                            .chain(doc.sections().into_iter().map(|s| s.page.template_section))
                             .flat_map(|n| t.section(n).margins.keys())
                             .any(|(_, pages)| *pages == crate::template::Pages::Even)
                 }),
             of_template: OfTemplate::default(),
             marked: std::iter::once(&doc.page)
-                .chain(doc.content.0.iter().filter_map(|b| match b {
-                    Block::Section(s) => Some(&s.page),
-                    _ => None,
-                }))
+                .chain(doc.sections().into_iter().map(|s| &s.page))
                 .any(|p| {
                     matches!(&p.watermark, Some(w) if *w != Watermark::None)
                         || p.background.as_ref().is_some_and(|b| !b.0.0.is_empty())
@@ -740,7 +770,7 @@ impl<'a> Body<'a> {
         // The content is cut into Word sections: runs of blocks outside a
         // "section" element use the page setup of the document.
         // Whether a section begins one of the template is kept with it.
-        let mut parts: Vec<(PageSetup, &[Block], bool)> = Vec::new();
+        let mut parts: Vec<(PageSetup, Vec<Piece>, bool)> = Vec::new();
         let blocks = &doc.content.0;
         // Content that follows a section returns to the page setup of the
         // document, but not to its first page or its first page number.
@@ -755,53 +785,74 @@ impl<'a> Body<'a> {
             }
             page
         };
-        let mut start = 0;
-        for (i, block) in blocks.iter().enumerate() {
-            if let Block::Section(s) = block {
-                if start < i {
-                    let setup = if parts.len() == begins {
-                        opening()
-                    } else {
-                        resumed.clone()
-                    };
-                    parts.push((setup, &blocks[start..i], false));
+        let mut pieces = Vec::new();
+        cut(blocks, &mut pieces);
+        // What belongs to the next section.
+        let mut open: Vec<Piece> = Vec::new();
+        let holds = |open: &[Piece]| open.iter().any(|p| matches!(p, Piece::Blocks(_)));
+        for piece in pieces {
+            let s = match piece {
+                Piece::Section(s) => s,
+                Piece::End if open.is_empty() && !parts.is_empty() => {
+                    if let Some((_, part, _)) = parts.last_mut() {
+                        part.push(Piece::End);
+                    }
+                    continue;
                 }
-                parts.push((
-                    if s.cover && s.page.template_section.is_some() {
-                        doc.section_page(s)
-                    } else if s.cover {
-                        cover_page(&doc.page, &s.page)
-                    } else if cover && parts.len() == begins {
-                        // The document begins with this section.
-                        let mut page = doc.section_page(s);
-                        page.number_start = page.number_start.or(opening().number_start);
-                        // One of the template has a first page of its own.
-                        if s.page.template_section.is_none() {
-                            page.first_header =
-                                page.first_header.or_else(|| doc.page.first_header.clone());
-                            page.first_footer =
-                                page.first_footer.or_else(|| doc.page.first_footer.clone());
-                        }
-                        page
-                    } else {
-                        doc.section_page(s)
-                    },
-                    &s.content.0,
-                    s.page.template_section.is_some(),
-                ));
-                start = i + 1;
+                piece => {
+                    open.push(piece);
+                    continue;
+                }
+            };
+            if holds(&open) {
+                let setup = if parts.len() == begins {
+                    opening()
+                } else {
+                    resumed.clone()
+                };
+                // Controls that begin in front of the section hold it.
+                let last = open
+                    .iter()
+                    .rposition(|p| !matches!(p, Piece::Control(_)))
+                    .map_or(0, |i| i + 1);
+                let next = open.split_off(last);
+                parts.push((setup, std::mem::replace(&mut open, next), false));
             }
+            open.push(Piece::Blocks(&s.content.0));
+            parts.push((
+                if s.cover && s.page.template_section.is_some() {
+                    doc.section_page(s)
+                } else if s.cover {
+                    cover_page(&doc.page, &s.page)
+                } else if cover && parts.len() == begins {
+                    // The document begins with this section.
+                    let mut page = doc.section_page(s);
+                    page.number_start = page.number_start.or(opening().number_start);
+                    // One of the template has a first page of its own.
+                    if s.page.template_section.is_none() {
+                        page.first_header =
+                            page.first_header.or_else(|| doc.page.first_header.clone());
+                        page.first_footer =
+                            page.first_footer.or_else(|| doc.page.first_footer.clone());
+                    }
+                    page
+                } else {
+                    doc.section_page(s)
+                },
+                std::mem::take(&mut open),
+                s.page.template_section.is_some(),
+            ));
         }
-        if start < blocks.len() || parts.is_empty() {
+        if holds(&open) || parts.is_empty() {
             let setup = if parts.len() == begins {
                 opening()
             } else {
                 resumed
             };
-            parts.push((setup, &blocks[start..], false));
+            parts.push((setup, open, false));
         }
         let count = parts.len();
-        for (i, (setup, blocks, named)) in parts.into_iter().enumerate() {
+        for (i, (setup, pieces, named)) in parts.into_iter().enumerate() {
             let last = i + 1 == count;
             let sect = self.sect_pr(&setup, rels, i == begins || named, i == 0);
             self.section = section_room(&setup);
@@ -819,43 +870,65 @@ impl<'a> Body<'a> {
                     .close("w:docPartObj");
                 x.close("w:sdtPr").open("w:sdtContent", &[]);
             }
-            if last {
-                self.blocks(x, rels, blocks, &cx, None);
-                self.flush_breaks(x);
-                if is_cover {
+            let ends = pieces.iter().rposition(|p| matches!(p, Piece::Blocks(_)));
+            // Whether what was written last ends in a paragraph.
+            let mut whole = true;
+            for (n, piece) in pieces.iter().enumerate() {
+                match piece {
+                    Piece::Control(c) => {
+                        self.control_start(x, c, &cx);
+                        whole = true;
+                    }
+                    Piece::End => {
+                        self.flush_breaks(x);
+                        // A control ends in a paragraph.
+                        if !whole {
+                            tiny_par(x);
+                            whole = true;
+                        }
+                        x.close("w:sdtContent").close("w:sdt");
+                    }
+                    Piece::Blocks(blocks) => {
+                        // The section ends in its last paragraph. If the
+                        // last block is not a paragraph, a small empty one
+                        // carries the mark.
+                        let carries = !last && ends == Some(n);
+                        let mark = carries
+                            && matches!(blocks.last(), Some(Block::Par(_) | Block::Heading(_)));
+                        self.blocks(x, rels, blocks, &cx, mark.then_some(&sect));
+                        self.flush_breaks(x);
+                        whole = blocks.is_empty() || !ends_without_paragraph(blocks);
+                        if carries && !mark {
+                            x.open("w:p", &[]).open("w:pPr", &[]);
+                            x.empty(
+                                "w:spacing",
+                                &[
+                                    ("w:before", "0"),
+                                    ("w:after", "0"),
+                                    ("w:line", "20"),
+                                    ("w:lineRule", "exact"),
+                                ],
+                            );
+                            x.raw(&sect).close("w:pPr").close("w:p");
+                            whole = true;
+                        }
+                    }
+                    Piece::Section(_) => {}
+                }
+            }
+            if is_cover {
+                if last {
                     // Nothing follows the cover.
                     x.empty("w:p", &[]);
-                    x.close("w:sdtContent").close("w:sdt");
                 }
+                x.close("w:sdtContent").close("w:sdt");
+            }
+            if last {
                 // Word wants a paragraph after a table at the end.
-                if !blocks.is_empty() && ends_without_paragraph(blocks) {
+                if !whole {
                     tiny_par(x);
                 }
                 x.raw(&sect);
-            } else {
-                // The section ends in its last paragraph. If the last block
-                // is not a paragraph, a small empty one carries the mark.
-                let ends_in_par = matches!(blocks.last(), Some(Block::Par(_) | Block::Heading(_)));
-                if ends_in_par {
-                    self.blocks(x, rels, blocks, &cx, Some(&sect));
-                } else {
-                    self.blocks(x, rels, blocks, &cx, None);
-                    self.flush_breaks(x);
-                    x.open("w:p", &[]).open("w:pPr", &[]);
-                    x.empty(
-                        "w:spacing",
-                        &[
-                            ("w:before", "0"),
-                            ("w:after", "0"),
-                            ("w:line", "20"),
-                            ("w:lineRule", "exact"),
-                        ],
-                    );
-                    x.raw(&sect).close("w:pPr").close("w:p");
-                }
-                if is_cover {
-                    x.close("w:sdtContent").close("w:sdt");
-                }
             }
         }
     }
@@ -2689,7 +2762,8 @@ impl<'a> Body<'a> {
             }
             None => c,
         };
-        let shown = c.shown();
+        let lang = props.lang.as_ref().or(self.doc.props.lang.as_ref());
+        let shown = c.shown(lang.map(|l| l.0.as_str()));
         let empty = shown.is_empty();
         let id = self.id().to_string();
         x.open("w:sdt", &[]).open("w:sdtPr", &[]);
@@ -2915,6 +2989,47 @@ impl<'a> Body<'a> {
         c: &crate::control::BlockControl,
         cx: &BlockCx,
     ) {
+        let hint = self.control_start(x, c, cx);
+        for part in c.parts() {
+            if c.items.is_some() {
+                self.part_start(x);
+            }
+            let from = x.len();
+            if let Some(hint) = &hint {
+                let hint = crate::model::Par {
+                    text: crate::model::Inline(vec![Inl::Text(hint.clone())]),
+                    props: TextProps {
+                        color: Some(Color::hex(0x80_80_80)),
+                        ..TextProps::default()
+                    },
+                    ..crate::model::Par::default()
+                };
+                self.par(x, rels, &hint, cx, None);
+                self.after_table = None;
+            } else {
+                self.blocks(x, rels, &part.0, cx, None);
+                self.flush_breaks(x);
+                // The control ends in a paragraph, so that it holds
+                // something, and no table grows together with the next.
+                if x.len() == from || ends_without_paragraph(&part.0) {
+                    tiny_par(x);
+                    self.bare = false;
+                }
+            }
+            if c.items.is_some() {
+                x.close("w:sdtContent").close("w:sdt");
+            }
+        }
+        x.close("w:sdtContent").close("w:sdt");
+    }
+
+    /// Opens a control around blocks. Gives what it shows if it is empty.
+    fn control_start(
+        &mut self,
+        x: &mut Xml,
+        c: &crate::control::BlockControl,
+        cx: &BlockCx,
+    ) -> Option<String> {
         use crate::control::BlockLock;
         // A break in front of the control stands in front of it, not in it.
         if self.page_break || self.col_break {
@@ -2957,37 +3072,7 @@ impl<'a> Body<'a> {
             x.empty("w:group", &[]);
         }
         x.close("w:sdtPr").open("w:sdtContent", &[]);
-        for part in c.parts() {
-            if c.items.is_some() {
-                self.part_start(x);
-            }
-            let from = x.len();
-            if empty {
-                let hint = crate::model::Par {
-                    text: crate::model::Inline(vec![Inl::Text(hint.clone())]),
-                    props: TextProps {
-                        color: Some(Color::hex(0x80_80_80)),
-                        ..TextProps::default()
-                    },
-                    ..crate::model::Par::default()
-                };
-                self.par(x, rels, &hint, cx, None);
-                self.after_table = None;
-            } else {
-                self.blocks(x, rels, &part.0, cx, None);
-                self.flush_breaks(x);
-                // The control ends in a paragraph, so that it holds
-                // something, and no table grows together with the next.
-                if x.len() == from || ends_without_paragraph(&part.0) {
-                    tiny_par(x);
-                    self.bare = false;
-                }
-            }
-            if c.items.is_some() {
-                x.close("w:sdtContent").close("w:sdt");
-            }
-        }
-        x.close("w:sdtContent").close("w:sdt");
+        empty.then_some(hint)
     }
 
     /// Opens one of the parts that can be repeated.
@@ -4063,6 +4148,7 @@ impl<'a> Body<'a> {
             }
             own
         };
+        let row_parts = t.row_parts();
         for (r, row) in rows.iter().enumerate() {
             // Rows of empty cells are no blocks, but they are work and
             // bytes all the same.
@@ -4072,11 +4158,14 @@ impl<'a> Body<'a> {
             }
             let is_header = r < header_rows;
             let repeated = t.repeated().filter(|_| !is_header);
+            let part = |r: usize| r.checked_sub(header_rows).and_then(|r| row_parts.get(r));
             if let Some(spec) = repeated {
                 if r == header_rows {
                     self.rows_start(x, spec);
                 }
-                self.part_start(x);
+                if r == header_rows || part(r) != part(r - 1) {
+                    self.part_start(x);
+                }
             }
             let start = x.len();
             x.open("w:tr", &[]);
@@ -4279,7 +4368,9 @@ impl<'a> Body<'a> {
                 self.mark(x, start, c.deleted, author, date);
             }
             if repeated.is_some() {
-                x.close("w:sdtContent").close("w:sdt");
+                if part(r) != part(r + 1) {
+                    x.close("w:sdtContent").close("w:sdt");
+                }
                 if r + 1 == rows.len() {
                     x.close("w:sdtContent").close("w:sdt");
                 }

@@ -761,16 +761,7 @@ fn read_works(
             },
         };
         for text in left_out {
-            at(cx, i, &mut |cx| {
-                let path = cx.pointer();
-                if cx.told.len() < 100 {
-                    cx.told.push(crate::Problem {
-                        path,
-                        message: text.clone(),
-                        hint: None,
-                    });
-                }
-            });
+            at(cx, i, &mut |cx| cx.warn(text.clone(), None));
         }
         match found {
             Ok(found) => {

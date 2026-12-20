@@ -906,7 +906,7 @@ impl Inline {
                     // What was taken out is no longer part of the text.
                     Inl::Change(c) if c.deleted => {}
                     Inl::Change(c) => walk(&c.text.0, out, cite),
-                    Inl::Control(c) => out.push_str(&c.shown()),
+                    Inl::Control(c) => out.push_str(&c.shown(None)),
                     Inl::Math(_, formula) => out.push_str(&formula.words),
                     Inl::IndexEntry(e) => out.push_str(e.text.as_deref().unwrap_or_default()),
                     Inl::Linebreak | Inl::Tab | Inl::Repeat(..) => out.push(' '),
@@ -1239,30 +1239,76 @@ object! {
     flatten(props: TextProps, looks: crate::control::Looks)
 }
 
-/// Writes a date by a pattern of the parts d, dd, M, MM, yy and yyyy.
-/// `date` starts with "yyyy-mm-dd". Gives nothing for other letters.
-pub fn format_date(date: &str, pattern: &str) -> Option<String> {
-    let (y, m, d) = (date.get(0..4)?, date.get(5..7)?, date.get(8..10)?);
-    let short = |s: &str| s.trim_start_matches('0').to_owned();
-    let mut out = String::new();
+/// Writes a date by a pattern of Word: the parts d, dd, ddd, dddd, M, MM,
+/// MMM, MMMM, yy and yyyy, and text between single quotes. `date` starts
+/// with "yyyy-mm-dd". Gives nothing for other letters.
+pub fn format_date(date: &str, pattern: &str, lang: Option<&str>) -> Option<String> {
+    let lang = lang.unwrap_or("en-US");
+    let locale = crate::data::locale_of_lang(lang);
+    let date = crate::format::Date::parse(date.get(0..10)?)?;
     let chars: Vec<char> = pattern.chars().collect();
-    let mut i = 0;
+    let mut out = String::new();
+    let (mut i, mut day, mut parts) = (0, false, 0);
+    // The places of names of months.
+    let mut months: Vec<std::ops::Range<usize>> = Vec::new();
     while i < chars.len() {
         let c = chars[i];
+        if c == '\'' {
+            let end = chars[i + 1..].iter().position(|c| *c == '\'')?;
+            out.extend(&chars[i + 1..i + 1 + end]);
+            i += end + 2;
+            continue;
+        }
         let run = chars[i..].iter().take_while(|x| **x == c).count();
-        match (c, run) {
-            ('d', 1) => out.push_str(&short(d)),
-            ('d', 2) => out.push_str(d),
-            ('M', 1) => out.push_str(&short(m)),
-            ('M', 2) => out.push_str(m),
-            ('y', 2) => out.push_str(&y[2..]),
-            ('y', 4) => out.push_str(y),
+        let part = match (c, run) {
+            ('d', 1) => "D",
+            ('d', 2) => "DD",
+            ('d', 3) => "ddd",
+            ('d', 4) => "dddd",
+            ('M', 1) => "M",
+            ('M', 2) => "MM",
+            ('M', 3) => "MMM",
+            ('M', 4) => "MMMM",
+            ('y', 2) => "YY",
+            ('y', 4) => "YYYY",
             (c, _) if c.is_alphanumeric() => return None,
-            (c, n) => out.extend(std::iter::repeat_n(c, n)),
+            (c, n) => {
+                out.extend(std::iter::repeat_n(c, n));
+                i += run;
+                continue;
+            }
+        };
+        parts += 1;
+        day |= matches!(part, "D" | "DD");
+        let from = out.len();
+        out.push_str(&locale.date(date, part));
+        if part == "MMMM" {
+            months.push(from..out.len());
         }
         i += run;
     }
-    Some(out)
+    // In Polish a month without a day has a form of its own.
+    if !day && lang.get(..2).is_some_and(|l| l.eq_ignore_ascii_case("pl")) {
+        const ALONE: [&str; 12] = [
+            "styczeń",
+            "luty",
+            "marzec",
+            "kwiecień",
+            "maj",
+            "czerwiec",
+            "lipiec",
+            "sierpień",
+            "wrzesień",
+            "październik",
+            "listopad",
+            "grudzień",
+        ];
+        let name = ALONE.get(usize::from(date.month).checked_sub(1)?)?;
+        for at in months.into_iter().rev() {
+            out.replace_range(at, name);
+        }
+    }
+    (parts > 0).then_some(out)
 }
 
 impl Control {
@@ -1277,20 +1323,24 @@ impl Control {
     }
 
     /// What the control shows while it holds a value. Empty without one.
-    pub fn shown(&self) -> String {
+    /// `lang` is the language of the text around it.
+    pub fn shown(&self, lang: Option<&str>) -> String {
         // The value may be given at another control with the same name.
         if let Some(value) = self.bind.as_ref().and_then(|b| b.value.get()) {
             let mut same = self.clone();
             same.bind = None;
             same.checked = value == "true";
             same.value = Some(value.clone());
-            return same.shown();
+            return same.shown(lang);
         }
         match self.kind {
             ControlKind::Checkbox => if self.checked { "\u{2612}" } else { "\u{2610}" }.to_owned(),
             ControlKind::Date => self
                 .date()
-                .and_then(|d| format_date(&d, self.date_format()))
+                .and_then(|d| {
+                    let own = self.props.lang.as_ref().map(|l| l.0.as_str());
+                    format_date(&d, self.date_format(), own.or(lang))
+                })
                 .unwrap_or_default(),
             ControlKind::Choice => self
                 .value
@@ -1486,14 +1536,14 @@ impl Control {
                 || format.chars().count() > 40
                 || format
                     .chars()
-                    .any(|c| c.is_control() || matches!(c, '"' | '\'' | '\\'))
-                || format_date("2026-01-31", format).is_none()
+                    .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+                || format_date("2026-01-31", format, None).is_none()
             {
                 wrong(
                     cx,
                     "format",
-                    "a date format is made of the parts d, dd, M, MM, yy and yyyy with signs between them".into(),
-                    Some("write for example \"dd.MM.yyyy\" or \"yyyy-MM-dd\"; names of months are not written by Hieratic"),
+                    "a date format is made of the parts d, dd, ddd, dddd, M, MM, MMM, MMMM, yy and yyyy with signs between them".into(),
+                    Some("write for example \"dd.MM.yyyy\" or \"d MMMM yyyy\"; words stand between single quotes: \"d 'de' MMMM\""),
                 );
             }
         }
@@ -4428,6 +4478,23 @@ impl Table {
         self.header.iter().chain(self.rows.iter()).map(|r| &r.0)
     }
 
+    /// The part each row of the body belongs to when the rows repeat: rows
+    /// that a cell spans are repeated together.
+    pub fn row_parts(&self) -> Vec<usize> {
+        let mut parts = Vec::with_capacity(self.rows.len());
+        let (mut part, mut left) = (0, 0);
+        for row in &self.rows {
+            let high = row.0.cells.iter().map(|c| usize::from(c.0.rowspan)).max();
+            left = left.max(high.unwrap_or(1).max(1));
+            parts.push(part);
+            left -= 1;
+            if left == 0 {
+                part += 1;
+            }
+        }
+        parts
+    }
+
     /// How the reader can repeat the rows, if so.
     pub fn repeated(&self) -> Option<&crate::control::RepeatRows> {
         self.repeat_rows.as_ref().map(|r| &r.0).filter(|r| r.on)
@@ -4618,29 +4685,12 @@ impl Table {
             }
         }
         if self.repeated().is_some() {
-            let spans = |r: &RowSpec| r.0.cells.iter().position(|c| c.0.rowspan > 1);
             if self.rows.is_empty() {
                 cx.key("repeat_rows", |cx| {
                     cx.error_hint(
                         "there is no row that could be repeated",
                         "give one row that shows how they look, with empty controls in it",
                     );
-                });
-            } else if let Some((r, c)) = self
-                .rows
-                .iter()
-                .enumerate()
-                .find_map(|(r, row)| spans(row).map(|c| (r, c)))
-            {
-                cx.key("rows", |cx| {
-                    cx.index(r, |cx| {
-                        cx.index(c, |cx| {
-                            cx.error_hint(
-                                "rows that can be repeated stand alone, and this cell spans several",
-                                "remove \"rowspan\", or \"repeat_rows\" of the table",
-                            );
-                        });
-                    });
                 });
             }
         }
@@ -5539,7 +5589,7 @@ impl PageSetup {
 
 object! {
     /// A part of the document with its own page setup: paper, margins,
-    /// columns, headers and footers. Only at the top level of the content.
+    /// columns, headers and footers. At the top level of the content, or in a control there.
     pub struct Section {
         /// The page setup. What is left out is taken from the document.
         pub page: PageSetup,
@@ -5562,21 +5612,18 @@ fn par_of(text: Inline) -> Block {
     })
 }
 
-/// Whether a path leads to a block of the document or of a section.
-fn stands_at_top(path: &str) -> bool {
-    let mut rest = path;
-    for _ in 0..2 {
-        let Some(after) = rest.strip_prefix("/content") else {
-            return false;
-        };
-        rest = after.trim_start_matches(|c: char| c == '/' || c.is_ascii_digit());
-        if rest.is_empty() {
-            return true;
-        }
-        // What was cut off belongs to the next step.
-        rest = &after[after.len() - rest.len() - 1..];
+/// Whether an element with this place stands in the content of the document
+/// itself, or of sections and controls in it. Says whether it is the first
+/// entry of the document, and whether a section may stand there.
+pub(crate) fn holder(path: &str, cx: &Cx) -> Option<(bool, bool)> {
+    let (around, number) = match path.rsplit_once('/') {
+        Some((around, last)) if last.bytes().all(|b| b.is_ascii_digit()) => (around, last),
+        _ => (path, "0"),
+    };
+    match around.strip_suffix("/content")? {
+        "" => Some((number == "0", true)),
+        outer => cx.holders.get(outer).map(|control| (false, *control)),
     }
-    false
 }
 
 /// Checks what is said about the look of a paragraph before a change.
@@ -5759,7 +5806,7 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             }
             if let Some(bind) = t.repeated().and_then(|r| r.bind.as_ref()) {
                 let inner = format!("{}/rows/", cx.pointer());
-                cx.binds.repeat(bind, inner, t.rows.len());
+                cx.binds.repeat(bind, inner, t.row_parts());
             }
             Block::Table(Box::new(t))
         }
@@ -5774,22 +5821,15 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         "section" => {
             // Sections are entries of the content of the document itself.
             let path = cx.pointer();
-            // Either one of the entries of the content, or all of it.
-            let index = if path == "/content" {
-                Some(None)
-            } else {
-                path.strip_prefix("/content/")
-                    .filter(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
-                    .map(|rest| rest.parse::<usize>().ok())
-            };
-            let Some(index) = index else {
+            let Some((first, true)) = holder(&path, cx) else {
                 cx.error(
-                    "a section stands at the top level of the content",
+                    "a section stands at the top level of the content, or in a control there",
                     Some("move it out of the element it is in".into()),
                 );
                 return None;
             };
-            cx.section_places.push(index);
+            cx.holders.insert(path.clone(), false);
+            cx.section_places.push(path);
             cx.sections += 1;
             if cx.sections > MAX_SECTIONS {
                 if cx.sections == MAX_SECTIONS + 1 {
@@ -5802,7 +5842,7 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             }
             let s: Section = decode_map(map, cx, skip);
             cx.key("page", |cx| s.page.check_partial(cx));
-            if s.cover && index.is_some_and(|i| i > 0) {
+            if s.cover && !first {
                 cx.key("cover", |cx| {
                     cx.error_hint(
                         "only the first entry of the content can be the cover",
@@ -5814,9 +5854,9 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         }
         "bibliography" => {
             let path = cx.pointer();
-            if !stands_at_top(&path) {
+            if holder(&path, cx).is_none() {
                 cx.error(
-                    "a bibliography stands in the content of the document or of a section",
+                    "a bibliography stands in the content of the document, of a section, or of a control there",
                     Some("move it out of the element it is in".into()),
                 );
                 return None;
@@ -8559,10 +8599,10 @@ impl Document {
     /// Draws the diagrams in the colours of the theme.
     fn draw_diagrams(&self, cx: &mut Cx) {
         let of = |p: &PageSetup| (p.text_width(), p.text_height());
-        let sections = self.content.0.iter().filter_map(|b| match b {
-            Block::Section(s) => Some(of(&self.section_page(s))),
-            _ => None,
-        });
+        let sections = self
+            .sections()
+            .into_iter()
+            .map(|s| of(&self.section_page(s)));
         // New content for a file stands in its pages and cells.
         let pieces = self.derived.pieces.iter().map(|(_, r)| {
             let (w, h) = of(&r.page);
@@ -8597,6 +8637,7 @@ impl Document {
             blocks.iter_mut().find_map(|b| match b {
                 Block::Bibliography(b) => Some(&mut **b),
                 Block::Section(s) => find(&mut s.content.0),
+                Block::Control(c) if c.items.is_none() => find(&mut c.content.0),
                 _ => None,
             })
         }
@@ -9245,16 +9286,28 @@ impl Document {
         found.map(|(fill, color)| color.and(fill))
     }
 
+    /// The sections of the document, also those in controls.
+    pub fn sections(&self) -> Vec<&Section> {
+        fn walk<'b>(blocks: &'b [Block], out: &mut Vec<&'b Section>) {
+            for block in blocks {
+                match block {
+                    Block::Section(s) => out.push(s),
+                    Block::Control(c) if c.items.is_none() => walk(&c.content.0, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.content.0, &mut out);
+        out
+    }
+
     fn check_sections(&self, cx: &mut Cx) {
         // The place of each section in the JSON, which is not always its
         // place among the blocks: entries that were refused are missing.
         let places = std::mem::take(&mut cx.section_places);
-        let sections = self.content.0.iter().filter_map(|b| match b {
-            Block::Section(s) => Some(s),
-            _ => None,
-        });
-        for (s, place) in sections.zip(places) {
-            let check = |cx: &mut Cx| {
+        for (s, place) in self.sections().into_iter().zip(places) {
+            cx.at(&place, |cx| {
                 cx.key("page", |cx| {
                     self.check_template_section(&s.page, cx);
                     let own = s.page.template_section.zip(self.template());
@@ -9270,12 +9323,8 @@ impl Document {
                         return;
                     }
                     self.section_page(s).check(cx);
-                })
-            };
-            match place {
-                Some(i) => cx.index(i, check),
-                None => check(cx),
-            }
+                });
+            });
         }
     }
 

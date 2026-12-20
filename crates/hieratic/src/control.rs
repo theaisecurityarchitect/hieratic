@@ -89,6 +89,16 @@ object! {
 }
 
 impl BlockControl {
+    /// Whether a section stands in it.
+    pub fn has_sections(&self) -> bool {
+        self.items.is_none()
+            && self.content.0.iter().any(|b| match b {
+                crate::model::Block::Section(_) => true,
+                crate::model::Block::Control(c) => c.has_sections(),
+                _ => false,
+            })
+    }
+
     /// What stands in it: the content, or every item.
     pub fn parts(&self) -> impl Iterator<Item = &Content> {
         let items = self.items.iter().flat_map(|i| &i.0);
@@ -227,6 +237,12 @@ pub fn decode_block_control(map: &Map<String, Value>, cx: &mut Cx) -> Option<Blo
         });
         return None;
     }
+    // Sections and the bibliography may stand in a control of the document
+    // itself.
+    let path = cx.pointer();
+    if !map.contains_key("items") && crate::model::holder(&path, cx).is_some_and(|(_, free)| free) {
+        cx.holders.insert(path, true);
+    }
     let c: BlockControl = decode_map(map, cx, &["type"]);
     check_names(
         &[
@@ -283,7 +299,7 @@ pub fn decode_block_control(map: &Map<String, Value>, cx: &mut Cx) -> Option<Blo
     }
     if let (Some(b), Some(items)) = (&c.bind, &c.items) {
         let inner = format!("{}/items/", cx.pointer());
-        cx.binds.repeat(b, inner, items.0.len());
+        cx.binds.repeat(b, inner, (0..items.0.len()).collect());
     }
     Some(c)
 }
@@ -410,8 +426,9 @@ struct Bound {
 #[derive(Debug, Default)]
 pub struct Binds {
     bound: Vec<Bound>,
-    /// Parts that repeat, by the start of the paths inside of them.
-    repeats: BTreeMap<String, usize>,
+    /// Parts that repeat, by the start of the paths inside of them: the
+    /// control, and the part each entry belongs to.
+    repeats: BTreeMap<String, (usize, Vec<usize>)>,
 }
 
 impl Binds {
@@ -424,20 +441,20 @@ impl Binds {
     }
 
     /// Notes parts that repeat. `inner` is how the paths in them begin, up
-    /// to the number of the part.
-    pub fn repeat(&mut self, bind: &Bind, inner: String, count: usize) {
+    /// to the number of the entry; `parts` is the part of each entry.
+    pub fn repeat(&mut self, bind: &Bind, inner: String, parts: Vec<usize>) {
         if let Some(b) = self.bound.get_mut(bind.serial) {
-            b.takes = Takes::Parts(count);
-            self.repeats.insert(inner, bind.serial);
+            b.takes = Takes::Parts(parts.last().map_or(0, |p| p + 1));
+            self.repeats.insert(inner, (bind.serial, parts));
         }
     }
 
     /// The part around a path: which one repeats, and the number in it.
     fn around(&self, path: &str) -> Option<(usize, usize)> {
         path.rmatch_indices('/').find_map(|(at, _)| {
-            let serial = *self.repeats.get(&path[..=at])?;
-            let number = path[at + 1..].split('/').next()?.parse().ok()?;
-            Some((serial, number))
+            let (serial, parts) = self.repeats.get(&path[..=at])?;
+            let number: usize = path[at + 1..].split('/').next()?.parse().ok()?;
+            Some((*serial, *parts.get(number)?))
         })
     }
 }

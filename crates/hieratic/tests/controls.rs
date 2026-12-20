@@ -300,14 +300,24 @@ fn mistakes_are_told() {
         "there is some",
     );
     refused(
-        r#"[{"type": "control", "content": [{"type": "section", "content": ["a"]}]}]"#,
-        "/content/0/content/0",
+        r#"[{"type": "control", "content": [{"type": "quote", "content": [{"type": "section", "content": ["a"]}]}]}]"#,
+        "/content/0/content/0/content/0",
         "top level",
     );
     refused(
-        r#"[{"type": "table", "repeat_rows": true, "rows": [["a", {"content": "b", "rowspan": 2}], ["c"]]}]"#,
-        "/content/0/rows/0/1",
-        "stand alone",
+        r#"[{"type": "control", "items": [[{"type": "section", "content": ["a"]}]]}]"#,
+        "/content/0/items/0/0",
+        "top level",
+    );
+    refused(
+        r#"[{"type": "control", "content": [{"type": "section", "cover": true, "content": ["a"]}]}]"#,
+        "/content/0/content/0/cover",
+        "first entry",
+    );
+    refused(
+        r#"[{"type": "quote", "content": [{"type": "bibliography", "sources": ["@misc{a, title={T}}"]}]}]"#,
+        "/content/0/content/0",
+        "a bibliography stands",
     );
     refused(
         r#"[{"type": "table", "repeat_rows": true, "header": [["a"]], "rows": []}]"#,
@@ -380,4 +390,101 @@ fn many_bound_controls_are_quick() {
     assert!(data(&p).contains("<a>v1999</a>"));
     let took = start.elapsed();
     assert!(took.as_secs() < 20, "took {took:?}");
+}
+
+#[test]
+fn sections_stand_in_controls() {
+    let p = render_content(
+        r#"["A", {"type": "control", "title": "Outer", "content": [
+              "B",
+              {"type": "section", "page": {"landscape": true}, "content": ["C", {"type": "table", "rows": [["D"]]}]},
+              {"type": "control", "title": "Inner", "content": [
+                {"type": "section", "page": {"columns": 2}, "content": ["E"]}]}]},
+            "F",
+            {"type": "control", "content": [{"type": "bibliography", "all": true, "sources": ["@misc{a, title={T}}"]}]}]"#,
+    );
+    let doc = p.document();
+    let body = doc.child("w:body").unwrap();
+    let outer: Vec<&str> = body.elements().map(|e| e.name.as_str()).collect();
+    assert_eq!(outer, ["w:p", "w:sdt", "w:p", "w:sdt", "w:sectPr"]);
+    // What each section ends with, and what it looks like.
+    let marks = doc.descendants("w:sectPr");
+    assert_eq!(marks.len(), 4);
+    let wide = |i: usize| marks[i].child("w:pgSz").unwrap().attr("w:orient");
+    assert_eq!(wide(1), Some("landscape"));
+    assert!(wide(0).is_none() && wide(2).is_none() && wide(3).is_none());
+    let columns = marks[2].child("w:cols").unwrap().attr("w:num");
+    assert_eq!(columns, Some("2"));
+    let ends: Vec<String> = doc
+        .descendants("w:p")
+        .iter()
+        .filter(|p| !p.descendants("w:sectPr").is_empty())
+        .map(|p| text_of(p))
+        .collect();
+    assert_eq!(ends, ["B", "", "E"]);
+    let first = body.child("w:sdt").unwrap();
+    assert_eq!(first.descendants("w:sectPr").len(), 3);
+    // Nothing but a control with one section.
+    let p = render_content(
+        r#"[{"type": "control", "content": {"type": "section", "content": {"type": "table", "rows": [["a"]]}}}]"#,
+    );
+    assert_eq!(p.document().descendants("w:sectPr").len(), 1);
+}
+
+#[test]
+fn rows_a_cell_spans_repeat_together() {
+    let p = render_content(
+        r#"[{"type": "table", "header": [["R", "N"]], "repeat_rows": {"bind": "rooms"}, "rows": [
+            [{"content": [[{"type": "control", "bind": "name", "value": "Hall"}]], "rowspan": 2}, "1"],
+            [[{"type": "control", "bind": "lamp", "value": "L1"}]],
+            ["Cellar", [{"type": "control", "bind": "lamp", "value": "L2"}]]]}]"#,
+    );
+    let doc = p.document();
+    let parts: Vec<usize> = doc
+        .descendants("w:sdt")
+        .iter()
+        .filter(|s| {
+            s.child("w:sdtPr")
+                .is_some_and(|p| p.child("w15:repeatingSectionItem").is_some())
+        })
+        .map(|s| {
+            s.child("w:sdtContent")
+                .unwrap()
+                .elements()
+                .filter(|e| e.name == "w:tr")
+                .count()
+        })
+        .collect();
+    assert_eq!(parts, [2, 1]);
+    assert!(
+        data(&p)
+            .contains("<item><lamp>L1</lamp><name>Hall</name></item><item><lamp>L2</lamp></item>"),
+        "{}",
+        data(&p)
+    );
+}
+
+#[test]
+fn dates_have_names() {
+    let shown = |lang: &str, format: &str| {
+        render_content(&format!(
+            r#"[[{{"type": "control", "kind": "date", "lang": "{lang}", "value": "2026-03-05", "format": "{format}"}}]]"#
+        ))
+        .text()
+    };
+    assert_eq!(
+        shown("en-US", "dddd, MMMM d, yyyy"),
+        "Thursday, March 5, 2026"
+    );
+    assert_eq!(shown("de-DE", "ddd d. MMM yy"), "Do. 5. März 26");
+    assert_eq!(shown("es-ES", "d 'de' MMMM"), "5 de marzo");
+    assert_eq!(shown("pl-PL", "d MMMM yyyy"), "5 marca 2026");
+    assert_eq!(shown("pl-PL", "MMMM yyyy"), "marzec 2026");
+    for wrong in ["d 'de MMMM", "''", "dddddd", "-"] {
+        refused(
+            &format!(r#"[[{{"type": "control", "kind": "date", "format": "{wrong}"}}]]"#),
+            "/content/0/0/format",
+            "a date format",
+        );
+    }
 }

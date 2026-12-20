@@ -123,7 +123,7 @@ Literature
 - [x] CSL: styles that refer to another one, `line-spacing`, `entry-spacing`, ordinals by gender; formulas in titles; a message for every value that is left out
 
 Fields, controls and notes
-- [ ] Dates with the names of months and days; cells over several rows in rows that repeat; sections and the bibliography in a control
+- [x] Dates with the names of months and days; cells over several rows in rows that repeat; sections and the bibliography in a control
 
 Changing a file
 - [ ] New content with a table of contents, an index, sections, citations, bound controls, fields of properties, and references to bookmarks of the file

@@ -79,9 +79,11 @@ pub struct Cx {
     pub in_margin: bool,
     /// How many groups of drawings are open.
     pub in_group: usize,
-    /// Where each section stands in the content: its index, or `None` if
-    /// the content is the section itself.
-    pub section_places: Vec<Option<usize>>,
+    /// The JSON Pointer of each section.
+    pub section_places: Vec<String>,
+    /// The JSON Pointers of the sections and controls that hold content of
+    /// the document itself, and whether they are controls.
+    pub holders: BTreeMap<String, bool>,
     /// The names of the styles the document defines, each with the word for
     /// its kind. Known before the content is read, so that a wrong name can
     /// be reported where it is used.
@@ -197,6 +199,7 @@ impl Cx {
             in_margin: false,
             in_group: 0,
             section_places: Vec::new(),
+            holders: BTreeMap::new(),
             style_names: BTreeMap::new(),
             labels: BTreeMap::new(),
             refs: Vec::new(),
