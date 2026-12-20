@@ -24,7 +24,7 @@ mod index;
 pub mod literature;
 mod shapes;
 
-pub use shapes::{WPG, WPS};
+pub use shapes::{WPC, WPG, WPS};
 
 /// What surrounds the blocks being written.
 #[derive(Debug, Clone, Default)]
@@ -297,6 +297,8 @@ pub struct Body<'a> {
     media_by_content: BTreeMap<std::sync::Arc<[u8]>, usize>,
     /// A bitmap of one clear pixel, for an SVG that brings no fallback.
     clear_pixel: Option<std::sync::Arc<[u8]>>,
+    /// What the lines of the drawing being written hold on to.
+    marks: shapes::Marks,
     /// The width of the paragraph being written, in twips.
     avail: i32,
     /// Whether the next paragraph carries the mark of an entry of a list.
@@ -713,6 +715,7 @@ impl<'a> Body<'a> {
             media_by_place: BTreeMap::new(),
             media_by_content: BTreeMap::new(),
             clear_pixel: None,
+            marks: shapes::Marks::new(),
             avail: doc.page.column_width(),
         }
     }
@@ -3280,6 +3283,7 @@ impl<'a> Body<'a> {
             &[("x", &at.x.to_string()), ("y", &at.y.to_string())],
         );
         let emu = |pt: f64| Length::pt(pt).emu().to_string();
+        let (w, h) = (w * at.scale.0, h * at.scale.1);
         x.empty("a:ext", &[("cx", &emu(w)), ("cy", &emu(h))]);
         x.close("a:xfrm");
         x.open("a:prstGeom", &[("prst", "rect")])

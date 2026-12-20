@@ -1664,18 +1664,21 @@ impl Filler {
             }
             e.children.retain(|n| !goes(n));
             // A group goes with the last thing in it.
-            if matches!(e.name.as_str(), "wpg:wgp" | "wpg:grpSp" | "v:group")
-                && !e.elements().any(|c| {
-                    matches!(
-                        c.name.as_str(),
-                        "pic:pic"
-                            | "wps:wsp"
-                            | "wpg:grpSp"
-                            | "wpg:graphicFrame"
-                            | "wp14:contentPart"
-                    ) || c.name.starts_with("v:")
-                })
-            {
+            if matches!(
+                e.name.as_str(),
+                "wpc:wpc" | "wpg:wgp" | "wpg:grpSp" | "v:group"
+            ) && !e.elements().any(|c| {
+                matches!(
+                    c.name.as_str(),
+                    "pic:pic"
+                        | "wps:wsp"
+                        | "wpg:grpSp"
+                        | "wpg:wgp"
+                        | "wpg:graphicFrame"
+                        | "wpc:graphicFrame"
+                        | "wp14:contentPart"
+                ) || c.name.starts_with("v:")
+            }) {
                 e.name = NONE.into();
             }
         }

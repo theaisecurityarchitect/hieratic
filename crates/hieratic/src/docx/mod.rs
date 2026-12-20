@@ -49,6 +49,7 @@ pub const NAMESPACES: &[(&str, &str)] = &[
     // Shapes and groups.
     ("xmlns:wps", body::WPS),
     ("xmlns:wpg", body::WPG),
+    ("xmlns:wpc", body::WPC),
     ("mc:Ignorable", "w14 w15"),
 ];
 

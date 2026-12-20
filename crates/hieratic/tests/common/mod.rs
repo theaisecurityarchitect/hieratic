@@ -7,7 +7,7 @@ pub mod raw;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hieratic::xml::{Element, XmlLimits, parse_bytes};
+use hieratic::xml::{Element, Node, XmlLimits, parse_bytes};
 use hieratic::zip::{ZipLimits, read};
 
 /// A DOCX read back into memory.
@@ -23,6 +23,7 @@ const ORDERS: &[(&str, &[&str])] = &[
         &[
             "wps:cNvPr",
             "wps:cNvSpPr",
+            "wps:cNvCnPr",
             "wps:spPr",
             "wps:txbx",
             "wps:bodyPr",
@@ -571,6 +572,26 @@ fn walk<'a>(e: &'a Element, f: &mut impl FnMut(&'a Element)) {
     }
 }
 
+/// Takes out the copies of what is drawn on a canvas.
+fn without_copies(e: &mut Element) {
+    let canvas = e
+        .child("mc:Choice")
+        .is_some_and(|c| c.attr("Requires") == Some("wpc"));
+    if canvas {
+        assert!(
+            e.child("mc:Fallback").is_some(),
+            "a canvas has no copy for programs that do not know it"
+        );
+        e.children
+            .retain(|n| !matches!(n, Node::Element(e) if e.name == "mc:Fallback"));
+    }
+    for n in &mut e.children {
+        if let Node::Element(e) = n {
+            without_copies(e);
+        }
+    }
+}
+
 impl Package {
     /// Unpacks a DOCX. Panics if it is not a sound archive.
     pub fn open(bytes: &[u8]) -> Self {
@@ -590,8 +611,13 @@ impl Package {
     }
 
     /// The main document.
+    ///
+    /// What is drawn on a canvas is there once: the copy for programs that
+    /// know no canvas is left out.
     pub fn document(&self) -> Element {
-        self.xml("word/document.xml")
+        let mut root = self.xml("word/document.xml");
+        without_copies(&mut root);
+        root
     }
 
     /// The text of the paragraphs of the main document.
@@ -791,7 +817,9 @@ impl Package {
             }
             let mut starts = Vec::new();
             let mut ends = Vec::new();
-            walk(root, &mut |e| {
+            let mut once = root.clone();
+            without_copies(&mut once);
+            walk(&once, &mut |e| {
                 let val = e.attr("w:val").unwrap_or("");
                 match e.name.as_str() {
                     "w:pStyle" | "w:rStyle" | "w:tblStyle"

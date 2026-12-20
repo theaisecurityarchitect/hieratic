@@ -3,22 +3,23 @@
 //! Word can change: a node is a shape with its text in it, a connection a
 //! line with its arrows, and all of it one group.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use iteru::geom::Color as Dot;
-use iteru::scene::{Anchor, Geom, Item, Role, Scene, Seg, TextLine};
+use iteru::scene::{Anchor as Aligned, Geom, Item, Role, Scene, Seg, TextLine};
 use serde_json::{Map, Value, json};
 
 use crate::curve::{PathItem, Point};
 use crate::decode::{Cx, Decode, Defs, decode_map, object_schema};
+use crate::glue::{Anchor, Glue, Hold, far};
 use crate::model::{
     Block, Content, Floating, Inl, Inline, Link, LinkTo, Par, ParProps, Place, Span, TextProps,
     Theme,
 };
 use crate::object;
 use crate::shape::{
-    Fill, FillFit, Flip, Form, Group, GroupSpec, LineEnd, Part, Parts, Shape, ShapeSpec, Tip,
+    Fill, FillFit, Flip, Form, Group, GroupSpec, LineEnd, Part, Parts, Shape, ShapeSpec, Side, Tip,
 };
 use crate::values::{
     Color, Dash, HAlign, Length, Line, LineSpacing, Sides, Size, Stroke, Underline, VAlign, Width,
@@ -865,6 +866,10 @@ impl Frame {
             })
     }
 
+    fn area(self) -> f64 {
+        self.w * self.h
+    }
+
     fn middle(self) -> Point {
         Point::new(self.x + self.w / 2.0, self.y + self.h / 2.0)
     }
@@ -925,7 +930,26 @@ struct Drawing<'a> {
     /// What the letters are made smaller by, so that a wider font fits.
     squeeze: f64,
     colors: &'a Palette,
+    /// The nodes lines can hold on to, by their names.
+    nodes: BTreeMap<String, Node>,
+    /// What is joined by a line already.
+    joined: BTreeSet<(u32, u32)>,
 }
+
+/// A node lines can hold on to.
+struct Node {
+    /// The number its shape is known by.
+    mark: u32,
+    frame: Frame,
+    /// Where lines meet it, in the order of [`Side`].
+    holds: [Point; 4],
+    /// Whether its shape was drawn already.
+    met: bool,
+}
+
+/// How far a line that holds on to its nodes may run beside the one Iteru
+/// drew, in the units of the scene.
+const STRAY: f64 = 22.0;
 
 /// A shape on its way into the group, and where it stands.
 struct Made {
@@ -956,10 +980,6 @@ fn standing(x: f64, y: f64) -> Floating {
 
 fn between(a: Point, b: Point, t: f64) -> Point {
     Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
-}
-
-fn far(a: Point, b: Point) -> f64 {
-    (a.x - b.x).hypot(a.y - b.y)
 }
 
 /// All points an outline names.
@@ -1274,9 +1294,9 @@ impl Drawing<'_> {
                 text: Inline(runs.collect()),
                 par: ParProps {
                     align: Some(match l.anchor {
-                        Anchor::Start => HAlign::Left,
-                        Anchor::Middle => HAlign::Center,
-                        Anchor::End => HAlign::Right,
+                        Aligned::Start => HAlign::Left,
+                        Aligned::Middle => HAlign::Center,
+                        Aligned::End => HAlign::Right,
                     }),
                     above: Some(Size(Length::ZERO)),
                     below: Some(Size(Length::ZERO)),
@@ -1306,12 +1326,12 @@ impl Drawing<'_> {
         // Room for letters a little wider than those that were measured.
         let more = frame.w * 0.1 + 4.0;
         match first.anchor {
-            Anchor::Start => frame.w += more,
-            Anchor::Middle => {
+            Aligned::Start => frame.w += more,
+            Aligned::Middle => {
                 frame.x -= more;
                 frame.w += 2.0 * more;
             }
-            Anchor::End => {
+            Aligned::End => {
                 frame.x -= more;
                 frame.w += more;
             }
@@ -1400,7 +1420,7 @@ impl Drawing<'_> {
             let same = rest.windows(2).take_while(|w| goes_on(w)).count() + 1;
             let (block, after) = rest.split_at(same);
             rest = after;
-            if first.anchor == Anchor::Middle
+            if first.anchor == Aligned::Middle
                 && first.rotate == 0.0
                 && let Some(area) = self.block(block)
             {
@@ -1484,6 +1504,120 @@ impl Drawing<'_> {
         out.extend(made.into_iter().map(Made::part));
     }
 
+    /// Finds the nodes before anything is drawn: lines come first.
+    fn scout(&mut self, items: &[Item]) {
+        for item in items {
+            let Item::Group(g) = item else { continue };
+            if g.role == Role::Edge {
+                continue;
+            }
+            if g.role == Role::Node
+                && let Some(id) = &g.id
+                && !self.nodes.contains_key(id)
+                && let Some(host) = g
+                    .items
+                    .iter()
+                    .filter_map(|i| match i {
+                        Item::Shape(s) => self.shape(s),
+                        _ => None,
+                    })
+                    .filter(|m| !matches!(m.shape.form, Form::Line(_)))
+                    .reduce(|a, b| {
+                        if b.frame.area() > a.frame.area() {
+                            b
+                        } else {
+                            a
+                        }
+                    })
+            {
+                let frame = host.frame;
+                let holds = host.part().sides();
+                let mark = self.nodes.len() as u32;
+                let node = Node {
+                    mark,
+                    frame,
+                    holds,
+                    met: false,
+                };
+                self.nodes.insert(id.clone(), node);
+            }
+            self.scout(&g.items);
+        }
+    }
+
+    /// Gives the shape of a node the number lines know it by.
+    fn known(&mut self, g: &iteru::scene::Group, inner: &mut [Part]) {
+        if g.role != Role::Node {
+            return;
+        }
+        let Some(node) = g.id.as_ref().and_then(|id| self.nodes.get_mut(id)) else {
+            return;
+        };
+        if std::mem::replace(&mut node.met, true) {
+            return;
+        }
+        let at = node.frame;
+        let host = inner.iter_mut().find_map(|p| match p {
+            Part::Shape(s) if !matches!(s.form, Form::Line(_)) && s.mark.is_none() => {
+                let (corner, (w, h)) = Part::Shape(s.clone()).area();
+                let same = [corner.x - at.x, corner.y - at.y, w - at.w, h - at.h];
+                same.iter().all(|d| d.abs() < 0.1).then_some(s)
+            }
+            _ => None,
+        });
+        if let Some(host) = host {
+            host.mark = Some(node.mark);
+        }
+    }
+
+    /// The connector between the two nodes of a line, if one takes nearly
+    /// the way Iteru found.
+    fn attached(&mut self, g: &iteru::scene::Group, way: &[PathItem]) -> Option<Glue> {
+        let (from, to) = (g.from.as_ref()?, g.to.as_ref()?);
+        if from == to {
+            return None;
+        }
+        let nodes = [self.nodes.get(from)?, self.nodes.get(to)?];
+        let key = (
+            nodes[0].mark.min(nodes[1].mark),
+            nodes[0].mark.max(nodes[1].mark),
+        );
+        // A second line between the same two would lie on the first.
+        if self.joined.contains(&key) {
+            return None;
+        }
+        let tips = [points_of(way).next()?, points_of(way).last()?];
+        const SIDES: [Side; 4] = [Side::Top, Side::Right, Side::Bottom, Side::Left];
+        let mut ends = Vec::with_capacity(2);
+        for (n, tip) in nodes.iter().zip(tips) {
+            let (side, at) = SIDES
+                .into_iter()
+                .zip(n.holds)
+                .min_by(|a, b| far(a.1, tip).total_cmp(&far(b.1, tip)))?;
+            // A line that runs to the middle of a node, as in a git graph,
+            // does not end at its side.
+            if far(n.frame.middle(), tip) <= far(at, tip) {
+                return None;
+            }
+            ends.push((
+                Anchor {
+                    at,
+                    side: Some(side),
+                },
+                (Hold::Mark(n.mark), side),
+            ));
+        }
+        let [(a, from), (b, to)] = ends[..] else {
+            return None;
+        };
+        let found = crate::glue::alike(a, b, way, STRAY * self.zoom)?;
+        self.joined.insert(key);
+        Some(Glue {
+            ends: [Some(from), Some(to)],
+            ..found
+        })
+    }
+
     fn group(&mut self, g: &iteru::scene::Group, out: &mut Vec<Part>) {
         if g.role == Role::Edge && self.edge(g, out) {
             return;
@@ -1498,6 +1632,7 @@ impl Drawing<'_> {
         });
         let mut inner = Vec::new();
         self.members(&g.items, link.as_ref(), &mut inner);
+        self.known(g, &mut inner);
         if inner.len() > 1 && matches!(g.role, Role::Node | Role::Note) {
             let name = inner.iter().find_map(|p| match p {
                 Part::Shape(s) => s.spec.name.clone(),
@@ -1510,8 +1645,10 @@ impl Drawing<'_> {
     }
 
     /// A connection that is one line with at most an arrowhead at each end
-    /// becomes a line with arrows. Anything else is drawn as it is.
-    fn edge(&self, g: &iteru::scene::Group, out: &mut Vec<Part>) -> bool {
+    /// becomes a line with arrows, which holds on to both nodes if a
+    /// connector of Word runs nearly as it does. Anything else is drawn as
+    /// it is.
+    fn edge(&mut self, g: &iteru::scene::Group, out: &mut Vec<Part>) -> bool {
         let mut way = None;
         let mut heads = Vec::new();
         for item in &g.items {
@@ -1559,7 +1696,12 @@ impl Drawing<'_> {
             opacity: (opacity < 255).then(|| f64::from(opacity) / 255.0),
             ..empty_spec()
         };
-        out.push(Part::Shape(Box::new(line(items, spec))));
+        let glue = self.attached(g, &items).map(Box::new);
+        let items = glue.as_ref().map_or(items, |g| g.way());
+        out.push(Part::Shape(Box::new(Shape {
+            glue,
+            ..line(items, spec)
+        })));
         true
     }
 
@@ -1686,6 +1828,8 @@ fn boxed(name: &'static str, spec: ShapeSpec, frame: Frame) -> Made {
             tag: "shape",
             spec,
             form: Form::Preset(name),
+            glue: None,
+            mark: None,
         },
         frame,
     }
@@ -1697,6 +1841,8 @@ fn line(items: Vec<PathItem>, spec: ShapeSpec) -> Shape {
         tag: "line",
         spec,
         form: Form::Line(Some(items)),
+        glue: None,
+        mark: None,
     }
 }
 
@@ -1732,6 +1878,8 @@ fn outlined(items: Vec<PathItem>, spec: ShapeSpec) -> Option<Made> {
             tag: "shape",
             spec,
             form: Form::Outline(items, Point::new(frame.x, frame.y), (frame.w, frame.h)),
+            glue: None,
+            mark: None,
         },
         frame,
     })
@@ -1834,6 +1982,8 @@ pub(crate) fn drawn(
         // It was measured for this font.
         squeeze: 1.0,
         colors: &Palette::default(),
+        nodes: BTreeMap::new(),
+        joined: BTreeSet::new(),
     };
     // What keeps the size of the whole where the drawing does not fill it.
     let whole = Frame {
@@ -1848,6 +1998,7 @@ pub(crate) fn drawn(
         ..empty_spec()
     };
     let mut parts = vec![boxed("rect", clear, whole).part()];
+    drawing.scout(&scene.items);
     drawing.members(&scene.items, None, &mut parts);
     Group {
         spec: GroupSpec {
@@ -1900,6 +2051,8 @@ impl Diagram {
             zoom,
             squeeze: (1.0 / breadth(font)).min(1.0),
             colors,
+            nodes: BTreeMap::new(),
+            joined: BTreeSet::new(),
         };
         let (w, h) = (scene.width * zoom, scene.height * zoom);
         let mut parts = Vec::new();
@@ -1939,6 +2092,7 @@ impl Diagram {
                 color: rgb,
             });
         }
+        drawing.scout(&scene.items);
         drawing.members(&scene.items, None, &mut parts);
         let said: Vec<&str> = [&scene.title, &scene.description]
             .into_iter()

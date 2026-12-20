@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::curve::{self, CurvePath, PathItem, Point, RelPoint};
 use crate::decode::{Cx, Decode, Defs, Object, decode_map, object_schema, shorten, suggest};
+use crate::glue::{self, Anchor, Glue, Hold};
 use crate::model::{
     Block, Content, Floating, Inl, LinkTo, ParProps, Picture, Place, Theme, XFrom, YFrom,
     decode_image, storable,
@@ -669,6 +670,10 @@ pub struct Shape {
     pub spec: ShapeSpec,
     /// What it looks like.
     pub form: Form,
+    /// For a line that holds on to what it joins: how it does.
+    pub glue: Option<Box<Glue>>,
+    /// The number lines of the same drawing know it by.
+    pub mark: Option<u32>,
 }
 
 /// The room a drawing can take shares of, in points.
@@ -1052,6 +1057,8 @@ pub(crate) fn decode_shape(
             tag,
             spec,
             form: form?,
+            glue: None,
+            mark: None,
         },
         par,
     ))
@@ -1388,15 +1395,8 @@ fn line_form(spec: &ShapeSpec, cx: &mut Cx) -> Option<Form> {
 /// The way of a line from one point to another. A side says in which
 /// direction the line leaves.
 fn way(a: Point, from: Option<Side>, b: Point, to: Option<Side>, route: Route) -> Vec<PathItem> {
-    let level = |s: Option<Side>| match s {
-        Some(Side::Left | Side::Right) => true,
-        Some(Side::Top | Side::Bottom) => false,
-        None => (b.x - a.x).abs() >= (b.y - a.y).abs(),
-    };
-    let (level_a, level_b) = (level(from), level(to));
+    let (level_a, level_b) = (glue::level(from, a, b), glue::level(to, a, b));
     let mut items = vec![PathItem::Move(a)];
-    // How far a line goes out before it turns back.
-    const OUT: f64 = 14.0;
     match route {
         Route::Straight => items.push(PathItem::Line(b)),
         Route::Elbow => {
@@ -1409,15 +1409,15 @@ fn way(a: Point, from: Option<Side>, b: Point, to: Option<Side>, route: Route) -
                 });
             } else if level_a {
                 let x = match (from, to) {
-                    (Some(Side::Right), Some(Side::Right)) => a.x.max(b.x) + OUT,
-                    (Some(Side::Left), Some(Side::Left)) => a.x.min(b.x) - OUT,
+                    (Some(Side::Right), Some(Side::Right)) => a.x.max(b.x) + glue::OUT,
+                    (Some(Side::Left), Some(Side::Left)) => a.x.min(b.x) - glue::OUT,
                     _ => f64::midpoint(a.x, b.x),
                 };
                 bends.extend([Point::new(x, a.y), Point::new(x, b.y)]);
             } else {
                 let y = match (from, to) {
-                    (Some(Side::Bottom), Some(Side::Bottom)) => a.y.max(b.y) + OUT,
-                    (Some(Side::Top), Some(Side::Top)) => a.y.min(b.y) - OUT,
+                    (Some(Side::Bottom), Some(Side::Bottom)) => a.y.max(b.y) + glue::OUT,
+                    (Some(Side::Top), Some(Side::Top)) => a.y.min(b.y) - glue::OUT,
                     _ => f64::midpoint(a.y, b.y),
                 };
                 bends.extend([Point::new(a.x, y), Point::new(b.x, y)]);
@@ -1467,6 +1467,8 @@ impl Shape {
                 ..ShapeSpec::default()
             },
             form: Form::Preset("rect"),
+            glue: None,
+            mark: None,
         }
     }
 
@@ -1909,6 +1911,7 @@ impl Part {
         }
     }
 
+    /// The turn in degrees.
     fn turn(&self) -> f64 {
         match self {
             Self::Shape(s) => s.spec.rotate,
@@ -1918,9 +1921,53 @@ impl Part {
         .unwrap_or(0.0)
     }
 
+    /// Where it is drawn: for a line that holds on to something the box of
+    /// the connector, before it is turned.
+    pub fn frame(&self) -> (Point, (f64, f64)) {
+        match self {
+            Self::Shape(s) if s.glue.is_some() => s.glue.as_ref().map(|g| g.frame),
+            _ => None,
+        }
+        .unwrap_or_else(|| self.area())
+    }
+
+    /// Whether it is drawn lying on its side.
+    pub(crate) fn lies(&self) -> bool {
+        match self {
+            Self::Shape(s) if s.glue.is_some() => s.glue.as_ref().is_some_and(|g| g.turned),
+            _ => (45.0..135.0).contains(&self.turn().rem_euclid(180.0)),
+        }
+    }
+
+    /// The numbers of the points lines hold on to, in the order of
+    /// [`Side`].
+    pub(crate) fn sites(&self) -> [Option<u8>; 4] {
+        const BOX: [Option<u8>; 4] = [Some(0), Some(3), Some(2), Some(1)];
+        match self {
+            Self::Shape(s) => {
+                let mut sites = match &s.form {
+                    Form::Preset(name) => crate::sites::of(name),
+                    Form::Outline(..) => BOX,
+                    Form::Line(_) => [None; 4],
+                };
+                let (across, down) = s.mirrored();
+                if across {
+                    sites.swap(1, 3);
+                }
+                if down {
+                    sites.swap(0, 2);
+                }
+                sites
+            }
+            Self::Picture(_) => BOX,
+            // Word joins what is in a group, not the group.
+            Self::Group(_) => [None; 4],
+        }
+    }
+
     /// The middles of the four sides, in the order of [`Side`]. Those of
     /// an outline lie where it is met.
-    fn sides(&self) -> [Point; 4] {
+    pub(crate) fn sides(&self) -> [Point; 4] {
         let (at, (w, h)) = self.area();
         let holds = match self {
             Self::Shape(s) => match &s.form {
@@ -2121,9 +2168,13 @@ pub(crate) fn decode_group(
 
 /// Leads the lines of a group to the elements they name.
 fn join(parts: &mut [Part], cx: &mut Cx) {
-    let mut known: std::collections::BTreeMap<String, Option<[Point; 4]>> = Default::default();
+    /// An element lines can lead to: its number, its sides and its turn.
+    type Known = (usize, [Point; 4], f64);
+    /// An end: what it was led to, the middle of that, and the side named.
+    type Found = (Option<Known>, Point, Option<Side>);
+    let mut known: std::collections::BTreeMap<String, Option<Known>> = Default::default();
     let mut lines = std::collections::BTreeSet::new();
-    for part in parts.iter() {
+    for (i, part) in parts.iter().enumerate() {
         if let Some(name) = part.name() {
             if matches!(part, Part::Shape(s) if s.tag == "line") {
                 lines.insert(name.to_owned());
@@ -2133,7 +2184,7 @@ fn join(parts: &mut [Part], cx: &mut Cx) {
             known
                 .entry(name.to_owned())
                 .and_modify(|e| *e = None)
-                .or_insert_with(|| Some(part.sides()));
+                .or_insert_with(|| Some((i, part.sides(), part.turn())));
         }
     }
     for (i, part) in parts.iter_mut().enumerate() {
@@ -2149,62 +2200,62 @@ fn join(parts: &mut [Part], cx: &mut Cx) {
         if !matches!(spec.from, Some(End::Named(_))) && !matches!(spec.to, Some(End::Named(_))) {
             continue;
         }
-        let mut found =
-            |key: &str, end: &Option<End>| -> Option<(Option<[Point; 4]>, Point, Option<Side>)> {
-                match end {
-                    None => Some((None, Point::ZERO, None)),
-                    Some(End::At(p)) => Some((None, Point::new(p.0, p.1), None)),
-                    Some(End::Named(at)) => match known.get(&at.shape) {
-                        Some(Some(sides)) => {
-                            let middle = Point::new(
-                                sides.iter().map(|p| p.x).sum::<f64>() / 4.0,
-                                sides.iter().map(|p| p.y).sum::<f64>() / 4.0,
-                            );
-                            Some((Some(*sides), middle, at.side))
-                        }
-                        other => {
-                            let names: Vec<&str> =
-                                known.keys().take(1000).map(String::as_str).collect();
-                            let hint = if lines.contains(&at.shape) {
-                                Some("a line cannot lead to another line".into())
-                            } else {
-                                suggest(&at.shape, &names).or_else(|| {
-                                    Some("give the element a \"name\" in the same group".into())
-                                })
-                            };
-                            let twice = other.is_some();
-                            cx.index(i, |cx| {
-                                cx.key(key, |cx| {
-                                    if twice {
-                                        cx.error(
+        let mut found = |key: &str, end: &Option<End>| -> Option<Found> {
+            match end {
+                None => Some((None, Point::ZERO, None)),
+                Some(End::At(p)) => Some((None, Point::new(p.0, p.1), None)),
+                Some(End::Named(at)) => match known.get(&at.shape) {
+                    Some(Some(one)) => {
+                        let sides = &one.1;
+                        let middle = Point::new(
+                            sides.iter().map(|p| p.x).sum::<f64>() / 4.0,
+                            sides.iter().map(|p| p.y).sum::<f64>() / 4.0,
+                        );
+                        Some((Some(*one), middle, at.side))
+                    }
+                    other => {
+                        let names: Vec<&str> =
+                            known.keys().take(1000).map(String::as_str).collect();
+                        let hint = if lines.contains(&at.shape) {
+                            Some("a line cannot lead to another line".into())
+                        } else {
+                            suggest(&at.shape, &names).or_else(|| {
+                                Some("give the element a \"name\" in the same group".into())
+                            })
+                        };
+                        let twice = other.is_some();
+                        cx.index(i, |cx| {
+                            cx.key(key, |cx| {
+                                if twice {
+                                    cx.error(
                                         format!(
                                             "more than one element of this group is named \"{}\"",
                                             shorten(&at.shape)
                                         ),
                                         Some("give each element a name of its own".into()),
                                     );
-                                    } else {
-                                        cx.error(
-                                            format!(
-                                                "no element of this group is named \"{}\"",
-                                                shorten(&at.shape)
-                                            ),
-                                            hint,
-                                        );
-                                    }
-                                });
+                                } else {
+                                    cx.error(
+                                        format!(
+                                            "no element of this group is named \"{}\"",
+                                            shorten(&at.shape)
+                                        ),
+                                        hint,
+                                    );
+                                }
                             });
-                            None
-                        }
-                    },
-                }
-            };
+                        });
+                        None
+                    }
+                },
+            }
+        };
         let (Some(a), Some(b)) = (found("from", &spec.from), found("to", &spec.to)) else {
             continue;
         };
-        let pick = |own: &(Option<[Point; 4]>, Point, Option<Side>), other: Point| match own.0 {
-            None => (own.1, None),
-            Some(sides) => {
+        let pick = |own: &Found, other: Point| match own.0 {
+            None => (own.1, None, None),
+            Some((number, sides, turn)) => {
                 let side = own.2.unwrap_or_else(|| {
                     // The directions are weighed by the shape of the
                     // element, so that a line leaves a wide one upwards.
@@ -2212,16 +2263,29 @@ fn join(parts: &mut [Part], cx: &mut Cx) {
                     let h = (sides[2].y - sides[0].y).abs().max(1.0);
                     looks((other.x - own.1.x) / w, (other.y - own.1.y) / h)
                 });
-                (sides[side as usize], Some(side))
+                (
+                    sides[side as usize],
+                    // As it looks on the page.
+                    Some(glue::turned(side, turn)),
+                    Some((Hold::Sibling(number), side)),
+                )
             }
         };
-        let (from, from_side) = pick(&a, b.1);
-        let (to, to_side) = pick(&b, a.1);
+        let (from, from_side, from_hold) = pick(&a, b.1);
+        let (to, to_side, to_hold) = pick(&b, a.1);
         if from == to {
             cx.index(i, |cx| {
                 cx.error("this line ends where it begins", None);
             });
             continue;
+        }
+        // Mirrored or turned the line no longer ends where it was led to.
+        if spec.flip.is_none() && spec.rotate.is_none_or(|r| r == 0.0) {
+            let ends = [(from, from_side), (to, to_side)].map(|(at, side)| Anchor { at, side });
+            line.glue = Some(Box::new(Glue {
+                ends: [from_hold, to_hold],
+                ..glue::lead(ends[0], ends[1], spec.route, None)
+            }));
         }
         line.form = Form::Line(Some(way(from, from_side, to, to_side, spec.route)));
     }

@@ -9,6 +9,7 @@ use super::{
     tiny_par,
 };
 use crate::curve::{self, PathItem, Point};
+use crate::glue::Hold;
 use crate::model::{Block, Floating, TextProps, Wrap};
 use crate::shape::{self, Fill, FillFit, Form, Group, Part, Room, Shape, Tip};
 use crate::values::{Color, Dash, HAlign, Line, VAlign};
@@ -18,6 +19,12 @@ use crate::xml::Xml;
 pub const WPS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 /// The namespace of groups.
 pub const WPG: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
+
+/// The namespace of drawing canvases.
+pub const WPC: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas";
+
+/// What opens a canvas: it shows nothing of its own.
+const CANVAS: &str = "<wpc:wpc><wpc:bg/><wpc:whole/>";
 
 /// Points in EMU.
 fn emu(pt: f64) -> i64 {
@@ -195,6 +202,8 @@ pub(super) struct At {
     pub y: i64,
     /// Whether that is a group.
     pub in_group: bool,
+    /// How much larger it is drawn, across and down.
+    pub scale: (f64, f64),
 }
 
 /// Where the only thing in a frame stands.
@@ -202,7 +211,19 @@ pub(super) const ALONE: At = At {
     x: 0,
     y: 0,
     in_group: false,
+    scale: (1.0, 1.0),
 };
+
+/// What lines hold on to, while a drawing is written: the number of the
+/// shape in the file and those of its points, by its mark.
+pub(super) type Marks = std::collections::BTreeMap<u32, (String, [Option<u8>; 4])>;
+
+/// Whether lines of the group itself hold on to something.
+fn has_glue(g: &Group) -> bool {
+    g.spec.elements.0.iter().any(|p| {
+        matches!(p, Part::Shape(s) if s.glue.as_ref().is_some_and(|g| g.ends.iter().any(Option::is_some)))
+    })
+}
 
 /// A corner of a polygon around a shape, for text that keeps close to it,
 /// in shares of the width and the height.
@@ -234,7 +255,35 @@ fn hull(shape: &Shape) -> Option<Hull> {
     }
 }
 
+/// The drawing of a canvas once more, with a group in its place. What is
+/// replaced are elements: text has no signs that open one.
+fn as_group(run: &str, (cx, cy): (i64, i64)) -> String {
+    let from = run.find("<w:drawing>").unwrap_or(0);
+    let to = run.rfind("</mc:Choice>").unwrap_or(run.len());
+    let open = format!(
+        "<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm></wpg:grpSpPr>"
+    );
+    run[from..to]
+        .replace("<wpg:wgp>", "<wpg:grpSp>")
+        .replace("</wpg:wgp>", "</wpg:grpSp>")
+        .replacen(WPC, WPG, 1)
+        .replacen(CANVAS, &open, 1)
+        .replace("</wpc:wpc>", "</wpg:wgp>")
+}
+
 impl Body<'_> {
+    /// The number of a part in the file.
+    fn number(&mut self, part: &Part) -> String {
+        let known = match part {
+            Part::Shape(s) => s.mark.and_then(|m| self.marks.get(&m)),
+            _ => None,
+        };
+        match known {
+            Some((id, _)) => id.clone(),
+            None => self.id().to_string(),
+        }
+    }
+
     /// The room a drawing takes shares of.
     pub(super) fn room(&self, place: &Floating) -> Room {
         shape::room_of(
@@ -290,18 +339,28 @@ impl Body<'_> {
         x.open("a:graphic", &[("xmlns:a", super::A)]);
         x.open("a:graphicData", &[("uri", WPS)]);
         x.open("wps:wsp", &[]);
-        self.shape_body(x, rels, s, ALONE, (w, h));
+        self.shape_body(x, rels, s, ALONE, (w, h), [None; 2]);
         x.close("wps:wsp").close("a:graphicData").close("a:graphic");
         drawing_end(x, outer, true);
     }
 
     /// Writes what is in a shape: its look and its text.
-    fn shape_body(&mut self, x: &mut Xml, rels: &mut Rels, s: &Shape, at: At, size: (f64, f64)) {
+    /// `holds` names what a line holds on to: the number in the file and
+    /// that of the point.
+    fn shape_body(
+        &mut self,
+        x: &mut Xml,
+        rels: &mut Rels,
+        s: &Shape,
+        at: At,
+        size: (f64, f64),
+        holds: [Option<(&str, u8)>; 2],
+    ) {
         let spec = &s.spec;
         let (w, h) = size;
         // In a group the group is brought to size, not its parts.
         let (cx, cy) = if at.in_group {
-            (emu(w), emu(h))
+            (emu(w * at.scale.0), emu(h * at.scale.1))
         } else {
             (side(w), side(h))
         };
@@ -312,21 +371,37 @@ impl Body<'_> {
             )
             && matches!(s.form, Form::Preset(_))
             && s.tag != "circle";
-        if s.tag == "textbox" {
+        if s.glue.is_some() {
+            x.open("wps:cNvCnPr", &[]);
+            for (name, hold) in ["a:stCxn", "a:endCxn"].into_iter().zip(holds) {
+                if let Some((id, point)) = hold {
+                    x.empty(name, &[("id", id), ("idx", &point.to_string())]);
+                }
+            }
+            x.close("wps:cNvCnPr");
+        } else if s.tag == "textbox" {
             x.empty("wps:cNvSpPr", &[("txBox", "1")]);
         } else {
             x.empty("wps:cNvSpPr", &[]);
         }
         x.open("wps:spPr", &[]);
         let (flip_h, flip_v) = s.mirrored();
+        let (rot, flip_h, flip_v) = match &s.glue {
+            Some(g) => (if g.turned { 5_400_000 } else { 0 }, g.flip.0, g.flip.1),
+            None => (turn_of(spec.rotate) as i32, flip_h, flip_v),
+        };
         let transform = dml::Transform {
-            rot: turn_of(spec.rotate) as i32,
+            rot,
             flip_h,
             flip_v,
             ..dml::Transform::new(Emu(at.x), Emu(at.y), Emu(cx), Emu(cy))
         };
         let unfilled = matches!(spec.fill, None | Some(Fill::None));
         let geometry = match &s.form {
+            Form::Line(_) if let Some(g) = &s.glue => {
+                let bend = g.bend.map(|b| ("adj1", b));
+                dml::Geometry::Preset(g.preset, bend.into_iter().collect())
+            }
             Form::Preset(name) => {
                 let mut adjust = Vec::new();
                 if *name == "roundRect" {
@@ -377,7 +452,11 @@ impl Body<'_> {
                 )
             }
             Form::Outline(items, corner, own) => {
-                dml::Geometry::Custom(vec![path(items, *corner, *own, !unfilled)], dml::MID_SITES)
+                let share = |v: f64| (v.clamp(0.0, 1.0) * 100_000.0).round() as u32;
+                dml::Geometry::Custom(
+                    vec![path(items, *corner, *own, !unfilled)],
+                    curve::holds(items, *corner, *own).map(|(x, y)| (share(x), share(y))),
+                )
             }
         };
         shared(x, |w| {
@@ -537,6 +616,11 @@ impl Body<'_> {
         let size = (w * scale, h * scale);
         let turn = turn_of(g.spec.rotate);
         let (room_w, room_h) = room_around(size, turn, group_reach(g));
+        // Word leads lines anew only in a canvas, and that cannot be turned.
+        let canvas = turn == 0 && has_glue(g);
+        let before = std::mem::take(&mut self.marks);
+        self.give_numbers(&g.spec.elements.0);
+        let start = x.len();
         let id = self.id().to_string();
         let name = g.spec.name.clone().unwrap_or_else(|| format!("Group {id}"));
         let link = self.leads_to(rels, g.spec.link.as_ref());
@@ -552,17 +636,51 @@ impl Body<'_> {
                 size: (side(size.0), side(size.1)),
                 room: (&room_w, &room_h),
                 keeps_shape: false,
-                needs: Some("wpg"),
+                needs: Some(if canvas { "wpc" } else { "wpg" }),
                 hull: None,
             },
         );
         x.open("a:graphic", &[("xmlns:a", super::A)]);
-        x.open("a:graphicData", &[("uri", WPG)]);
-        x.open("wpg:wgp", &[]);
-        x.empty("wpg:cNvGrpSpPr", &[]);
-        self.group_body(x, rels, g, ALONE, size);
-        x.close("wpg:wgp").close("a:graphicData").close("a:graphic");
-        drawing_end(x, outer, true);
+        if canvas {
+            x.open("a:graphicData", &[("uri", WPC)]).raw(CANVAS);
+            let (corner, own) = g.area;
+            let share = |now: f64, own: f64| if own > 0.0 { now / own } else { 1.0 };
+            let scale = (share(size.0, own.0), share(size.1, own.1));
+            self.parts(x, rels, g, Some((corner, scale)));
+            x.close("wpc:wpc").close("a:graphicData").close("a:graphic");
+            x.close(outer).close("w:drawing").close("mc:Choice");
+            // Not all programs know a canvas. For them the same is there as
+            // a group.
+            let size = (side(size.0), side(size.1));
+            let copy = as_group(x.since(start), size);
+            x.open("mc:Fallback", &[]).raw(&copy).close("mc:Fallback");
+            x.close("mc:AlternateContent").close("w:r");
+        } else {
+            x.open("a:graphicData", &[("uri", WPG)]);
+            x.open("wpg:wgp", &[]);
+            x.empty("wpg:cNvGrpSpPr", &[]);
+            self.group_body(x, rels, g, ALONE, size);
+            x.close("wpg:wgp").close("a:graphicData").close("a:graphic");
+            drawing_end(x, outer, true);
+        }
+        self.marks = before;
+    }
+
+    /// Gives the shapes that lines hold on to their numbers: a line may be
+    /// written before them.
+    fn give_numbers(&mut self, parts: &[Part]) {
+        for part in parts {
+            match part {
+                Part::Shape(s) => {
+                    if let Some(mark) = s.mark {
+                        let id = self.id().to_string();
+                        self.marks.insert(mark, (id, part.sites()));
+                    }
+                }
+                Part::Group(g) => self.give_numbers(&g.spec.elements.0),
+                Part::Picture(_) => {}
+            }
+        }
     }
 
     /// Writes a diagram, as a group of shapes.
@@ -617,17 +735,55 @@ impl Body<'_> {
             );
         }
         x.close("a:xfrm").close("wpg:grpSpPr");
-        for part in &g.spec.elements.0 {
+        self.parts(x, rels, g, None);
+    }
+
+    /// Writes what is in a group. In a canvas, which cannot bring it to
+    /// size, the corner and the scale of the whole are given.
+    fn parts(
+        &mut self,
+        x: &mut Xml,
+        rels: &mut Rels,
+        g: &Group,
+        canvas: Option<(Point, (f64, f64))>,
+    ) {
+        let parts = &g.spec.elements.0;
+        // A line names the numbers of what comes after it, too.
+        let mut ids: Vec<String> = Vec::new();
+        if has_glue(g) {
+            ids = parts.iter().map(|p| self.number(p)).collect();
+        }
+        for (i, part) in parts.iter().enumerate() {
             if self.tick(x) {
                 return;
             }
-            let (corner, size) = part.area();
-            let at = At {
-                x: emu(corner.x),
-                y: emu(corner.y),
-                in_group: true,
+            let (corner, size) = part.frame();
+            let (origin, (sx, sy)) = canvas.unwrap_or((Point::ZERO, (1.0, 1.0)));
+            // What lies on its side is stretched across where it is high.
+            let scale = if part.lies() { (sy, sx) } else { (sx, sy) };
+            let middle = (
+                (corner.x + size.0 / 2.0 - origin.x) * sx,
+                (corner.y + size.1 / 2.0 - origin.y) * sy,
+            );
+            let at = if canvas.is_some() {
+                At {
+                    x: emu(middle.0 - size.0 * scale.0 / 2.0),
+                    y: emu(middle.1 - size.1 * scale.1 / 2.0),
+                    in_group: true,
+                    scale,
+                }
+            } else {
+                At {
+                    x: emu(corner.x),
+                    y: emu(corner.y),
+                    in_group: true,
+                    scale,
+                }
             };
-            let id = self.id().to_string();
+            let id = match ids.get(i) {
+                Some(id) => id.clone(),
+                None => self.number(part),
+            };
             match part {
                 Part::Shape(s) => {
                     x.open("wps:wsp", &[]);
@@ -643,7 +799,20 @@ impl Body<'_> {
                             link: link.as_deref(),
                         },
                     );
-                    self.shape_body(x, rels, s, at, size);
+                    let marks = std::mem::take(&mut self.marks);
+                    let holds = s.glue.as_ref().map_or([None; 2], |g| {
+                        g.ends.map(|end| match end? {
+                            (Hold::Mark(m), side) => {
+                                let (id, points) = marks.get(&m)?;
+                                Some((id.as_str(), points[side as usize]?))
+                            }
+                            (Hold::Sibling(n), side) => {
+                                Some((ids.get(n)?.as_str(), parts.get(n)?.sites()[side as usize]?))
+                            }
+                        })
+                    });
+                    self.shape_body(x, rels, s, at, size, holds);
+                    self.marks = marks;
                     x.close("wps:wsp");
                 }
                 Part::Picture(p) => self.picture_body(
@@ -655,7 +824,13 @@ impl Body<'_> {
                     p.size(shape::MAX_SIDE, shape::MAX_SIDE),
                 ),
                 Part::Group(inner) => {
-                    x.open("wpg:grpSp", &[]);
+                    // In a canvas a group is one of its own.
+                    let name = if canvas.is_some() {
+                        "wpg:wgp"
+                    } else {
+                        "wpg:grpSp"
+                    };
+                    x.open(name, &[]);
                     let link = self.leads_to(rels, inner.spec.link.as_ref());
                     said(
                         x,
@@ -669,8 +844,9 @@ impl Body<'_> {
                         },
                     );
                     x.empty("wpg:cNvGrpSpPr", &[]);
+                    let size = (size.0 * scale.0, size.1 * scale.1);
                     self.group_body(x, rels, inner, at, size);
-                    x.close("wpg:grpSp");
+                    x.close(name);
                 }
             }
         }

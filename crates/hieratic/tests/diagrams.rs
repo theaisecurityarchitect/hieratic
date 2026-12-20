@@ -55,8 +55,19 @@ fn one_problem(json: &str, pieces: &[&str]) {
 #[test]
 fn nodes_are_shapes_and_connections_lines_with_arrows() {
     let d = drawn(FLOW).document();
-    assert_eq!(d.descendants("wpg:wgp").len(), 1);
+    assert_eq!(d.descendants("wpc:wpc").len(), 1);
     assert_eq!(form(shape(&d, "Order")), "rect");
+    // Both lines hold on to the shapes they join.
+    let number = |t: &str| {
+        let own = shape(&d, t).child("wps:cNvPr").unwrap();
+        own.attr("id").unwrap().to_owned()
+    };
+    let ends = |name: &str| -> Vec<String> {
+        let all = d.descendants(name);
+        all.iter().map(|e| e.attr("id").unwrap().into()).collect()
+    };
+    assert_eq!(ends("a:stCxn"), [number("Order"), number("In stock?")]);
+    assert_eq!(ends("a:endCxn"), [number("In stock?"), number("Wait")]);
     for text in ["In stock?", "Wait", "fast", "no"] {
         shape(&d, text);
     }
@@ -264,7 +275,7 @@ fn it_stands_in_cells_headers_figures_and_text() {
     let p = render(&json.to_string());
     p.assert_sound();
     let d = p.document();
-    assert_eq!(d.descendants("wpg:wgp").len(), 5);
+    assert_eq!(d.descendants("wpc:wpc").len(), 5);
     assert_eq!(d.descendants("wp:anchor").len(), 1);
     // In a cell it is no wider than the cell.
     let cell = d.descendants("w:tc")[2];

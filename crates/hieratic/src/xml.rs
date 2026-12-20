@@ -144,6 +144,11 @@ impl Xml {
         self.buf.split_off(start.min(self.buf.len()))
     }
 
+    /// What was written from a place on.
+    pub fn since(&self, start: usize) -> &str {
+        self.buf.get(start..).unwrap_or_default()
+    }
+
     /// How many bytes were written.
     pub fn len(&self) -> usize {
         self.buf.len()

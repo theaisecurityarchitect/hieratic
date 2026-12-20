@@ -267,19 +267,12 @@ fn groups_hold_their_parts_and_lines_find_them() {
             {"type": "group", "x": 50, "y": 50, "elements": [{"type": "circle"}]}]}"#,
     );
     p.assert_sound();
-    let group = outer(&p, "wpg:wgp");
-    let place = group.descendants("a:xfrm")[0];
-    let of = |name: &str, key: &str| {
-        place.descendants(name)[0]
-            .attr(key)
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-            / 12700.0
-    };
-    // As wide as the furthest point, brought to 400 points.
-    assert_eq!((of("a:chExt", "cx"), of("a:chExt", "cy")), (200.0, 80.0));
-    assert_eq!((of("a:ext", "cx"), of("a:ext", "cy")), (400.0, 160.0));
+    // Lines hold on to what they join only in a canvas.
+    let extent = outer(&p, "wp:extent");
+    let side = |k: &str| extent.attr(k).unwrap().parse::<f64>().unwrap() / 12700.0;
+    // As wide as the furthest point, 200 by 80, brought to 400 points.
+    assert_eq!((side("cx"), side("cy")), (400.0, 160.0));
+    let group = outer(&p, "wpc:wpc");
     let shapes = group.descendants("wps:wsp");
     let at = |i: usize| {
         let x = shapes[i].descendants("a:xfrm")[0];
@@ -290,11 +283,37 @@ fn groups_hold_their_parts_and_lines_find_them() {
     };
     // From the bottom of the one to the top of the other: the way is
     // steep, seen from boxes twice as wide as high.
-    assert_eq!(at(2), (20.0, 20.0, 100.0, 40.0));
-    assert_eq!(at(3), (20.0, 20.0, 80.0, 50.0));
-    assert_eq!(shapes[3].descendants("a:lnTo").len(), 2);
-    assert_eq!(at(4), (40.0, 10.0, 160.0, 0.0));
-    assert_eq!(group.descendants("wpg:grpSp").len(), 1);
+    assert_eq!(at(2), (40.0, 40.0, 200.0, 80.0));
+    // It leaves downwards: the box lies on its side, around the same middle.
+    assert_eq!(at(3), (70.0, 10.0, 100.0, 160.0));
+    assert_eq!(at(4), (80.0, 20.0, 320.0, 0.0));
+    let form = |i: usize| shapes[i].descendants("a:prstGeom")[0].attr("prst");
+    assert_eq!(form(2), Some("straightConnector1"));
+    assert_eq!(form(3), Some("bentConnector2"));
+    let hold = |i: usize, name: &str| {
+        let holds = shapes[i].descendants(name);
+        holds.first().map(|h| {
+            let id = h.attr("id").unwrap().to_owned();
+            let on = shapes
+                .iter()
+                .find(|s| s.child("wps:cNvPr").unwrap().attr("id") == Some(&id));
+            let name = on.unwrap().child("wps:cNvPr").unwrap().attr("name");
+            (name.unwrap().to_owned(), h.attr("idx").unwrap().to_owned())
+        })
+    };
+    let at = |name: &str, n: &str| Some((name.to_owned(), n.to_owned()));
+    assert_eq!(hold(2, "a:stCxn"), at("a", "2"));
+    assert_eq!(hold(2, "a:endCxn"), at("b", "0"));
+    assert_eq!(hold(3, "a:endCxn"), at("b", "2"));
+    assert_eq!(hold(4, "a:stCxn"), at("a", "3"));
+    assert_eq!(hold(4, "a:endCxn"), None);
+    assert_eq!(group.descendants("wpg:wgp").len(), 1);
+    // The same is there as a group for programs that know no canvas.
+    let whole = p.xml("word/document.xml");
+    let copy = whole.descendants("mc:Fallback")[0].clone();
+    assert_eq!(copy.descendants("wpg:wgp").len(), 1);
+    assert_eq!(copy.descendants("wpg:grpSp").len(), 1);
+    assert_eq!(copy.descendants("wps:wsp").len(), shapes.len());
 }
 
 #[test]
