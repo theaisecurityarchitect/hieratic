@@ -3,7 +3,7 @@
 use hieratic::{Files, Options, example_of, parts, schema_of};
 
 /// Enough for a page or two of text, not more.
-const ROOM: usize = 30_000;
+const ROOM: usize = 34_000;
 
 #[test]
 fn every_part_has_a_short_schema_that_holds_together() {

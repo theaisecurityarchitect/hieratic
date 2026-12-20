@@ -1830,6 +1830,9 @@ fn boxed(name: &'static str, spec: ShapeSpec, frame: Frame) -> Made {
             spec,
             form: Form::Preset(name),
             glue: None,
+            tilt: None,
+            mirror: false,
+            flow: crate::shape::TextFlow::default(),
             mark: None,
             in_line: None,
         },
@@ -1844,6 +1847,9 @@ fn line(items: Vec<PathItem>, spec: ShapeSpec) -> Shape {
         spec,
         form: Form::Line(Some(items)),
         glue: None,
+        tilt: None,
+        mirror: false,
+        flow: crate::shape::TextFlow::default(),
         mark: None,
         in_line: None,
     }
@@ -1867,6 +1873,10 @@ fn outlined(items: Vec<PathItem>, spec: ShapeSpec) -> Option<Made> {
         Point::new(m.x, frame.y + frame.h),
         Point::new(frame.x, m.y),
     ];
+    let spec = ShapeSpec {
+        fill_rule: crate::shape::FillRule::EvenOdd,
+        ..spec
+    };
     let straight = !items.iter().any(|i| matches!(i, PathItem::Cubic(..)));
     if straight
         && corners.len() == 4
@@ -1882,6 +1892,9 @@ fn outlined(items: Vec<PathItem>, spec: ShapeSpec) -> Option<Made> {
             spec,
             form: Form::Outline(items, Point::new(frame.x, frame.y), (frame.w, frame.h)),
             glue: None,
+            tilt: None,
+            mirror: false,
+            flow: crate::shape::TextFlow::default(),
             mark: None,
             in_line: None,
         },
@@ -1959,6 +1972,7 @@ fn together(parts: Vec<Part>, name: Option<String>) -> Part {
         h: 1.0,
     });
     Part::Group(Box::new(Group {
+        stands_for: None,
         spec: GroupSpec {
             elements: Parts(parts),
             name,
@@ -2005,6 +2019,7 @@ pub(crate) fn drawn(
     drawing.scout(&scene.items);
     drawing.members(&scene.items, None, &mut parts);
     Group {
+        stands_for: None,
         spec: GroupSpec {
             elements: Parts(parts),
             ..spec
@@ -2109,6 +2124,7 @@ impl Diagram {
             .clone()
             .or_else(|| (!said.is_empty()).then(|| clean(&said.join(". "))));
         Some(Group {
+            stands_for: None,
             spec: GroupSpec {
                 elements: Parts(parts),
                 name: spec.name.clone(),

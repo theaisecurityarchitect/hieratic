@@ -530,6 +530,8 @@ fn own_names(page: &PageSetup) -> String {
             "w:pgMar",
             page.margin.is_some()
                 || page.gutter.is_some()
+                || page.header_ascent.is_some()
+                || page.footer_descent.is_some()
                 || page.header_distance.is_some()
                 || page.footer_distance.is_some(),
         ),
@@ -980,11 +982,14 @@ impl<'a> Body<'a> {
                         .unzip(),
                     _ => (None, None),
                 };
+                let mut title = h.text.plain_with(&cite_words);
+                if h.props.case == Some(Case::Lower) {
+                    title = title.to_lowercase();
+                }
+                let title = brief(&title);
                 if let Some(label) = &h.label {
-                    targets.insert(
-                        label.0.clone(),
-                        Target::Heading(number.clone(), brief(&h.text.plain_with(&cite_words))),
-                    );
+                    let target = Target::Heading(number.clone(), title.clone());
+                    targets.insert(label.0.clone(), target);
                 }
                 let bookmark = h
                     .outlined
@@ -997,7 +1002,7 @@ impl<'a> Body<'a> {
                     toc.push(TocEntry {
                         level: h.level,
                         number,
-                        title: brief(&h.text.plain_with(&cite_words)),
+                        title,
                         bookmark,
                     });
                 }
@@ -1395,6 +1400,7 @@ impl<'a> Body<'a> {
                     x,
                     &Space {
                         amount: Size(Length::pt(space)),
+                        weak: false,
                     },
                 );
             }
@@ -1417,7 +1423,7 @@ impl<'a> Body<'a> {
         if let Some(paper) = paper {
             self.blocks(x, rels, &[paper], &cx, None);
         }
-        if let Some(layer) = &setup.background {
+        for layer in setup.background.iter().chain(&setup.foreground) {
             self.blocks(x, rels, &layer.0.0, &cx, None);
         }
         self.section = section;
@@ -1774,15 +1780,24 @@ impl<'a> Body<'a> {
             d.map_or((edge / 2).clamp(0, 720), |s| s.0.twips())
                 .to_string()
         };
+        let header = setup.header_distance.or(setup.edge_distance(true));
+        let footer = setup.footer_distance.or(setup.edge_distance(false));
+        let right = setup.binding == Some(crate::model::Binding::Right);
+        // Of pages that mirror each other Word takes the left margin for the
+        // inner one.
+        let (left, right_margin) = match (right, setup.two_sided) {
+            (true, Some(true)) => (m.right, m.left),
+            _ => (m.left, m.right),
+        };
         x.empty(
             "w:pgMar",
             &[
                 ("w:top", &m.top.to_string()),
-                ("w:right", &m.right.to_string()),
+                ("w:right", &right_margin.to_string()),
                 ("w:bottom", &m.bottom.to_string()),
-                ("w:left", &m.left.to_string()),
-                ("w:header", &distance(setup.header_distance, m.top)),
-                ("w:footer", &distance(setup.footer_distance, m.bottom)),
+                ("w:left", &left.to_string()),
+                ("w:header", &distance(header, m.top)),
+                ("w:footer", &distance(footer, m.bottom)),
                 (
                     "w:gutter",
                     &setup.gutter.map_or(0, |g| g.0.twips()).to_string(),
@@ -1896,7 +1911,14 @@ impl<'a> Body<'a> {
             x.empty("w:titlePg", &[]);
         }
         for name in ["w:textDirection", "w:bidi", "w:rtlGutter", "w:docGrid"] {
-            keep(&mut x, name);
+            match setup.binding {
+                Some(_) if name == "w:rtlGutter" => {
+                    if right {
+                        x.empty(name, &[]);
+                    }
+                }
+                _ => keep(&mut x, name),
+            }
         }
         x.close("w:sectPr");
         x.finish()
@@ -2029,7 +2051,13 @@ impl<'a> Body<'a> {
                     {
                         // A table has no space of its own in Word: a
                         // paragraph of that height stands in for it.
-                        self.space(x, &Space { amount: above });
+                        self.space(
+                            x,
+                            &Space {
+                                amount: above,
+                                weak: false,
+                            },
+                        );
                     }
                     // The label of a table is a bookmark in front of it.
                     if let Some(name) = t
@@ -2614,6 +2642,16 @@ impl<'a> Body<'a> {
     }
 
     fn quote(&mut self, x: &mut Xml, rels: &mut Rels, q: &Quote, cx: &BlockCx) {
+        let cx = &BlockCx {
+            edge: cx.edge.with(q.above, q.below),
+            ..cx.clone()
+        };
+        let mut cx = cx.clone();
+        if cx.text.size.is_none() {
+            // In a note it has the size of that.
+            cx.text.size = cx.note_size;
+        }
+        let cx = &cx;
         let signed = q.attribution.is_some();
         let inner = BlockCx {
             style: Some("Quote".into()),
@@ -2638,7 +2676,9 @@ impl<'a> Body<'a> {
             };
             // The attribution is written from where it stands: headings
             // and figures in its notes are known by their place.
-            run_text(x, "\u{2014} ", &plain, RunExtra::default(), &self.doc.theme);
+            // The dash has the looks from around as well.
+            let dash = crate::adapt::dress(who).map_or_else(|| plain.clone(), |d| plain.merged(d));
+            run_text(x, "\u{2014} ", &dash, RunExtra::default(), &self.doc.theme);
             self.inline(x, rels, &who.0, &plain, None);
             x.close("w:p");
         }
@@ -3123,6 +3163,8 @@ impl<'a> Body<'a> {
             "super" => p.script = Some(Script::Super),
             "smallcaps" => p.smallcaps = Some(true),
             "upper" => p.case = Some(Case::Upper),
+            "lower" => p.case = Some(Case::Lower),
+            "overline" => p.finer.overline = Some(crate::finer::Overline(true)),
             "code" => style = Some("CodeChar"),
             _ => {}
         }
@@ -3223,18 +3265,22 @@ impl<'a> Body<'a> {
                     // document saved by Word does.
                     let props = base.merged(&h.props);
                     let level = h.level.clamp(1, 9);
+                    let last = match h.pick {
+                        crate::tally::RunningPick::Last => " \\l",
+                        _ => "",
+                    };
                     let first = self.toc.iter().find(|e| e.level == level);
                     if h.numbered
                         && (self.heading_pattern.is_some()
                             || self.numbered_styles.contains(&format!("Heading{level}")))
                     {
                         let number = first.and_then(|e| e.number.clone()).unwrap_or_default();
-                        let code = format!("STYLEREF {level} \\n");
+                        let code = format!("STYLEREF {level}{last} \\n");
                         field(x, &code, &number, false, &props, extra, theme);
                         run_text(x, " ", &props, extra, theme);
                     }
                     let title = first.map(|e| e.title.clone()).unwrap_or_default();
-                    let code = format!("STYLEREF {level}");
+                    let code = format!("STYLEREF {level}{last}");
                     field(x, &code, &title, false, &props, extra, theme);
                 }
                 Inl::Ref(r) => self.reference(x, r, base, extra),
@@ -3255,8 +3301,8 @@ impl<'a> Body<'a> {
                     Formulas::new(x, &props, m.font.as_ref(), false, theme).write(&formula.body);
                     Self::said_end(x, said);
                 }
-                Inl::Footnote(n) => self.note(x, n, "footnote"),
-                Inl::Endnote(n) => self.note(x, n, "endnote"),
+                Inl::Footnote(n) => self.note(x, n, "footnote", base),
+                Inl::Endnote(n) => self.note(x, n, "endnote", base),
                 Inl::Comment(c) => self.comment(x, rels, c, base, style),
                 Inl::Change(c) => {
                     let mut inner = Xml::fragment();
@@ -3271,7 +3317,12 @@ impl<'a> Body<'a> {
                                 "<w:t xml:space=\"preserve\">",
                                 "<w:delText xml:space=\"preserve\">",
                             )
-                            .replace("</w:t>", "</w:delText>");
+                            .replace("</w:t>", "</w:delText>")
+                            .replace(
+                                "<w:instrText xml:space=\"preserve\">",
+                                "<w:delInstrText xml:space=\"preserve\">",
+                            )
+                            .replace("</w:instrText>", "</w:delInstrText>");
                     }
                     let id = self.id().to_string();
                     let author = self.signer(c.author.as_deref());
@@ -3719,8 +3770,35 @@ impl<'a> Body<'a> {
         x.close("w:sdtPr").open("w:sdtContent", &[]);
     }
 
+    /// Whether a style, or one it builds on, says how large letters are.
+    fn says_size(&self, name: &str, id: &str) -> bool {
+        let mut next = Some(name);
+        for _ in 0..16 {
+            let Some(style) = next.and_then(|n| self.doc.styles.get(n)) else {
+                break;
+            };
+            if style.props.size.is_some() {
+                return true;
+            }
+            next = style.extends.as_deref();
+        }
+        let root = self.doc.template().and_then(|t| t.styles.as_ref());
+        let Some(root) = root else { return false };
+        let style = root
+            .elements()
+            .find(|e| e.name == "w:style" && e.attr("w:styleId") == Some(id));
+        let looks = style.and_then(|s| s.child("w:rPr"));
+        looks.is_some_and(|r| r.child("w:sz").is_some())
+    }
+
     /// Writes the reference to a note and stores the note itself.
-    fn note(&mut self, x: &mut Xml, note: &crate::model::Note, kind: &'static str) {
+    fn note(
+        &mut self,
+        x: &mut Xml,
+        note: &crate::model::Note,
+        kind: &'static str,
+        around: &TextProps,
+    ) {
         let footnote = kind == "footnote";
         let (ref_style, text_style) = if footnote {
             ("FootnoteReference", "FootnoteText")
@@ -3734,7 +3812,20 @@ impl<'a> Body<'a> {
         };
         let id = (count + 1).to_string();
         x.open("w:r", &[]).open("w:rPr", &[]);
-        x.val("w:rStyle", ref_style).close("w:rPr");
+        x.val("w:rStyle", ref_style);
+        // The number is as large as the text around, unless its style says.
+        let name = if footnote {
+            "footnote_ref"
+        } else {
+            "endnote_ref"
+        };
+        if !self.says_size(name, ref_style)
+            && let Some(size) = around.size
+        {
+            let half = size.0.half_points().clamp(2, 3276);
+            x.val("w:sz", half).val("w:szCs", half);
+        }
+        x.close("w:rPr");
         x.empty(&format!("w:{kind}Reference"), &[("w:id", &id)]);
         x.close("w:r");
 
@@ -3995,11 +4086,14 @@ impl<'a> Body<'a> {
         x.close("pic:blipFill");
         x.open("pic:spPr", &[]);
         let turn = shapes::turn_of(image.rotate).to_string();
-        if turn == "0" {
-            x.open("a:xfrm", &[]);
-        } else {
-            x.open("a:xfrm", &[("rot", &turn)]);
+        let mut attrs = Vec::new();
+        if turn != "0" {
+            attrs.push(("rot", turn.as_str()));
         }
+        if p.mirror {
+            attrs.push(("flipH", "1"));
+        }
+        x.open("a:xfrm", &attrs);
         x.empty(
             "a:off",
             &[("x", &at.x.to_string()), ("y", &at.y.to_string())],
@@ -4014,6 +4108,9 @@ impl<'a> Body<'a> {
         if let Some(line) = line_of(&image.stroke) {
             let tips = [crate::shape::Tip::None; 2];
             shapes::outline(x, Some(line), 1.0, tips, &self.doc.theme);
+        }
+        if let Some(t) = p.tilt {
+            shapes::in_space(x, t);
         }
         x.close("pic:spPr").close("pic:pic");
     }
@@ -4757,17 +4854,20 @@ impl<'a> Body<'a> {
         // shows "Figure 3"; without a number it covers the caption.
         let label_id = label.map(|name| self.bookmark_start(x, &name));
         let mut label_open = label_id;
+        // The number has the looks from around as well.
+        let around = g.caption.as_ref().and_then(crate::adapt::dress);
+        let before = around.map_or_else(|| text.clone(), |d| text.merged(d));
         if let Some(number) = &info.number {
             run_text(
                 x,
                 &format!("{} ", info.supplement),
-                &text,
+                &before,
                 RunExtra::default(),
                 theme,
             );
             let mark = info.number_mark.as_deref();
             let alone = mark.map(|name| self.bookmark_start(x, name));
-            self.counted(x, number, g.outlined, &text, RunExtra::default());
+            self.counted(x, number, g.outlined, &before, RunExtra::default());
             if let Some(id) = alone {
                 Self::bookmark_end(x, id);
             }
@@ -4775,7 +4875,7 @@ impl<'a> Body<'a> {
                 Self::bookmark_end(x, id);
             }
             if g.caption.is_some() {
-                run_text(x, ": ", &text, RunExtra::default(), theme);
+                run_text(x, ": ", &before, RunExtra::default(), theme);
             }
         }
         if let Some(c) = &g.caption {
@@ -4990,7 +5090,11 @@ impl<'a> Body<'a> {
     fn table(&mut self, x: &mut Xml, rels: &mut Rels, t: &Table, cx: &BlockCx) {
         let theme = &self.doc.theme;
         let (grid, ncols) = t.layout();
-        let (mut widths, mut table_width) = column_widths(t, ncols, cx.avail);
+        let avail = match t.role.afloat {
+            Some(a) if a.page => self.section.text,
+            _ => cx.avail,
+        };
+        let (mut widths, mut table_width) = column_widths(t, ncols, avail);
         // What reaches beyond its place is wider, and begins further left.
         let reach = t.role.reach;
         let reaches = reach != (0, 0);
@@ -5023,6 +5127,28 @@ impl<'a> Body<'a> {
             x.val("w:tblStyle", self.styles.id(&s.0));
         } else if !t.role.plain {
             x.val("w:tblStyle", "TableGrid");
+        }
+        if let Some(a) = t.role.afloat {
+            let gap = ((a.clearance.clamp(0.0, 500.0) * 20.0).round() as i32).to_string();
+            let (above, below) = if a.bottom {
+                (gap.as_str(), "0")
+            } else {
+                ("0", gap.as_str())
+            };
+            x.empty(
+                "w:tblpPr",
+                &[
+                    ("w:leftFromText", "0"),
+                    ("w:rightFromText", "0"),
+                    ("w:topFromText", above),
+                    ("w:bottomFromText", below),
+                    ("w:vertAnchor", "margin"),
+                    ("w:horzAnchor", if a.page { "margin" } else { "text" }),
+                    ("w:tblpXSpec", "left"),
+                    ("w:tblpYSpec", if a.bottom { "bottom" } else { "top" }),
+                ],
+            );
+            x.val("w:tblOverlap", "never");
         }
         match table_width {
             Some(w) => x.empty("w:tblW", &[("w:w", &w.to_string()), ("w:type", "dxa")]),
@@ -5276,7 +5402,7 @@ impl<'a> Body<'a> {
                     &[("w:val", &height.to_string()), ("w:hRule", rule)],
                 );
             }
-            if is_header && t.repeat {
+            if is_header && t.repeat.0 {
                 trpr.empty("w:tblHeader", &[]);
             }
             if !trpr.is_empty() {
@@ -5700,6 +5826,33 @@ fn tiny_par(x: &mut Xml) {
     gap_par(x, 1.0);
 }
 
+/// A paragraph without text that is too low to be seen.
+pub(super) fn thin_par(x: &mut Xml) {
+    x.open("w:p", &[]).open("w:pPr", &[]);
+    // Nothing the style of plain text brings shows.
+    x.empty("w:suppressLineNumbers", &[]);
+    x.open("w:pBdr", &[]);
+    for side in ["w:top", "w:left", "w:bottom", "w:right"] {
+        x.empty(side, &[("w:val", "nil")]);
+    }
+    x.close("w:pBdr");
+    x.empty(
+        "w:shd",
+        &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", "auto")],
+    );
+    x.empty(
+        "w:spacing",
+        &[
+            ("w:before", "0"),
+            ("w:after", "0"),
+            ("w:line", "1"),
+            ("w:lineRule", "exact"),
+        ],
+    );
+    x.open("w:rPr", &[]).empty("w:sz", &[("w:val", "2")]);
+    x.close("w:rPr").close("w:pPr").close("w:p");
+}
+
 /// A paragraph without text, this many points high.
 fn gap_par(x: &mut Xml, height: f64) {
     gap_par_with(x, height, false, |_| {});
@@ -5926,6 +6079,128 @@ fn page_number(
     }
 }
 
+/// Writes text with a line over it. Word has no such look, but a field that
+/// draws a line around a text at the sides one names. A field stays in one
+/// line, so every word has its own, with the space after it.
+fn overlined(
+    x: &mut Xml,
+    text: &str,
+    props: &TextProps,
+    extra: RunExtra,
+    theme: &crate::model::Theme,
+) {
+    let mut plain = props.clone();
+    plain.finer.overline = None;
+    // Spaces may be wider than the letters tell.
+    let wider = plain.finer.word_spacing.take().map(|room| {
+        let usual = props.tracking.map_or(0.0, |t| t.0);
+        let mut wide = plain.clone();
+        wide.tracking = Some(Length::pt(usual + room.extra(props.size.map(|s| s.0.0))));
+        wide
+    });
+    let wider = wider.as_ref();
+    for line in text.split_inclusive(['\t', '\n', '\r']) {
+        let words = line.trim_end_matches(['\t', '\n', '\r']);
+        let mut part = String::new();
+        for word in words.split_inclusive(' ') {
+            if part.chars().count() + word.chars().count() > LONGEST_OVERLINED && !part.is_empty() {
+                over_part(x, &part, &plain, wider, extra, theme);
+                part.clear();
+            }
+            part.push_str(word);
+        }
+        over_part(x, &part, &plain, wider, extra, theme);
+        run_text(x, &line[words.len()..], &plain, extra, theme);
+    }
+}
+
+/// How many signs stand under one line at most: such a piece is not broken.
+const LONGEST_OVERLINED: usize = 32;
+
+/// Writes a piece of text in a field that draws a line over it. Comma or
+/// semicolon part what is in the brackets, and which of them it is depends on
+/// the settings of the computer: signs that look the same take their places.
+/// What the field shows in other programs keeps the text as it is.
+fn over_part(
+    x: &mut Xml,
+    text: &str,
+    props: &TextProps,
+    wider: Option<&TextProps>,
+    extra: RunExtra,
+    theme: &crate::model::Theme,
+) {
+    let signs: Vec<char> = text.chars().collect();
+    // A field holds no more than some hundred signs.
+    for part in signs.chunks(100) {
+        let mut code = String::from("EQ \\x \\to(");
+        // Word measures a bracket or a backslash after a backslash wrongly.
+        // Brackets that belong together may stand as they are.
+        let mut open = 0_i32;
+        let paired = part.iter().all(|c| {
+            open += i32::from(*c == '(') - i32::from(*c == ')');
+            open >= 0
+        }) && open == 0;
+        for c in part {
+            match c {
+                '(' if !paired => code.push('\u{2768}'),
+                ')' if !paired => code.push('\u{2769}'),
+                '\\' => code.push('\u{2216}'),
+                ',' => code.push('\u{201a}'),
+                ';' => code.push('\u{37e}'),
+                c => code.push(*c),
+            }
+        }
+        code.push(')');
+        let shown: String = part.iter().collect();
+        let Some(wider) = wider else {
+            field(x, &code, &shown, false, props, extra, theme);
+            continue;
+        };
+        let mark = |x: &mut Xml, kind: &str| {
+            x.open("w:r", &[]);
+            rpr(x, props, extra, theme);
+            x.empty("w:fldChar", &[("w:fldCharType", kind)]);
+            x.close("w:r");
+        };
+        let start = code.len() - code.trim_start_matches("EQ \\x \\to(").len();
+        mark(x, "begin");
+        for (text, name) in [(code.as_str(), "w:instrText"), (shown.as_str(), "w:t")] {
+            let mut rest = text;
+            if name == "w:t" {
+                mark(x, "separate");
+            } else {
+                let (head, tail) = text.split_at(start);
+                code_run(x, name, head, props, extra, theme);
+                rest = tail;
+            }
+            for piece in rest.split_inclusive(' ') {
+                let word = piece.trim_end_matches(' ');
+                code_run(x, name, word, props, extra, theme);
+                code_run(x, name, &piece[word.len()..], wider, extra, theme);
+            }
+        }
+        mark(x, "end");
+    }
+}
+
+/// One run of a field: a piece of its code, or of what it shows.
+fn code_run(
+    x: &mut Xml,
+    name: &str,
+    text: &str,
+    props: &TextProps,
+    extra: RunExtra,
+    theme: &crate::model::Theme,
+) {
+    if text.is_empty() {
+        return;
+    }
+    x.open("w:r", &[]);
+    rpr(x, props, extra, theme);
+    x.leaf(name, &[("xml:space", "preserve")], text);
+    x.close("w:r");
+}
+
 /// Writes text as runs. Line breaks and tabs in the text become the
 /// elements Word has for them.
 pub fn run_text(
@@ -5936,6 +6211,30 @@ pub fn run_text(
     theme: &crate::model::Theme,
 ) {
     if text.is_empty() {
+        return;
+    }
+    if props.case == Some(Case::Lower) {
+        let props = TextProps {
+            case: Some(Case::Normal),
+            ..props.clone()
+        };
+        return run_text(x, &text.to_lowercase(), &props, extra, theme);
+    }
+    if props.finer.overline == Some(crate::finer::Overline(true)) {
+        return overlined(x, text, props, extra, theme);
+    }
+    if let Some(room) = props.finer.word_spacing {
+        let mut plain = props.clone();
+        plain.finer.word_spacing = None;
+        let mut wide = plain.clone();
+        let extra_room = room.extra(props.size.map(|s| s.0.0));
+        let usual = props.tracking.map_or(0.0, |t| t.0);
+        wide.tracking = Some(Length::pt(usual + extra_room));
+        for piece in text.split_inclusive(' ') {
+            let word = piece.trim_end_matches(' ');
+            run_text(x, word, &plain, extra, theme);
+            run_text(x, &piece[word.len()..], &wide, extra, theme);
+        }
         return;
     }
     x.open("w:r", &[]);
@@ -6395,6 +6694,7 @@ fn cover_page(doc: &PageSetup, own: &PageSetup) -> PageSetup {
     page.stroke = own.stroke.clone();
     page.watermark = own.watermark.clone();
     page.background = own.background.clone();
+    page.foreground = own.foreground.clone();
     page
 }
 
@@ -6418,6 +6718,9 @@ fn paper(fill: crate::shape::Fill, setup: &PageSetup) -> Block {
         },
         form: Form::Preset("rect"),
         glue: None,
+        tilt: None,
+        mirror: false,
+        flow: crate::shape::TextFlow::default(),
         mark: None,
         in_line: None,
     };

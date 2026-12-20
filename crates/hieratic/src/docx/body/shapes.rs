@@ -581,8 +581,18 @@ impl Body<'_> {
             }
             Form::Outline(items, corner, own) => {
                 let share = |v: f64| (v.clamp(0.0, 1.0) * 100_000.0).round() as u32;
+                let whole = (!unfilled && spec.fill_rule == shape::FillRule::NonZero)
+                    .then(|| crate::winding::solid(items))
+                    .flatten();
                 dml::Geometry::Custom(
-                    vec![path(items, *corner, *own, !unfilled)],
+                    match whole {
+                        Some(whole) => {
+                            let mut area = path(&whole, *corner, *own, true);
+                            area.stroke = false;
+                            vec![area, path(items, *corner, *own, false)]
+                        }
+                        None => vec![path(items, *corner, *own, !unfilled)],
+                    },
                     curve::holds(items, *corner, *own).map(|(x, y)| (share(x), share(y))),
                 )
             }
@@ -613,6 +623,9 @@ impl Body<'_> {
             };
             shared(x, |w| effects.write(w));
         }
+        if let Some(t) = s.tilt {
+            in_space(x, t);
+        }
         x.close("wps:spPr");
         if !spec.content.0.is_empty() {
             x.open("wps:txbx", &[]).open("w:txbxContent", &[]);
@@ -632,8 +645,22 @@ impl Body<'_> {
             "wps:bodyPr",
             &[
                 ("rot", "0"),
-                ("vert", "horz"),
-                ("wrap", if s.hugs() { "none" } else { "square" }),
+                (
+                    "vert",
+                    match s.flow.lines {
+                        shape::Lines::Level => "horz",
+                        shape::Lines::Down => "vert",
+                        shape::Lines::Up => "vert270",
+                    },
+                ),
+                (
+                    "wrap",
+                    if s.hugs() || s.flow.loose {
+                        "none"
+                    } else {
+                        "square"
+                    },
+                ),
                 ("lIns", &l),
                 ("tIns", &t),
                 ("rIns", &r),
@@ -642,7 +669,14 @@ impl Body<'_> {
                 ("anchorCtr", "0"),
             ],
         );
-        x.empty(if grows { "a:spAutoFit" } else { "a:noAutofit" }, &[]);
+        x.empty(
+            if grows || s.flow.loose {
+                "a:spAutoFit"
+            } else {
+                "a:noAutofit"
+            },
+            &[],
+        );
         x.close("wps:bodyPr");
     }
 
@@ -733,7 +767,15 @@ impl Body<'_> {
         let scale = (shape::MAX_SIDE / w.max(h).max(0.1)).min(1.0);
         let size = (w * scale, h * scale);
         let turn = turn_of(g.spec.rotate);
-        let (room_w, room_h) = room_around(size, turn, group_reach(g));
+        let (room_w, room_h) = room_around(
+            size,
+            turn,
+            if g.stands_for.is_some() {
+                Default::default()
+            } else {
+                group_reach(g)
+            },
+        );
         // Word leads lines anew only in a canvas, and that cannot be turned.
         let canvas = turn == 0 && has_glue(g);
         let before = std::mem::take(&mut self.marks);
@@ -756,7 +798,10 @@ impl Body<'_> {
                 keeps_shape: false,
                 needs: Some(if canvas { "wpc" } else { "wpg" }),
                 hull: None,
-                drop: 0,
+                drop: g
+                    .stands_for
+                    .map_or(0, |d| (d * 2.0).round() as i64)
+                    .clamp(-3168, 3168),
             },
         );
         x.open("a:graphic", &[("xmlns:a", super::A)]);
@@ -971,4 +1016,22 @@ impl Body<'_> {
             }
         }
     }
+}
+
+/// Turns what is drawn in space, seen without any perspective.
+pub(super) fn in_space(x: &mut Xml, t: shape::Tilt) {
+    let turn = |v: f64| ((v.rem_euclid(360.0) * 60_000.0).round() as i64 % 21_600_000).to_string();
+    x.open("a:scene3d", &[]);
+    x.open("a:camera", &[("prst", "orthographicFront")]);
+    x.empty(
+        "a:rot",
+        &[
+            ("lat", &turn(t.lat)),
+            ("lon", &turn(t.lon)),
+            ("rev", &turn(t.rev)),
+        ],
+    );
+    x.close("a:camera");
+    x.empty("a:lightRig", &[("rig", "threePt"), ("dir", "t")]);
+    x.close("a:scene3d");
 }

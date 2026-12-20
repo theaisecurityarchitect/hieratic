@@ -164,6 +164,9 @@ impl Body<'_> {
                 },
                 form: Form::Outline(items, Point::new(0.0, 0.0), (w, h)),
                 glue: None,
+                tilt: None,
+                mirror: false,
+                flow: crate::shape::TextFlow::default(),
                 mark: None,
                 in_line: None,
             })));
@@ -205,6 +208,7 @@ impl Body<'_> {
         };
         let id = self.next_id;
         let group = Group {
+            stands_for: None,
             spec: GroupSpec {
                 elements: Parts(parts),
                 name: Some(format!("Corners {id}")),

@@ -54,8 +54,9 @@ hieratic check minutes.json          # lists what is wrong, writes nothing
 - **Lengths** are numbers (points) or strings with a unit: `"12pt"`,
   `"25mm"`, `"2.5cm"`, `"1in"`, `"96px"`. The largest length is 1584 pt
   (22 inches), which is the largest page Word accepts. `"1.2em"` is a share
-  of the size of the text around, as far as a `size` there or at the document
-  says it, and 11 pt otherwise; Word gets the points.
+  of the size of the text around, as a `size` there, its style, the template
+  or the document says it, and 11 pt otherwise; in a note it is a share of the
+  size of notes. Word gets the points.
 - **Colours** are `"#rgb"`, `"#rrggbb"`, a common name (`"navy"`), a colour of
   the theme (`"accent1"` to `"accent6"`, `"dark1"`, `"light1"`, `"dark2"`,
   `"light2"`, `"hyperlink"`) or `"auto"`, or a function: `"rgb(20, 40, 60)"`,
@@ -173,17 +174,36 @@ table cells, tables, spans and links.
 | `ligatures`, `kerning`, `features` | Joined letters, closer pairs of letters, and features of the font by their tags: `{"ss01": 1}`. Word knows `ss01` to `ss20`, `calt`, `liga`, `clig`, `dlig` and `hlig`. |
 | `font_width` | How wide the letters are drawn, such as `"90%"`. |
 | `text_stroke` | A line around the letters. |
+| `overline` | A line over the text: `true`, or an object with a `stroke`. Word has none of its own, so each word becomes a small formula field that draws one. A bracket without its partner, a comma, a semicolon and a backslash are signs of such fields; there they are drawn with signs that look the same. |
+| `word_spacing` | The width of the spaces between words: a share such as `"150%"`, or a length that is added. |
 | `script` | `"super"` or `"sub"`. `baseline_shift` raises or lowers by a length. |
-| `smallcaps`, `case` | Small capitals; `"case": "upper"` shows capitals whatever was typed. |
+| `smallcaps`, `case` | Small capitals; `"case": "upper"` shows capitals whatever was typed, `"lower"` small letters. Word has no small letters of that kind, so they are written small. |
 | `tracking` | Extra space between letters; negative values tighten. |
-| `lang` | The language, for example `"en-GB"` or `"de-DE"`. Spelling and hyphenation in Word follow it. |
+| `lang` | The language, for example `"en-GB"` or `"de-DE"`. Spelling and hyphenation in Word follow it. The country can also stand apart, as `region`: `"CH"`. |
+| `smart_quotes` | Whether straight quotation marks in the text become those of the language. |
 | `dir` | `"ltr"` or `"rtl"`. Right-to-left paragraphs are aligned and numbered from the right. |
 | `hidden` | Hidden text. |
 
-Some words of text that Medu knows have no counterpart in Word: `overline`,
-`word_spacing`, `costs`, `justification_limits`, `linebreaks`,
-`cjk_latin_spacing`, `overhang`, `variations`, `top_edge` and `bottom_edge`.
-They are passed over, and a warning says so.
+Word breaks lines and sets letters by its own rules. `costs`,
+`justification_limits`, `linebreaks`, `cjk_latin_spacing`, `overhang`,
+`variations`, `top_edge` and `bottom_edge`, which Medu knows, have no
+counterpart there. They are passed over, and a warning says so.
+
+### Looks of what is inside
+
+An element that holds others gives them its looks: a `figure`, `quote`,
+`columns`, `block`, `pad`, `stack`, `list`, `enum`, `terms` or `table`, a
+cell, a note and a shape with text in it take the text properties, and of
+those of paragraphs `align`, `justify`, `first_line_indent`,
+`hanging_indent`, `line_spacing`, `tabs`, `hyphenate`, `widow_control` and
+`line_numbers`.
+
+```json
+{"type": "quote", "italic": true, "justify": true, "content": ["…", {"type": "paragraph", "text": "Upright", "italic": false}]}
+```
+
+What an element says itself goes first. A heading keeps its size and its
+weight, and a formula, a chart and a diagram have looks of their own.
 
 ## Paragraph properties
 
@@ -197,6 +217,7 @@ code blocks.
 | `first_line_indent` | An extra indent of the first line. |
 | `hanging_indent` | An indent of every line but the first. The first line stays at `indent`. |
 | `above`, `below` | The space before and after the paragraph. Set at the document or in the style `normal`, they and `line_spacing` hold for the text and not for the cells of tables, which are set tight. |
+| `leading`, `par_spacing` | The words of Medu for the two above: the gap between two lines (`0.57em` is single spacing), and the space below a paragraph. |
 | `line_spacing` | A factor (`1.5`), an exact length (`"14pt"`), or `{"at_least": "16pt"}`. |
 | `tabs` | Tab stops: `{"at": "8cm", "align": "right", "leader": "dots"}`. Alignments: `left`, `center`, `right`, `decimal`, `bar`. Leaders: `dots`, `dashes`, `line`, `middle_dots`. |
 | `stroke`, `fill`, `inset` | Lines around the paragraph, a background, and the distance between the lines and the text. With `fill` and `inset` the background reaches as far as the `inset` on sides without a line too. The box grows outwards; an equal `indent` and `indent_end` keep it inside the margins. |
@@ -214,16 +235,16 @@ code blocks.
 | Element | Other spellings | Properties of its own |
 | --- | --- | --- |
 | `paragraph` | `par`, `p` | `text`, `style`, `label`, `drop_cap` (see [Large first letters](#large-first-letters)) |
-| `heading` | `h`, `h1` | `text`, `level` (1 to 9), `numbered`, `numbering`, `outlined`, `style`, `label` |
+| `heading` | `h`, `h1` | `text`, `level` (1 to 9), `numbered`, `numbering`, `outlined`, `bookmarked`, `style`, `label` |
 | `list` | `bullets`, `bullet_list` | `items`, `marker` (one, or one for each level), `indent`, `body_indent`, `tight`, `spacing`, text properties |
-| `enum` | `numbered_list`, `ordered_list` | `items`, `numbering`, `start`, `full`, `indent`, `body_indent`, `tight`, `spacing`, text properties |
+| `enum` | `numbered_list`, `ordered_list` | `items`, `numbering`, `start`, `reversed`, `full`, `indent`, `body_indent`, `tight`, `spacing`, text properties |
 | `table` | | see [Tables](#tables) |
 | `grid` | | a table without lines and padding; see [Grids](#grids) |
 | `block` | `box` | a box around blocks; see [Boxes and stacks](#boxes-and-stacks) |
 | `pad` | `padding` | `content`, `padding`, `align`, `above`, `below`, text properties; see [Boxes and stacks](#boxes-and-stacks) |
 | `stack` | | `items`, `dir`, `spacing`, `align`, `above`, `below`, text properties; see [Boxes and stacks](#boxes-and-stacks) |
 | `terms` | `term_list`, `description_list` | see [Lists of terms](#lists-of-terms) |
-| `quote` | `blockquote` | `content`, `attribution`; with `"block": false` a paragraph between quotation marks |
+| `quote` | `blockquote` | `content`, `attribution`, `above`, `below`; `"quotes": true` sets it between quotation marks, and with `"block": false` it is a paragraph between them |
 | `title` | | `text`, `label`; see [Headings](#headings) |
 | `code` | `raw` | see [Code](#code) |
 | `toc` | `outline`, `contents`, `table_of_contents` | `title`, `depth`, `target` |
@@ -237,11 +258,13 @@ code blocks.
 | `line` | | a line or an arrow; see [Lines](#lines) |
 | `group` | | drawings that belong together; see [Groups](#groups) |
 | `equation` | `formula`, `display_math` | see [Formulas](#formulas) |
-| `divider` | `hr`, `rule` | `stroke`, `above`, `below` |
-| `space` | `vspace`, `v` | `amount` |
-| `pagebreak` | `page_break` | `page`, `number`, `to`; see [Pages that change](#pages-that-change) |
-| `columns` | | `content`, `count`, `gutter`, `rule`; see [Pages that change](#pages-that-change) |
-| `colbreak` | `column_break` | |
+| `barcode` | | see [Codes to scan](#codes-to-scan); also an inline element |
+| `place`, `move`, `rotate`, `scale`, `skew`, `hide`, `redact`, `fit`, `choose`, `flush` | | see [Placed, moved and hidden content](#placed-moved-and-hidden-content) |
+| `divider` | `hr`, `rule` | `stroke`, `above`, `below`; or a drawn line with `length`, `angle`, `start`, `end`, as in [Lines](#lines) |
+| `space` | `vspace`, `v` | `amount`; with `"weak": true` it goes away at the beginning and the end, beside a page break and beside larger space |
+| `pagebreak` | `page_break` | `page`, `number`, `to`, `weak`; see [Pages that change](#pages-that-change) |
+| `columns` | | `content`, `count`, `gutter`, `rule`, `above`, `below`; see [Pages that change](#pages-that-change) |
+| `colbreak` | `column_break` | `weak`: nothing happens in a column that is still empty |
 | `section` | | `page`, `content`, `cover` (see [Covers](#covers)); only at the top level of the content, or in a control there |
 
 ### Boxes and stacks
@@ -360,7 +383,8 @@ The [pattern](#numbering-patterns) is read sign by sign: `1`, `a`, `A`, `i`, `I`
 and some others count, everything else is copied. `"1.1"` gives 1, 1.1, 1.1.1; `"§ 1"` gives § 1, § 2 on the
 first level; `"1.a)"` gives 1. and then 1.a). Word does the counting, so the
 numbers stay right when headings are moved in Word. `"numbered": false` leaves
-one heading out, `"outlined": false` keeps it out of the table of contents.
+one heading out, `"outlined": false` keeps it out of the table of contents,
+and `"bookmarked": false` out of the navigation pane.
 
 A heading may also say itself that it is numbered: `{"type": "heading", "text":
 "Results", "numbering": "1.1"}`. Those that say nothing are then left out.
@@ -405,7 +429,9 @@ is the next level, up to nine levels; bulleted and numbered lists can be mixed.
 `numbering` is a [pattern](#numbering-patterns) as for headings: `"1."`, `"a)"`,
 `"(i)"`, `"A."`.
 `start` sets the first number, and an entry may bring its own: `{"number": 7,
-"content": "Seventh"}`; those after it count on. Every `enum` starts counting again, also a
+"content": "Seventh"}`; those after it count on. With `"reversed": true` the numbers count down, from how
+many entries there are or from `start`, which is no smaller; Word has no such lists, so each number is
+fixed and does not change when an entry is added there. Every `enum` starts counting again, also a
 second one in the same entry; with `full` it goes on showing the numbers of the
 entries around it. `spacing`
 sets the space between the entries, `above` and `below` that around the list; text properties such as `size` reach all
@@ -577,6 +603,8 @@ are added or moved in Word, and the lists of figures find it.
 | `gap` | The space between content and caption. |
 | `above`, `below` | The space around the figure. |
 | `outlined` | `false` keeps it out of the lists of figures. It is counted all the same. |
+| `placement` | `"top"` or `"bottom"`: the figure stands there on the page, and the text goes on around it. |
+| `scope`, `clearance` | Whether it then spans its `"column"` (default) or the `"page"`, and the space to the text (1.5em). |
 | `label` | A name for references. |
 
 The caption is kept on the page of its content. A figure without a number
@@ -600,6 +628,11 @@ or a `data:` address with base64 content. Hieratic opens no files and no web
 addresses by itself; a name that was not handed over is an error. PNG, JPEG,
 GIF, BMP, SVG, WebP and TIFF are taken; the kind is told from the content, not
 from the name. A picture used many times is stored once.
+
+A page of a PDF file is a picture too: `{"type": "image", "src": "plan.pdf",
+"page": 3}`. It is drawn by Medu, the sibling for PDF, and stored as a PNG with
+300 dots to the inch, or fewer for a page larger than 16 million dots. What
+cannot be drawn is told as a warning. A file that needs a password is refused.
 
 Word does not show WebP, and TIFF not everywhere, so both are written anew: a
 photo stored as WebP with losses as JPEG, everything else as PNG, the right
@@ -711,12 +744,18 @@ a paragraph it stands in the line, and with `wrap` it floats like a
 | Element | What it is | Properties of its own |
 | --- | --- | --- |
 | `rect` | A rectangle | `width`, `height`, `radius` for round corners |
-| `ellipse` | An ellipse | `width`, `height` |
-| `circle` | A circle | `radius` |
+| `ellipse` | An ellipse | `width`, `height`, or `radius` |
+| `circle` | A circle | `radius`, or `width` |
 | `textbox` | A box of text, without a line around it unless it says so | as `rect` |
 | `shape` | A shape by its name | `shape`, `width`, `height`; `radius` for `"rounded"`; `tip` for a callout: the point `[x, y]` it points at, from its top left corner |
 | `polygon` | Straight sides | `points`, or `sides` (3 to 100, all equal) and `size`; `width`, `height` |
 | `curve` | An outline of your own | `path`, `view`, `width`, `height` |
+
+A `rect` takes an `outset` by which it is larger than its place. Across it needs
+a `width` that is a length; in a line of text it takes that room. An outline
+that crosses itself is filled as a whole; with `"fill_rule": "even_odd"` what is
+enclosed twice stays empty. A point of a polygon or curve is a length or a share of the
+drawing, such as `["50%", 0]`, which then needs a `width` and a `height`.
 
 The names of shapes are `"rounded"`, `"pill"`, `"triangle"`, `"diamond"`,
 `"arrow_right"`, `"arrow_left"`, `"arrow_up"`, `"arrow_down"`, `"chevron"`,
@@ -858,6 +897,83 @@ In a group sizes are lengths. A shape with content needs a `width` and a
 its own. A group also takes `rotate`, `name`, `alt`, `decorative`, `link`,
 `align` and the properties of a floating picture. Groups lie in groups up to
 8 deep.
+
+### Codes to scan
+
+```json
+{"type": "barcode", "value": "https://example.org/pay/42", "width": "3cm"}
+{"type": "barcode", "kind": "ean13", "value": "400638133393"}
+["Order ", {"type": "barcode", "kind": "code128", "value": "PO-2026-0042", "height": "1cm"}]
+```
+
+| Property | Meaning |
+| --- | --- |
+| `value` | What the code says. |
+| `kind` | `"qr"` (default), `"aztec"`, `"datamatrix"` and `"pdf417"` for any text; `"code128"` for letters, digits and simple signs, `"code39"` for capitals, `"itf"` for digits; `"ean13"`, `"ean8"`, `"upca"` and `"itf14"` for the numbers of goods; `"gs1-128"` and `"gs1-datamatrix"` for parts with their identifiers in brackets: `"(01)04012345678901(10)AB1"`. |
+| `level` | How much may be covered or damaged: `"low"`, `"medium"`, `"quartile"`, `"high"`; for `qr`, `aztec` and `pdf417`. |
+| `shape` | `"square"` or `"rectangle"` for a Data Matrix. |
+| `width`, `height` | The size with the free space around. By default large enough to be scanned from close by. |
+| `show_value` | Whether the text stands below the bars. |
+| `quiet` | `false` leaves out the free space around, which scanners need. |
+| `color`, `background` | Dark on light, or scanners fail; a warning says so. |
+| `alt`, `name`, `align`, `above`, `below` | As for a [picture](#pictures). |
+
+A check digit is worked out if it is left out, and checked if it is there. The
+codes are drawings of Word, not pictures, so they stay sharp in any size. Every
+kind was read back from pages of Word with a scanner.
+
+### Placed, moved and hidden content
+
+```json
+{"type": "place", "align": "top right", "dy": "5mm", "content": ["DRAFT"]}
+{"type": "rotate", "angle": -10, "content": [{"type": "paragraph", "text": "PAID", "size": 28, "color": "red"}]}
+["by ", {"type": "redact", "text": "Jane Example", "reason": "Section 7(2)"}]
+{"type": "fit", "width": "8cm", "height": "4cm", "content": ["…"]}
+{"type": "choose", "height": "5cm", "options": [["The long version"], ["Short"]]}
+```
+
+| Element | Meaning |
+| --- | --- |
+| `place` | `content` that takes no room: at the height the text has come to, or with a vertical part in `align`, as in `"bottom right"`, on the page as a whole. `dx` and `dy` move it, `behind` puts it behind the text. With `"float": true` it stands at the top or bottom of the page and the text makes room; `scope` and `clearance` as for a [figure](#figures-and-captions). |
+| `move` | Drawn away from its place by `dx` and `dy`. |
+| `rotate` | Turned clockwise by `angle`, in degrees or as `"0.25turn"`, around `origin` (the centre, or such as `"top left"`). |
+| `scale` | `x` and `y`: shares such as `"150%"`, or the size to reach. Negative ones mirror. |
+| `skew` | Slanted by the angles `ax` and `ay`, each less than 80 degrees. |
+| `hide` | Keeps about its room. |
+| `redact` | Blacked out: `text` in a line, or `content` for blocks, with a `reason` on the bar. `words` or `height` say how large it is, `fill` its colour, and `"shown": true` shows it after all. |
+| `fit` | Made smaller until it fits into `width` and `height`; with `grow` also larger. What does not fit at a tenth of its size stays as it is, with a warning. |
+| `choose` | The first of the `options` that fits into `width` and `height`, or else the last. |
+| `flush` | Nothing: placed content always comes before what follows. |
+
+`rotate`, `scale`, `skew` and `move` keep the room the content has where it
+stands; with `reflow` they take what they cover. They work on text, on whole
+blocks, and on one shape, picture, code or group, which stays what it is, also
+inside each other, up to 8 deep, and in a `place`. The words and lines of a
+drawing grow with it. Where the one drawing says how it stands, with `align`,
+`above`, `wrap` and so on, what is made of it stands there. `scale` with a
+different `x` and `y` changes the form of a box, but not that of its letters.
+Words that were slanted can be slanted once more only by little. Notes keep
+their size, as they stand at the end of the page. What is wrong in a version
+that `choose` does not take, or under a `hide`, is told as well.
+
+What is under `hide` and `redact` is not in the file, also not its names, links
+and descriptions; only its rough size is. The bar of a `redact` and the blanks of
+a `hide` grow in coarse steps, so that their length gives little away. A `hide`
+takes what a `box` takes, and `columns`; sections and the list of works it does
+not take, nor more than some hundred pages.
+
+Hieratic does not lay out pages. How large content is, it works out from tables
+of the widths of letters, so `fit` and `choose` leave some room, and a frame of
+turned text can be a little larger than the text. The room there is, is that of
+the page, the column, the cell or the box it stands in; where Word shares out
+the width of a table by what is in it, all its columns count alike.
+
+Word turns and slants only drawings, so such content stands in a text box, where
+there is no table of contents, no page break and no note. LibreOffice shows the
+text in it without the turn when it is mirrored or slanted, a slanted picture
+only turned, and words that run up or down within a line at the start of it. A
+drawing that reaches beyond its room is made as small as that room there; with
+`reflow` it has the same size in both.
 
 ### Charts
 
@@ -1172,9 +1288,9 @@ after the other. Words from the data belong in a `text`. The other parts have a
 | `strong`, `emph` | `bold`, `b`; `italic`, `em`, `i` | Strong and emphasised text, as the character styles Strong and Emphasis. |
 | `underline`, `strike`, `highlight` | `u`; `strikethrough` | |
 | `sub`, `super` | `subscript`; `superscript`, `sup` | |
-| `smallcaps`, `upper` | `small_caps` | |
+| `smallcaps`, `upper`, `lower`, `overline` | `small_caps` | |
 | `code` | `raw` | Inline code. |
-| `quote` | | `content`, the words of others, between the quotation marks of the language; one inside another gets the inner marks. Text properties are allowed. |
+| `quote` | | `content`, the words of others, between the quotation marks of the language; one inside another gets the inner marks, and `"quotes": false` leaves them out. Text properties are allowed. |
 | `link` | `a`, `hyperlink` | `to`, `text`, `tooltip`. The target starts with `https:`, `http:`, `mailto:` or `tel:`, or is the `label` of an element of this document, with or without `"#"` before it. Anything else is refused. |
 | `linebreak` | `br`, `line_break` | |
 | `tab` | | |
@@ -1192,6 +1308,8 @@ after the other. Words from the data belong in a `text`. The other parts have a
 | `image` | `img`, `picture` | A picture in the line. See [Pictures](#pictures). |
 | `chart` | | A small chart in the line. See [Charts](#charts). |
 | `rect`, `circle`, `shape`, `line`, `group` and the others | | A drawing in the line. See [Shapes and text boxes](#shapes-and-text-boxes). |
+| `barcode` | | A code in the line. See [Codes to scan](#codes-to-scan). |
+| `move`, `rotate`, `scale`, `skew`, `hide`, `redact`, `fit`, `choose` | | See [Placed, moved and hidden content](#placed-moved-and-hidden-content). |
 | `math` | `inline_math` | A formula in the line. See [Formulas](#formulas). |
 | `comment` | | Text with a comment in the margin. See [Comments and tracked changes](#comments-and-tracked-changes). |
 | `inserted`, `deleted` | | Text marked as a tracked change. |
@@ -1249,7 +1367,8 @@ Dates and times take a `format` in Word's own notation, such as
 
 `{"type": "running_heading"}` is a field of its own, for headers and
 footers: the heading the page belongs to, which is the first heading that
-starts on the page, or else the last one before it. `level` chooses the level
+starts on the page, or else the last one before it. `"pick": "last"` takes the
+last heading on the page, and `"before"` the last one before the page begins. `level` chooses the level
 of the headings (1 by default). Where headings are numbered the number
 stands in front; `"numbered": false` leaves it out.
 
@@ -1566,11 +1685,13 @@ takes the place of its own word, and an empty text leaves that out.
 | `grid` | `true` makes a layout grid: no lines and no bold header. |
 | `above`, `below` | The space above and below the table. Word has no such property: the space above is a paragraph of that height, the space below is carried by the paragraph that follows, or by a small one in front of a table, a table of contents or an index. If what follows wants a space above it as well, the larger one counts. |
 | `breakable` | `false` keeps every row on one page. |
+| `row_heights` | The least heights of the rows, with the header rows: one for all, or a list whose last entry holds for all that follow. `"auto"` leaves a row as high as its content. |
 | `style`, `label` | A [table style](#table-styles), and a name for links. |
 | `parts` | Which parts of the style are shown, see there. |
 
 A cell is content, or an object with `content`, `colspan`, `rowspan`, `column`,
-`align`, `valign`, `fill`, `stroke`, `inset` and text properties. Cells that a
+`align`, `valign`, `fill`, `stroke`, `inset`, `breakable` (for the whole row) and
+text properties. Cells that a
 row leaves out are added empty. Tables may stand inside cells.
 
 Rows, places and lines can be set one by one:
@@ -1633,13 +1754,15 @@ first page of the document alone.
 | `landscape` | The page lies on its long side. |
 | `margin` | One length, or an object with `left`, `right`, `top`, `bottom`, `x`, `y`, `rest`. 2.5 cm by default. |
 | `gutter`, `two_sided` | Extra space for binding; mirrored margins for left and right pages. |
+| `binding` | `"right"` for pages bound on that side, as in Arabic and Japanese books. |
 | `columns`, `column_gutter`, `column_rule` | Text columns: how many, or the width of each, such as `["5cm", "1fr"]`; the space between them, and a line between them. |
 | `header`, `footer` | Content at the top and bottom of every page. An empty array removes one in a section. |
 | `first_header`, `first_footer` | For the first page. If only one of the two is given, the other side keeps the usual header or footer; an empty array leaves it empty. |
 | `even_header`, `even_footer` | For even pages. Word switches this on for the whole document; a side that is not given repeats the usual header or footer. |
 | `header_distance`, `footer_distance` | Their distance from the edge of the page. |
+| `header_ascent`, `footer_descent` | Instead: how far the header ends above the text and the footer begins below it, as a length or a share of the margin. Worked out from an estimate of their height. |
 | `numbering`, `number_start`, `number_align` | How pages are numbered (`"1"`, `"i"`, `"I"`, `"a"`, `"A"` and other [counting signs](#numbering-patterns)) and from which number. Without a footer, the page gets one with the page number. A pattern such as `"- 1 -"` sets texts around it there, and `"1 / 1"` adds the number of all pages. |
-| `line_numbers` | `true`, or an object with `every`, `start`, `distance` `restart` (`"page"`, `"section"`, `"never"`) or `count` (`"page"`, `"document"`), and `style` with text properties for the numbers of the whole document. Word writes them as 1, 2, 3 before the text. |
+| `line_numbers` | `true`, or an object with `every`, `start`, `distance` `restart` (`"page"`, `"section"`, `"never"`) or `count` (`"page"`, `"document"`), and `style` with text properties for the numbers of the whole document. Word writes them as 1, 2, 3 before the text, and in the look of the style `normal`: with a `fill` there they cover the words. |
 | `stroke` | A border around the page. |
 | `fill` | The colour of the paper, or any [fill](#fills); one that is more than a colour is a sheet drawn behind the pages. Word shows that of the document on screen; it prints it, and puts it into a PDF, only when "Print background colors and images" is switched on in Word. A section can have another colour: that one is a sheet drawn behind its pages, which is always printed. |
 | `watermark` | What lies behind the text of every page, see below. `false` in a section takes it away there. |
@@ -1730,10 +1853,11 @@ the picture as its `fill`.) Other content, such as paragraphs and tables,
 stands in one box as large as the paper, on top of what is drawn. Notes
 and labels cannot stand there, as in a header.
 
-The background is kept in the headers, like a watermark, and lies behind it. A
-`foreground` as in Medu does not exist: Word draws all that repeats on every
-page behind the text. A single drawing in front of the text has `"wrap":
-"front"`.
+The background is kept in the headers, like a watermark, and lies behind it.
+`foreground` is the same and is drawn after it. It lies above the background,
+and still below the text: Word draws all that repeats on every page behind the
+text, so that a stamp over the words of every page is not possible. A single
+drawing in front of the text has `"wrap": "front"`, or is a [`place`](#placed-moved-and-hidden-content).
 
 ### Covers
 
@@ -2772,6 +2896,7 @@ it ends the protection, see [The document](#the-document).
 | Pieces of an outline | 5 000 |
 | Shapes and lines of text of one diagram; each counts as an element | 10 000 |
 | A side of a drawing | 1584pt (22 inches) |
+| Size of letters; a larger size of a template counts as this where content grows or moves | 1584pt |
 | Groups inside one another | 8 |
 | Files handed over | 1 000 |
 | Sections | 1000 |
@@ -2836,7 +2961,8 @@ the numbers of the pages, text placed at the bottom of a page would have to be
 a table, a watermark under another name could no longer be taken out with the
 command of Word, and a text box that is not fitted would no longer follow its
 text. What can be mended without that is: line numbers count only where they
-should, and a box to tick shows its tick.
+should, a box to tick shows its tick, and the words in groups are there in a
+document that begins with a table, behind a paragraph too low to be seen.
 
 Apple Pages 15.4 opens all examples too, and 23 of 27 have as many pages as
 in Word. Some things are lost there or look different:
@@ -2863,53 +2989,41 @@ in Word. Some things are lost there or look different:
 ## Where the words differ from Medu
 
 Hieratic uses the words of Medu, the PDF sibling, wherever the meaning is the
-same: `paragraph`, `heading`, `list`, `enum`, `table`, `link`, `span`, the
-text properties, `page`, `info`, lengths, colours and lines. A document that
-keeps to these words can be given to both. The differences come from what a
-Word document is:
+same, and takes every property of it. A document for one can be given to the
+other. What Word has no counterpart for has no effect, and a warning says so.
+The differences come from what a Word document is:
 
-- [Data](#data) is the same language: `data`, `let`, `each`, `if`,
-  components, calculating and formats. The region that Medu takes from
-  `region` is part of `lang` here, as in `de-CH`.
-- Headings are numbered through the style `heading` (`"numbering"` there), not
-  heading by heading, because in Word the style counts.
-- The distance between lines is `line_spacing` and the space around a
-  paragraph is `above` and `below`, as in Word; Medu's `leading` and
-  `par_spacing` describe the gaps of a typeset page and have no exact
-  counterpart.
-- The header and footer are placed with `header_distance` and
-  `footer_distance`, measured from the edge of the paper as in Word.
-- Not there, because Word cannot do them as real features: numbers that count
-  down, repeated footer rows of a table, a line over the text, gaps between the
-  cells of a table with a style (a `grid` has them).
-- `rect`, `ellipse`, `circle`, `line`, `polygon` and `curve` say the same in
-  both. Here they can float, turn and carry a name, a shadow or a link.
-  `shape`, `textbox` and `group` are only here.
-- The `height` of a `block` is a length, and so is its `radius`. `box`
-  is another name for it between paragraphs. In a line of text the lines of a
-  `box` all look the same, and one that is `"1fr"` wide is a line to fill in.
-  A `stack` takes shares such as `"1fr"` only between entries side by side. A
-  `repeat` knows the signs Word can repeat.
-- `background` is in both. `foreground` is not here, since Word draws what
-  repeats on every page behind the text.
-- The `form` of a `ref` knows `"number"` and `"text"` besides
-  `"normal"` and `"page"`.
-- An `image` may be BMP, SVG or TIFF here as well. Only here it can float (`wrap`, `x`, `y`), be cut (`crop`), turned and framed.
-- A `diagram` is the same as in Kheru, the sibling for slides.
-- A `chart` says the same in both. Only here are `"bubble"` and `"radar"`,
-  forms combined in one chart, a second axis, trend lines, and the axis may
-  begin elsewhere than at zero (`min`) also for columns.
-- Formulas have the same notation in both. Here they take of
-  the text properties only `font`, `size` and `color`.
-- A `quote` between paragraphs is set apart unless it says `"block": false`.
-  Straight quotation marks stay as they are unless `smart_quotes` is `true` for
-  the document, since texts in Word files are searched and compared.
-- A `footnote` is in both. Here it also takes `text` for a note of one
-  paragraph, and its numbering is set once for the document in `footnotes`.
-- Only here: `index`, `index_entry`, `drop_cap`, the `cover`, `comment`, `inserted`, `deleted`, `control`,
-  `section`, `tab`, `field`, `endnote`, the settings of notes,
-  styles, the theme, headers for first and even pages, line numbers,
-  `watermark`, `protect`, `track_changes`, and `custom` properties.
-- `cite` and `bibliography` say the same in both, and write the same texts. A
-  key that no source has is an error here, not a warning. The `label` of a
-  bibliography needs a title.
+- `medu` and `pdf` at the document are about PDF files: encryption is
+  [here](#passwords) a matter of the command line, and electronic invoices,
+  attachments and the PDF standards have no counterpart.
+- Word lays the pages out, when the file is opened. So page numbers in a table
+  of contents are right only after Word has updated it, and what depends on
+  the room that is left on a page cannot be known: `"1fr"` downwards in a
+  `stack` or as the height of a row.
+- A quotation between paragraphs is set apart unless it says `"block": false`,
+  and straight quotation marks stay unless `smart_quotes` is `true`, since texts
+  in Word files are searched and compared.
+- Headings are counted by their style, notes by a setting of the document
+  (`footnotes`, `endnotes`). `numbering` at a single heading counts for all that
+  have one; at a single note it has no effect.
+- The numbers of pages and notes are those Word can write: no Greek letters,
+  for example. Headings, lists, captions and counters take all
+  [patterns](#numbering-patterns).
+- A `footer` of a table stands at its end; Word repeats only the rows at the
+  top of a table, also not headings between the rows.
+- `foreground` lies above the background and below the text.
+- A `repeat` fills the line with one of the signs Word can repeat.
+- `extent`, `offset`, `evade` and `background` of lines at text have no effect:
+  Word sets the place of such lines.
+- Gradients are drawn in shapes, letters and the paper; cells of tables and
+  shading behind paragraphs have one colour.
+- In a form Word has no radio buttons that know of each other, no passwords and no
+  check whether a place was filled in.
+- Formulas take `font`, `size` and `color` of the text properties.
+
+Only here are: `shape`, `textbox`, `group`, `index`, `index_entry`,
+`drop_cap`, the `cover`, `comment`, `inserted`, `deleted`, `control`,
+`section`, `tab`, `field`, `endnote`, styles, the theme, headers for first and
+even pages, `protect`, `track_changes`, `custom` properties, pictures that
+float (`wrap`, `x`, `y`) or are cut (`crop`), and charts with several forms and
+a second axis.

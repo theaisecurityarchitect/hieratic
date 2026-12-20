@@ -17,18 +17,18 @@ serde_json = { version = "1", default-features = false, features = ["std"] }
 # Placeholders, calculating, formats and tables as text: the same words as in
 # the siblings. Pinned to one commit of Medu, taken from the copy on this
 # machine.
-medu-template = { version = "0.0.1", git = "file://~/Projekte/medu", rev = "db6932fe751d4d8476307e0f9d703b5dcf4434d6" }
+medu-template = { version = "0.0.1", git = "file://~/Projekte/medu", rev = "a78406f71346e91212e091aafeb87adc8a02fe8f" }
 serde = { version = "1", default-features = false, features = ["std"] }
 # DEFLATE for the ZIP container, in pure Rust.
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 # The shared layer of the sibling project Kheru, of which only the charts are
 # used here. Pinned to one commit, taken from the copy on this machine.
-kheru-ooxml = { version = "0.0.1", git = "file://~/Projekte/kheru", rev = "d5efc76bd43a0e695b54102c13d52a48a449cc4c" }
+kheru-ooxml = { version = "0.0.1", git = "file://~/Projekte/kheru", rev = "325dc8a1464415906bcc6690f77a3084192dbb9c" }
 # Reads and lays out diagrams; the sibling project for Mermaid. Pinned to one
 # commit, taken from the copy on this machine. The font for formulas, 1.3 MB,
 # is left out; Liberation Sans (SIL Open Font License 1.1, 0.8 MB) is part of
 # it, to measure text with.
-iteru = { version = "0.0.1", git = "file://~/Projekte/iteru", rev = "a2e4f49635ff985d081f2a1bce72bb82ae4f95dd", default-features = false }
+iteru = { version = "0.0.1", git = "file://~/Projekte/iteru", rev = "20ebc8834608197e4139344ce3d5099a0d54268e", default-features = false }
 # Reads the outlines of letters, also of PostScript and variable fonts, so that
 # they can be written as the plain TrueType fonts Word embeds. Pure Rust, no
 # unsafe code; its base, `read-fonts`, is here already through Iteru.
@@ -47,6 +47,14 @@ png = { version = "0.18", default-features = false }
 zune-jpeg = { version = "0.5", default-features = false }
 # SHA-512 in pure Rust, for the password that ends a protection.
 sha2 = { version = "0.11", default-features = false }
+# Draws pages of PDF files, with all the limits that takes; the sibling project
+# for PDF itself, from the same commit as its templates. Pure Rust.
+medu = { version = "0.0.1", git = "file://~/Projekte/medu", rev = "a78406f71346e91212e091aafeb87adc8a02fe8f", default-features = false, features = ["pdf-pages"], optional = true }
+
+[features]
+default = ["pdf-pages"]
+# Pages of PDF files as pictures.
+pdf-pages = ["dep:medu"]
 
 [lints]
 workspace = true

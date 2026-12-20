@@ -11,3 +11,17 @@ into a document:
   crates/iteru/fonts/LICENSE-LiberationFonts.txt.
 
 What else Iteru builds on is said in its own NOTICE.
+
+Pages of PDF files are turned into pictures by Medu, the sister project for
+PDF. This can be switched off (feature `pdf-pages`). With it the program also
+contains:
+
+- the reader hayro (Apache-2.0 or MIT), with fonts from PDFium for files that
+  bring none (Copyright 2014 PDFium Authors and Foxit Software Inc., BSD
+  licence) and tables of letters from Adobe (BSD licence). The licences are in
+  Medu in crates/medu/fonts/LICENSE-FoxitFonts.txt and LICENSE-AdobeCMaps.txt.
+- a colour profile for CMYK from the Compact ICC Profiles by Clinton Ingram
+  (CC0 1.0).
+
+None of the fonts of Medu itself are in the program. What else Medu builds on
+is said in its own NOTICE.

@@ -252,12 +252,12 @@
    {"type": "rect", "x": "4cm", "y": 0, "width": "2cm", "height": "2cm", "fill": "accent2"}
  ]}]}
 
-# span strong emph underline strike highlight sub super smallcaps upper
+# span strong emph underline overline strike highlight sub super smallcaps upper lower
 {"hieratic": 1,
  "content": [
-   [{"type": "strong", "text": "bold"}, " ", {"type": "emph", "text": "italic"}, " ", {"type": "underline", "text": "underlined"}, " ",
+   [{"type": "strong", "text": "bold"}, " ", {"type": "emph", "text": "italic"}, " ", {"type": "underline", "text": "underlined"}, " ", {"type": "overline", "text": "AB"}, " ",
     {"type": "strike", "text": "struck out"}, " ", {"type": "highlight", "text": "marked"}, " ", {"type": "smallcaps", "text": "small capitals"}, " ",
-    {"type": "upper", "text": "capitals"}, " H", {"type": "sub", "text": "2"}, "O, m", {"type": "super", "text": "2"}, ", ",
+    {"type": "upper", "text": "capitals"}, " ", {"type": "lower", "text": "SMALL"}, " H", {"type": "sub", "text": "2"}, "O, m", {"type": "super", "text": "2"}, ", ",
     {"type": "span", "color": "accent1", "size": 14, "text": "with a look of its own"}]
  ]}
 
@@ -315,3 +315,34 @@
 {"hieratic": 1,
  "content": [["Press ", {"type": "box", "stroke": "0.5pt", "inset": 2, "radius": 3, "content": "Ctrl+C"}, "."],
    ["Name: ", {"type": "box", "width": "1fr", "stroke": {"bottom": "0.5pt"}}]]}
+
+# barcode
+{"hieratic": 1,
+ "content": [{"type": "barcode", "kind": "qr", "value": "https://example.org/pay/42", "width": "3cm"},
+   {"type": "barcode", "kind": "ean13", "value": "400638133393"}]}
+
+# place
+{"hieratic": 1,
+ "content": [{"type": "place", "align": "top right", "dy": 6, "content": [{"type": "paragraph", "color": "gray", "text": "DRAFT"}]},
+   "The text runs as if the note were not there."]}
+
+# move flush
+{"hieratic": 1,
+ "content": [["H", {"type": "move", "dy": 2, "content": "2"}, "O"],
+   {"type": "flush"}]}
+
+# rotate scale skew
+{"hieratic": 1,
+ "content": [{"type": "rotate", "angle": -8, "content": [{"type": "paragraph", "size": 24, "bold": true, "color": "red", "text": "PAID"}]},
+   {"type": "scale", "x": "150%", "content": ["One and a half times as large"]},
+   {"type": "skew", "ax": -12, "content": ["Slanted"]}]}
+
+# hide redact
+{"hieratic": 1,
+ "content": [["The witness, ", {"type": "redact", "text": "Jane Example", "reason": "Section 7(2)"}, ", signed."],
+   ["Answer: ", {"type": "hide", "content": "forty-two"}, "."]]}
+
+# fit choose
+{"hieratic": 1,
+ "content": [{"type": "fit", "width": "6cm", "height": "2cm", "content": ["A text that gets smaller until it fits into its box, however long it is."]},
+   {"type": "choose", "height": "2cm", "options": [["The long version with all its words."], ["Short."]]}]}

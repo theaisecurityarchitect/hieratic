@@ -286,6 +286,9 @@ impl Numbering {
             // other; each one starts its numbered levels afresh.
             let def = &self.abstracts[i];
             let from = def.of.map_or(0, |(_, depth)| depth);
+            // Word shows no marks of a level that only begins anew beside one
+            // the list brings itself, so it brings both.
+            let brings = def.of.is_some() && def.levels.iter().any(Option::is_some);
             for (l, shared) in unique[*shape].0.iter().enumerate() {
                 let own = def.of.and(def.levels[l].as_ref());
                 let level = own.unwrap_or(shared);
@@ -306,7 +309,7 @@ impl Numbering {
                 if let Some(start) = start {
                     x.val("w:startOverride", start);
                 }
-                if let Some(level) = own {
+                if let Some(level) = own.or(brings.then_some(shared)) {
                     write_level(&mut x, l, level, theme);
                 }
                 x.close("w:lvlOverride");

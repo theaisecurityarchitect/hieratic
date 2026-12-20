@@ -403,7 +403,7 @@ fn what_is_wrong_with_a_control_is_said() {
         "there twice",
     );
     refused(
-        r#"[{"type": "control", "kind": "choice", "options": [{"value": "a"}]}]"#,
+        r#"[{"type": "control", "kind": "choice", "options": [{"label": "a"}]}]"#,
         "needs a \"text\"",
     );
     refused(

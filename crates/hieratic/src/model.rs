@@ -495,6 +495,8 @@ keyword! {
         Normal = "normal" | "none",
         /// All capitals.
         Upper = "upper" | "uppercase" | "caps",
+        /// All small letters. Word has no such look, so the text itself is written that way.
+        Lower = "lower" | "lowercase",
     }
 }
 
@@ -862,6 +864,11 @@ impl Inline {
                     Inl::Text(t) => out.push_str(t),
                     Inl::Cite(c) => cite(Aside::Cited(c), out),
                     Inl::Counter(c) if !c.hidden => cite(Aside::Counter(c), out),
+                    Inl::Span(s) if s.kind == "lower" || s.props.case == Some(Case::Lower) => {
+                        let mut inner = String::new();
+                        walk(&s.text.0, &mut inner, cite);
+                        out.push_str(&inner.to_lowercase());
+                    }
                     Inl::Span(s) => walk(&s.text.0, out, cite),
                     Inl::Link(l) => walk(&l.text.0, out, cite),
                     Inl::Comment(c) => walk(&c.text.0, out, cite),
@@ -908,12 +915,14 @@ pub const SPAN_KINDS: &[(&str, &str)] = &[
     ("super", "Raised text."),
     ("smallcaps", "Text in small capitals."),
     ("upper", "Text in capitals."),
+    ("lower", "Text in small letters."),
+    ("overline", "Text with a line over it."),
     ("code", "A piece of code within a line."),
 ];
 
 object! {
     /// Text with its own look. The element names strong, emph, underline,
-    /// strike, highlight, sub, super, smallcaps, upper and code are spans
+    /// strike, highlight, sub, super, smallcaps, upper, lower, overline and code are spans
     /// with a preset look.
     pub struct Span {
         /// The text.
@@ -1697,6 +1706,8 @@ object! {
         pub level: u8 = 1,
         /// Whether the number of the heading is shown with it, when headings are numbered.
         pub numbered: bool = true,
+        /// Which heading: the "first" on the page or else the last before it, the "last" up to the end of the page, or the last one "before" the page, which is shown without its number.
+        pub pick: crate::tally::RunningPick = crate::tally::RunningPick::First,
     }
     flatten(props: TextProps)
 }
@@ -1811,6 +1822,10 @@ object! {
         pub content: Content,
         /// The note as one paragraph of text, in place of "content".
         pub text: Option<Inline>,
+        /// Without effect in Word: "footnotes" and "endnotes" of the document say how all notes are numbered.
+        pub numbering: Option<String>,
+        /// Without effect in Word: "restart" in "footnotes" says where the numbers start anew.
+        pub within: Option<Within>,
     }
 }
 
@@ -2110,10 +2125,12 @@ impl Floating {
 }
 
 object! {
-    /// A picture: PNG, JPEG, GIF, BMP, SVG, WebP or TIFF.
+    /// A picture: PNG, JPEG, GIF, BMP, SVG, WebP or TIFF, or a page of a PDF file.
     pub struct Image {
         /// The name of a file handed over by the caller, or a `data:` address with base64 content. Hieratic opens no files and no web addresses on its own.
         pub src: String,
+        /// The page of a PDF file that is shown, counted from 1. By default the first. It becomes a PNG.
+        pub page: Option<u32>,
         /// The width: a length, or a share of the width available such as "50%". By default the picture's own, at most the width available.
         pub width: Option<Width>,
         /// The height. By default it follows from the width.
@@ -2163,6 +2180,10 @@ pub struct Picture {
     pub info: crate::picture::Info,
     /// For an SVG: the bitmap for programs that cannot show it.
     pub fallback: Option<(std::sync::Arc<[u8]>, crate::picture::Info)>,
+    /// How it is turned in space, if it is slanted or mirrored.
+    pub tilt: Option<crate::shape::Tilt>,
+    /// Whether left and right change places.
+    pub mirror: bool,
 }
 
 /// The width and the height of a picture in points, and what is cut off at
@@ -2300,6 +2321,30 @@ fn find_picture(src: &str, cx: &mut Cx) -> Option<(std::sync::Arc<[u8]>, crate::
     }
 }
 
+/// Stands between the name of a file and the page of it that is meant.
+const PAGE_OF: &str = "\0page ";
+
+/// What a picture is looked up by: the name of its file, and its page.
+pub(crate) fn page_of(src: &str, page: Option<u32>) -> std::borrow::Cow<'_, str> {
+    match page {
+        Some(page) if !src.contains(PAGE_OF) => format!("{src}{PAGE_OF}{page}").into(),
+        _ => src.into(),
+    }
+}
+
+/// Says what was left out of a page of a PDF file.
+fn tell_notes(notes: Vec<String>, out: &mut Vec<crate::decode::Problem>) {
+    for message in notes {
+        if out.len() < 20 {
+            out.push(crate::decode::Problem {
+                path: String::new(),
+                message,
+                hint: None,
+            });
+        }
+    }
+}
+
 /// Says what a picture lost on its way into the document.
 fn tell_lost(name: &str, lost: &[&str], out: &mut Vec<crate::decode::Problem>) {
     if !lost.is_empty() && out.len() < 20 {
@@ -2322,6 +2367,12 @@ pub(crate) fn look_up_picture(
     help: bool,
 ) -> Result<crate::decode::Found, (String, Option<String>)> {
     use crate::picture;
+    // The same name with a page is another picture.
+    let whole = src;
+    let (src, page) = match src.split_once(PAGE_OF) {
+        Some((src, page)) => (src, page.parse().ok()),
+        None => (src, None),
+    };
     let (max_bytes, max_side) = (pictures.max_bytes, pictures.max_side);
     let too_large = |n: usize| format!("the picture has {n} bytes; the limit is {max_bytes}");
     if src
@@ -2333,19 +2384,22 @@ pub(crate) fn look_up_picture(
             return Err((too_large(src.len() / 4 * 3), None));
         }
         // The same address used again is not read again.
-        if let Some(Ok(found)) = pictures.known.get(src) {
+        if let Some(Ok(found)) = pictures.known.get(whole) {
             return Ok(found.clone());
         }
         let found = picture::data_address(src).and_then(|data| {
             if data.len() > max_bytes {
                 return Err(too_large(data.len()));
             }
+            let (data, notes) =
+                crate::pdfpage::drawn(&data, page, &mut pictures.dots, pictures.until)?;
+            tell_notes(notes, &mut pictures.mended);
             let ready = picture::ready(&data, max_side, &mut pictures.dots)?;
             tell_lost("the picture", &ready.lost, &mut pictures.mended);
             Ok((std::sync::Arc::<[u8]>::from(ready.data), ready.info))
         });
         if found.is_ok() && pictures.known.len() < picture::MAX_FILES {
-            pictures.known.insert(src.to_owned(), found.clone());
+            pictures.known.insert(whole.to_owned(), found.clone());
         }
         return found.map_err(|e| (e, None));
     }
@@ -2359,12 +2413,21 @@ pub(crate) fn look_up_picture(
             Some("hand the picture over under a name (--file on the command line, Files in the library) and write that name here, or use a \"data:\" address".into()),
         ));
     }
-    let found = match pictures.known.get(src) {
+    let found = match pictures.known.get(whole) {
         Some(found) => found.clone(),
         None => {
             let found = match pictures.files.get(src) {
                 None => Err(String::new()),
                 Some(data) if data.len() > max_bytes => Err(too_large(data.len())),
+                Some(data) if crate::pdfpage::is_pdf(data) => {
+                    let dots = &mut pictures.dots;
+                    let drawn = crate::pdfpage::drawn(data, page, dots, pictures.until);
+                    drawn.and_then(|(png, notes)| {
+                        tell_notes(notes, &mut pictures.mended);
+                        let ready = picture::ready(&png, max_side, &mut pictures.dots)?;
+                        Ok((ready.data.into_owned().into(), ready.info))
+                    })
+                }
                 Some(data) => picture::ready(data, max_side, &mut pictures.dots).map(|ready| {
                     let name = format!("the picture \"{}\"", shorten(src));
                     tell_lost(&name, &ready.lost, &mut pictures.mended);
@@ -2378,7 +2441,7 @@ pub(crate) fn look_up_picture(
             // Names come from the document: remember only as many as there
             // can be files, so that a flood of wrong names stores nothing.
             if found.is_ok() || pictures.known.len() < picture::MAX_FILES {
-                pictures.known.insert(src.to_owned(), found.clone());
+                pictures.known.insert(whole.to_owned(), found.clone());
             }
             found
         }
@@ -2420,9 +2483,24 @@ pub(crate) fn decode_image(
     if !count_picture(cx) {
         return None;
     }
+    if image.page.is_some()
+        && let Some(file) = cx.pictures.files.get(&image.src)
+        && !crate::pdfpage::is_pdf(file)
+    {
+        image.page = None;
+        cx.key("page", |cx| {
+            cx.warn(
+                "has no effect: this picture is no PDF file and has no pages",
+                None,
+            );
+        });
+    }
     let mut ok = true;
     let before = cx.problem_count();
     crate::shape::check_stroke(&image.stroke, cx);
+    if cx.grown != 1.0 {
+        crate::shape::thicken(&mut image.stroke, "image", &None, cx.grown);
+    }
     crate::shape::check_name(image.name.as_deref(), cx);
     if cx.in_group > 0 && matches!(image.width, Some(Width::Ratio(_))) {
         cx.key("width", |cx| {
@@ -2520,7 +2598,9 @@ pub(crate) fn decode_image(
     }
     // A picture without a name was reported already.
     let found = if map.get("src").is_some_and(Value::is_string) {
-        cx.key("src", |cx| find_picture(&image.src, cx))
+        cx.key("src", |cx| {
+            find_picture(&page_of(&image.src, image.page), cx)
+        })
     } else {
         None
     };
@@ -2575,6 +2655,8 @@ pub(crate) fn decode_image(
             data,
             info,
             fallback,
+            tilt: None,
+            mirror: false,
         },
         par,
     ))
@@ -3025,13 +3107,22 @@ fn tag_of(map: &Map<String, Value>, aliases: &[(&str, &str)], cx: &mut Cx) -> Op
 fn drawn_schemas(defs: &mut Defs, options: &mut Vec<Value>) {
     for (tag, doc) in crate::shape::SHAPE_ELEMENTS {
         let body = crate::shape::shape_schema(tag, defs);
-        options.push(element_schema(tag, doc, body));
+        options.push(holding_schema(tag, doc, body, defs));
     }
     options.push(element_schema(
         "group",
         "Shapes, lines and pictures that Word moves and sizes as one.",
         crate::shape::group_schema(defs),
     ));
+    options.push(element_schema(
+        "barcode",
+        "A QR code or bar code.",
+        crate::codes::Barcode::schema(defs),
+    ));
+    for (tag, doc) in crate::moved::ELEMENTS {
+        let body = crate::moved::schema_of(tag, defs);
+        options.push(element_schema(tag, doc, body));
+    }
 }
 
 /// Whether an element is only text with a look.
@@ -3043,10 +3134,34 @@ fn is_inline_tag(tag: &str) -> bool {
     SPAN_KINDS.iter().any(|(k, _)| *k == tag)
         || INLINE_ONLY.iter().any(|(k, _)| *k == tag)
         || crate::shape::is_drawn(tag)
+        || crate::moved::is_moved(tag)
 }
 
 fn is_block_tag(tag: &str) -> bool {
-    BLOCK_ELEMENTS.iter().any(|(k, _)| *k == tag) || crate::shape::is_drawn(tag)
+    BLOCK_ELEMENTS.iter().any(|(k, _)| *k == tag)
+        || crate::shape::is_drawn(tag)
+        || crate::moved::is_moved(tag)
+}
+
+/// The usual name of an element, with other spellings resolved.
+pub(crate) fn usual_tag(map: &Map<String, Value>) -> String {
+    let t = normal_tag(map.get("type").and_then(Value::as_str).unwrap_or_default());
+    // A "block" in a line is a box, which is the same here.
+    BLOCK_ALIASES
+        .iter()
+        .chain(INLINE_ALIASES.iter().filter(|(a, _)| *a != "block"))
+        .find(|(a, _)| *a == t)
+        .map_or(t, |(_, to)| (*to).to_owned())
+}
+
+/// Whether there is an element of this name.
+pub(crate) fn is_element(tag: &str) -> bool {
+    is_inline_tag(tag) || is_block_tag(tag) || tag == "barcode"
+}
+
+/// Whether an element is only a piece of text.
+pub(crate) fn is_text(map: &Map<String, Value>) -> bool {
+    is_inline_only(&json!({ "type": map.get("type") }))
 }
 
 fn unknown_element(tag: &str, inline: bool, cx: &mut Cx) {
@@ -3060,14 +3175,15 @@ fn unknown_element(tag: &str, inline: bool, cx: &mut Cx) {
         }
     }
     names.extend(crate::shape::SHAPE_ELEMENTS.iter().map(|(k, _)| *k));
-    names.push("group");
+    names.extend(["group", "barcode"]);
+    names.extend(crate::moved::ELEMENTS.iter().map(|(t, _)| *t));
     let hint = suggest(tag, &names);
     cx.key("type", |cx| {
         cx.error(format!("there is no element \"{}\"", shorten(tag)), hint);
     });
 }
 
-fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
+pub(crate) fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
     let tag = tag_of(map, INLINE_ALIASES, cx)?;
     if !cx.count_element() {
         return None;
@@ -3076,7 +3192,11 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
     if !crate::track::allowed(&tag, span, cx) {
         return None;
     }
-    crate::quoting::apart(&tag, cx, |cx| decode_inline_tag(&tag, map, cx))
+    crate::quoting::apart(&tag, cx, |cx| {
+        // A quotation in a line is only words in it.
+        let looks = if tag == "quote" { "span" } else { &tag };
+        crate::adapt::around(looks, map, cx, |cx| decode_inline_tag(&tag, map, cx))
+    })
 }
 
 object! {
@@ -3145,6 +3265,9 @@ fn code_in_line(map: &Map<String, Value>, cx: &mut Cx) -> Inl {
 
 /// Reads an element in a line, by its name.
 fn decode_inline_tag(tag: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
+    if let Some(by) = crate::moved::enlarged_by(map) {
+        return crate::moved::enlarged(map, by, cx, true).map(|(n, _)| n);
+    }
     match tag {
         "quote" => crate::quoting::quote(map, cx),
         "code" if map.contains_key("language") || map.contains_key("tab") => {
@@ -3214,6 +3337,15 @@ fn decode_inline_tag(tag: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option
                     cx.error("headings have the levels 1 to 9", None);
                 });
             }
+            if h.pick == crate::tally::RunningPick::Before && cx.headings_before.contains(&h.level)
+            {
+                return Some(Inl::Running(Box::new(crate::tally::Running {
+                    name: crate::tally::heading_mark(h.level),
+                    pick: h.pick,
+                    prefix: None,
+                    props: h.props,
+                })));
+            }
             Some(Inl::RunningHeading(Box::new(h)))
         }
         "counter" => crate::tally::Counter::read(map, cx).map(|c| Inl::Counter(Box::new(c))),
@@ -3266,7 +3398,25 @@ fn decode_inline_tag(tag: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option
             crate::diagram::decode_diagram(map, cx, false).map(|(d, _)| Inl::Diagram(Box::new(d)))
         }
         "group" => crate::shape::decode_group(map, cx, false).map(|(g, _)| Inl::Group(Box::new(g))),
+        "barcode" => crate::codes::decode(map, cx, false).map(|(g, _)| Inl::Group(Box::new(g))),
         "box" => crate::inline_box::decode(map, cx),
+        "place" | "flush" => {
+            cx.error_hint(
+                format!("\"{tag}\" stands between paragraphs, not in a line"),
+                "make it an entry of the content of its own",
+            );
+            None
+        }
+        moved if crate::moved::is_moved(moved) => {
+            match crate::moved::decode(moved, map, cx, true)? {
+                crate::moved::Made::Inline(n) => Some(*n),
+                crate::moved::Made::Block(b) => match *b {
+                    Block::Par(p) => p.text.0.into_iter().next(),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
         shape if crate::shape::is_drawn(shape) => {
             crate::shape::decode_shape(shape, map, cx, false).map(|(s, _)| Inl::Shape(Box::new(s)))
         }
@@ -3386,6 +3536,28 @@ const MARGIN_KEYS: &[&str] = &[
     "/page/background/",
 ];
 
+/// Reads the text of a note.
+fn read_note(map: &Map<String, Value>, cx: &mut Cx) -> Note {
+    let mut note: Note = decode_map(map, cx, &["type", "text"]);
+    if let Some(text) = map.get("text") {
+        if map.contains_key("content") {
+            cx.key("text", |cx| {
+                cx.error(
+                    "a note has \"text\" or \"content\", not both",
+                    Some("remove one of them".into()),
+                );
+            });
+        } else if let Some(inline) = cx.key("text", |cx| Inline::decode(text, cx)) {
+            let par = crate::adapt::paragraph(cx);
+            note.content = Content(vec![Block::Par(Par {
+                text: inline,
+                ..par
+            })]);
+        }
+    }
+    note
+}
+
 fn decode_note(map: &Map<String, Value>, cx: &mut Cx) -> Option<Note> {
     if cx.in_note {
         cx.error(
@@ -3411,20 +3583,24 @@ fn decode_note(map: &Map<String, Value>, cx: &mut Cx) -> Option<Note> {
     let end = map.get("type").and_then(Value::as_str) == Some("endnote");
     cx.note_events.push(crate::literature::Event::Note(end));
     cx.in_note = true;
-    let mut note: Note = decode_map(map, cx, &["type", "text"]);
-    if let Some(text) = map.get("text") {
-        if map.contains_key("content") {
-            cx.key("text", |cx| {
-                cx.error(
-                    "a note has \"text\" or \"content\", not both",
-                    Some("remove one of them".into()),
+    let style = if end { "endnote" } else { "footnote" };
+    let note = crate::adapt::in_note(style, cx, |cx| read_note(map, cx));
+    cx.in_note = false;
+    for (key, given, hint) in [
+        ("numbering", note.numbering.is_some(), "numbering"),
+        ("within", note.within.is_some(), "restart"),
+    ] {
+        if given {
+            cx.key(key, |cx| {
+                cx.warn(
+                    "has no effect: Word numbers all notes of a section in one way",
+                    Some(format!(
+                        "say it once for the document, with \"{hint}\" in \"footnotes\" or \"endnotes\""
+                    )),
                 );
             });
-        } else if let Some(inline) = cx.key("text", |cx| Inline::decode(text, cx)) {
-            note.content = Content(vec![par_of(inline)]);
         }
     }
-    cx.in_note = false;
     let blank = |b: &Block| matches!(b, Block::Par(p) if p.text.0.iter().all(|i| matches!(i, Inl::Text(t) if t.trim().is_empty())));
     if note.content.0.iter().all(blank) {
         cx.error(
@@ -3469,9 +3645,13 @@ fn decode_inline_into(v: &Value, cx: &mut Cx, out: &mut Vec<Inl>) {
 
 impl Decode for Inline {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
-        Some(Self(crate::quoting::whole(cx, |cx, out| {
+        // The looks from around belong to the paragraph, not to its pieces.
+        let handed = std::mem::take(&mut cx.handed);
+        let out = crate::quoting::whole(cx, |cx, out| {
             decode_inline_into(v, cx, out);
-        })))
+        });
+        cx.handed = handed;
+        Some(Self(out))
     }
 
     fn schema(defs: &mut Defs) -> Value {
@@ -3509,7 +3689,7 @@ impl Decode for Inline {
                     "control" => Control::schema(defs),
                     _ => Empty::schema(defs),
                 };
-                options.push(element_schema(kind, doc, body));
+                options.push(holding_schema(kind, doc, body, defs));
             }
             drawn_schemas(defs, &mut options);
             options.push(json!({ "type": "array", "items": { "$ref": "#/$defs/Inline" } }));
@@ -3529,6 +3709,19 @@ fn element_schema(tag: &str, doc: &str, body: Value) -> Value {
         "properties": { "type": { "const": tag } },
         "required": ["type"]
     })
+}
+
+/// The schema of an element, with the looks that go on from it to what is in
+/// it.
+fn holding_schema(tag: &str, doc: &str, body: Value, defs: &mut Defs) -> Value {
+    let mut one = element_schema(tag, doc, body);
+    if crate::adapt::gives(tag)
+        && let handed = crate::adapt::handed_schema(defs)
+        && let Some(all) = one["allOf"].as_array_mut()
+    {
+        all.push(handed);
+    }
+    one
 }
 
 object! {
@@ -3821,6 +4014,8 @@ object! {
         pub numbering: Option<String>,
         /// Whether the heading appears in the table of contents.
         pub outlined: bool = true,
+        /// Whether the heading appears in the navigation pane of Word, and in the bookmarks of a PDF made from the file.
+        pub bookmarked: bool = true,
         /// A name by which the heading can be referred to.
         pub label: Option<Label>,
         /// A paragraph style in place of the heading style of the level.
@@ -3882,6 +4077,8 @@ object! {
         pub style: Option<ListStyleRef>,
         /// The number of the first entry; 1 by default, or what the list style says.
         pub start: Option<u32>,
+        /// Whether the numbers count down. They begin with how many entries there are, or with "start".
+        pub reversed: bool,
         /// Whether an entry shows the numbers of the levels above it, as in 2.1.
         pub full: bool,
         /// How far the numbers are indented.
@@ -3906,6 +4103,13 @@ pub struct Entries {
     items: Vec<Item>,
     /// The numbers, by the place of the entry.
     pub numbers: BTreeMap<usize, u32>,
+}
+
+impl Entries {
+    /// The entries, to be changed.
+    pub(crate) fn all_mut(&mut self) -> &mut [Item] {
+        &mut self.items
+    }
 }
 
 impl std::ops::Deref for Entries {
@@ -4025,12 +4229,44 @@ object! {
         pub gap: Option<Size>,
         /// Whether the figure appears in lists of figures.
         pub outlined: bool = true,
+        /// Where it stands if the text goes on around it: at the "top" or the "bottom" of the page. By default it stands in the text.
+        pub placement: Option<Placement>,
+        /// What it spans then: its "column", or the "page" with all its columns.
+        pub scope: crate::moved::Scope,
+        /// The space to the text then, 1.5em by default.
+        pub clearance: Option<Size>,
         /// The space above.
         pub above: Option<Size>,
         /// The space below.
         pub below: Option<Size>,
     }
     required(content)
+}
+
+keyword! {
+    /// Where a figure stands that the text goes around.
+    pub enum Placement {
+        /// At the top of the page, as Word cannot choose.
+        Auto = "auto",
+        /// At the top of the page.
+        Top = "top",
+        /// At the bottom of the page.
+        Bottom = "bottom",
+        /// In the text.
+        None = "none",
+    }
+}
+
+keyword! {
+    /// On which side pages are bound.
+    pub enum Binding {
+        /// At the left.
+        Auto = "auto",
+        /// At the left.
+        Left = "left",
+        /// At the right.
+        Right = "right",
+    }
 }
 
 object! {
@@ -4519,6 +4755,12 @@ object! {
         pub attribution: Option<Inline>,
         /// Whether it is set apart, as a quotation between paragraphs is here anyway. With false it is a paragraph between quotation marks.
         pub block: bool = true,
+        /// Whether the quotation marks of the language stand around it. By default not.
+        pub quotes: Option<bool>,
+        /// The space above.
+        pub above: Option<Size>,
+        /// The space below.
+        pub below: Option<Size>,
     }
 }
 
@@ -4623,7 +4865,7 @@ object! {
 }
 
 object! {
-    /// A horizontal line across the text.
+    /// A horizontal line across the text. With "length", "angle", "start" or "end" it is drawn as a "line".
     pub struct Divider {
         /// The line.
         pub stroke: Stroke,
@@ -4635,10 +4877,20 @@ object! {
 }
 
 object! {
+    /// Ends a column: the text goes on in the next one.
+    pub struct ColumnBreak {
+        /// Whether the break does nothing in a column that is still empty.
+        pub weak: bool,
+    }
+}
+
+object! {
     /// Vertical space.
     pub struct Space {
         /// How much.
         pub amount: Size = Size(Length::pt(12.0)),
+        /// Whether the space goes away at the start and the end of the content, beside a page break, and beside larger space.
+        pub weak: bool,
     }
 }
 
@@ -4699,8 +4951,26 @@ object! {
         pub valign: Option<VAlign>,
         /// The distance from the edge of the cell to its content.
         pub inset: Option<Sides<Size>>,
+        /// Whether the cell may continue on the next page. In Word its whole row stays together then.
+        pub breakable: Option<bool>,
+        /// What the cell is a heading of. Without effect in Word: there header rows name columns, and "header_columns" name rows.
+        pub heads: Option<Heads>,
     }
     flatten(props: TextProps)
+}
+
+keyword! {
+    /// What a cell is a heading of.
+    pub enum Heads {
+        /// Nothing.
+        None = "none",
+        /// Its column.
+        Column = "column",
+        /// Its row.
+        Row = "row",
+        /// Both.
+        Both = "both",
+    }
 }
 
 /// A cell written in JSON: its content, or an object with "content" and
@@ -4714,28 +4984,31 @@ impl CellSpec {
         if !cx.count_element() {
             return None;
         }
-        if let Value::Object(map) = v {
-            let is_cell = match map.get("type") {
-                Some(Value::String(t)) => t == "cell",
-                Some(_) => false,
-                None => true,
-            };
-            if is_cell {
-                let cell: Cell = decode_map(map, cx, &["type"]);
-                if cell.colspan == 0 || usize::from(cell.colspan) > MAX_COLUMNS {
-                    cx.key("colspan", |cx| {
-                        cx.error(format!("a cell spans 1 to {MAX_COLUMNS} columns"), None);
-                    });
-                    return None;
-                }
-                if cell.rowspan == 0 {
-                    cx.key("rowspan", |cx| {
-                        cx.error("a cell spans at least 1 row", None)
-                    });
-                    return None;
-                }
-                return Some(Self(cell));
+        if let Value::Object(map) = v
+            && is_cell(map)
+        {
+            let cell: Cell = decode_map(map, cx, &["type"]);
+            if cell.colspan == 0 || usize::from(cell.colspan) > MAX_COLUMNS {
+                cx.key("colspan", |cx| {
+                    cx.error(format!("a cell spans 1 to {MAX_COLUMNS} columns"), None);
+                });
+                return None;
             }
+            if cell.rowspan == 0 {
+                cx.key("rowspan", |cx| {
+                    cx.error("a cell spans at least 1 row", None)
+                });
+                return None;
+            }
+            if cell.heads.is_some() {
+                cx.key("heads", |cx| {
+                        cx.warn(
+                            "has no effect: Word reads out the header rows as names of columns, and no single cell",
+                            Some("put the names of the columns into \"header\", and say with \"header_columns\" how many columns name their rows".into()),
+                        );
+                    });
+            }
+            return Some(Self(cell));
         }
         Content::decode(v, cx).map(|content| {
             Self(Cell {
@@ -4746,10 +5019,23 @@ impl CellSpec {
     }
 }
 
+/// Whether an object where a cell stands is one, and not an element in it.
+fn is_cell(map: &Map<String, Value>) -> bool {
+    match map.get("type") {
+        Some(Value::String(t)) => t == "cell",
+        Some(_) => false,
+        None => true,
+    }
+}
+
 impl Decode for CellSpec {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         let around = std::mem::replace(&mut cx.in_cell, true);
-        let cell = Self::read(v, cx);
+        let map = v.as_object().filter(|m| is_cell(m));
+        let cell = crate::room::in_cell(map, cx, |cx| match map {
+            Some(map) => crate::adapt::around("cell", map, cx, |cx| Self::read(v, cx)),
+            None => Self::read(v, cx),
+        });
         cx.in_cell = around;
         cell
     }
@@ -4792,6 +5078,7 @@ impl Decode for RowSpec {
         if !cx.count_element() {
             return None;
         }
+        cx.grid.turn();
         match v {
             Value::Array(_) => Vec::<CellSpec>::decode(v, cx).map(|cells| {
                 Self(Row {
@@ -4809,7 +5096,7 @@ impl Decode for RowSpec {
                     // What stands in the row goes or comes with it.
                     cx.in_tracked = crate::track::row_kind(change);
                 }
-                let row = decode_map(map, cx, &["type"]);
+                let row = crate::adapt::in_row(map, cx, |cx| decode_map(map, cx, &["type"]));
                 cx.in_tracked = around;
                 Some(Self(row))
             }
@@ -4944,8 +5231,10 @@ object! {
         pub header_columns: Option<u8>,
         /// Lines at single places: [{"under": 1, "from": 2, "stroke": "0.5pt"}].
         pub rules: Vec<crate::rows::Rule>,
-        /// Whether the header rows are repeated on every page.
-        pub repeat: bool = true,
+        /// Whether the header rows are repeated on every page: true or false, or "header". Word does not repeat a footer.
+        pub repeat: crate::rows::HeaderRepeat = crate::rows::HeaderRepeat(true),
+        /// The least height of each row, header rows first: an array of lengths and "auto", or one for all. The last one counts for all rows after it.
+        pub row_heights: crate::rows::RowHeights,
         /// The lines. Thin grey lines by default.
         pub stroke: Option<TableStroke>,
         /// The background of the cells.
@@ -5913,6 +6202,7 @@ fn decode_behind(tag: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl
         "group" => {
             crate::shape::decode_group(&map, cx, false).map(|(g, _)| Inl::Group(Box::new(g)))
         }
+        "barcode" => crate::codes::decode(&map, cx, false).map(|(g, _)| Inl::Group(Box::new(g))),
         _ => crate::shape::decode_shape(tag, &map, cx, false).map(|(s, _)| Inl::Shape(Box::new(s))),
     }
 }
@@ -5975,6 +6265,14 @@ object! {
         pub watermark: Option<Watermark>,
         /// What is drawn behind every page, the whole paper at hand: shapes, pictures and groups, placed with "x" and "y" from the top left corner of the paper, and text. An empty array removes it.
         pub background: Option<Layer>,
+        /// The same as "background", drawn after it. Word keeps the text of the page above everything that repeats on every page.
+        pub foreground: Option<Layer>,
+        /// On which side the pages are bound: "left", "right", or "auto", which is left. With "right" the gutter lies there; of pages that mirror each other the first is bound there.
+        pub binding: Option<Binding>,
+        /// How far above the text the header ends, in place of "header_distance": a length or a share of the margin.
+        pub header_ascent: Option<Width>,
+        /// How far below the text the footer begins, in place of "footer_distance".
+        pub footer_descent: Option<Width>,
         /// Where the section starts. Only for sections.
         pub start: Option<SectionStart>,
         /// The section of the template, counted from 1, whose page setup, headers and footers are used. The last one by default. Only with "template".
@@ -6016,6 +6314,10 @@ impl PageSetup {
             fill,
             watermark,
             background,
+            foreground,
+            binding,
+            header_ascent,
+            footer_descent,
             start,
             template_section
         );
@@ -6083,6 +6385,28 @@ impl PageSetup {
             right: m.right.0.twips(),
             bottom: m.bottom.0.twips(),
         }
+    }
+
+    /// How far from the edge of the paper the header or the footer stands that
+    /// keeps its distance from the text.
+    pub(crate) fn edge_distance(&self, header: bool) -> Option<Size> {
+        let m = self.margin.unwrap_or_else(Self::usual_margin);
+        let (room, away, content) = if header {
+            (m.top.0.0, self.header_ascent?, &self.header)
+        } else {
+            (m.bottom.0.0, self.footer_descent?, &self.footer)
+        };
+        let away = match away {
+            Width::Fixed(l) => l.0,
+            Width::Ratio(r) => r * room,
+            _ => return None,
+        };
+        let width = f64::from(self.text_width()) / 20.0;
+        let high = content
+            .as_ref()
+            .map_or(0.0, |c| crate::shape::content_height(&c.0, width))
+            .max(13.8);
+        Some(Size(Length::pt((room - away - high).max(0.0))))
     }
 
     /// The width of the text area in twips.
@@ -6304,6 +6628,14 @@ fn check_was(was: &mut Option<crate::track::ParWas>, cx: &mut Cx) {
     }
 }
 
+/// A paragraph of one element, with the looks from around.
+fn dressed_par(n: Inl, cx: &mut Cx) -> Block {
+    Block::Par(Par {
+        text: Inline(vec![n]),
+        ..crate::adapt::paragraph(cx)
+    })
+}
+
 fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
     let tag = tag_of(map, BLOCK_ALIASES, cx)?;
     let in_line = match tag.as_str() {
@@ -6318,7 +6650,8 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             .find(|(a, _)| *a == tag)
             .map_or(tag.as_str(), |(_, to)| *to);
         if is_inline_tag(inline_tag) {
-            return decode_inline_object(map, cx).map(|n| par_of(Inline(vec![n])));
+            let n = decode_inline_object(map, cx)?;
+            return Some(dressed_par(n, cx));
         }
         unknown_element(&tag, false, cx);
         return None;
@@ -6367,402 +6700,629 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         );
         return None;
     }
-    let skip = &["type"];
-    Some(match tag.as_str() {
-        "paragraph" => {
-            let mut p: Par = decode_map(map, cx, skip);
-            check_par_props(&p.par, cx);
-            check_was(&mut p.was, cx);
-            check_drop_cap(&p, cx);
-            if let Some(label) = &p.label
-                && refers_to(&p.text.0, &label.0)
-            {
-                cx.key("text", own_reference);
-            }
-            take_marks(&mut p.text, cx);
-            Block::Par(p)
-        }
+    let words = tag == "quote" && map.get("block") == Some(&Value::Bool(false));
+    let looks = if words { "span" } else { &tag };
+    crate::adapt::around(looks, map, cx, |cx| {
+        crate::room::within(&tag, map, cx, |cx| decode_block_tag(&tag, map, cx))
+    })
+}
+
+/// Reads an element that stands where it may.
+fn decode_block_tag(tag: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    if let Some(by) = crate::moved::enlarged_by(map) {
+        return read_larger(map, by, cx);
+    }
+    // Each kind has a function of its own: what they all need for themselves
+    // would otherwise lie on the stack once more with every nested element.
+    match tag {
+        "paragraph" => read_paragraph(map, cx),
         "mark" => {
             let m = crate::tally::Mark::read(map, cx)?;
             cx.marks.push(Inl::Mark(Box::new(m)));
-            return None;
+            None
         }
-        "heading" => {
-            let mut h: Heading = decode_map(map, cx, skip);
-            check_was(&mut h.was, cx);
-            if !(1..=9).contains(&h.level) {
-                cx.key("level", |cx| {
-                    cx.error("the level of a heading is a number from 1 to 9", None);
-                });
-                return None;
-            }
-            check_par_props(&h.par, cx);
-            match h.numbering.as_deref() {
-                Some("none") => h.numbered = false,
-                Some(pattern) => {
-                    if let Err(msg) = crate::numbering::Pattern::parse(pattern) {
-                        cx.key("numbering", |cx| {
-                            cx.error_hint(msg, "write a pattern such as \"1.1\" or \"1.a)\"");
-                        });
-                    } else if cx.template.is_some() || cx.in_change {
-                        cx.key("numbering", |cx| {
-                            cx.warn("has no effect: the file that is there says how headings are numbered", None);
-                        });
-                    }
-                }
-                None if cx.headings_count => h.numbered = false,
-                None => {}
-            }
-            if let Some(label) = &h.label
-                && refers_to(&h.text.0, &label.0)
-            {
-                cx.key("text", own_reference);
-            }
-            // A table of contents and a header repeat the text with all that
-            // is in it. The paragraph that follows is on the same page.
-            let mut kept = Vec::new();
-            for item in std::mem::take(&mut h.text.0) {
-                match item {
-                    Inl::Mark(_) => cx.marks.push(item),
-                    other => kept.push(other),
-                }
-            }
-            h.text.0 = kept;
-            Block::Heading(h)
-        }
-        "list" => {
-            let l: List = decode_map(map, cx, skip);
-            if l.style.is_some() {
-                given_by_style(
-                    &[
-                        ("marker", !l.marker.0.is_empty()),
-                        ("indent", l.indent.is_some()),
-                        ("body_indent", l.body_indent.is_some()),
-                    ],
-                    cx,
-                );
-            }
-            if l.marker.0.len() > MAX_LIST_LEVELS {
-                cx.key("marker", |cx| {
-                    cx.error(format!("a list has at most {MAX_LIST_LEVELS} levels"), None);
-                });
-            }
-            for (i, m) in l.marker.0.iter().enumerate() {
-                if m.chars().count() > 8 || m.chars().any(char::is_control) {
-                    cx.key("marker", |cx| {
-                        cx.index(i, |cx| cx.error("a bullet has at most 8 characters", None));
-                    });
-                }
-            }
-            no_drop_cap(&l.items, cx);
-            Block::List(l)
-        }
-        "enum" => {
-            let e: Enum = decode_map(map, cx, skip);
-            if e.style.is_some() {
-                given_by_style(
-                    &[
-                        ("numbering", e.numbering.is_some()),
-                        ("full", e.full),
-                        ("indent", e.indent.is_some()),
-                        ("body_indent", e.body_indent.is_some()),
-                    ],
-                    cx,
-                );
-            }
-            if let Some(Err(msg)) = e.numbering.as_deref().map(crate::numbering::Pattern::parse) {
-                cx.key("numbering", |cx| {
-                    cx.error_hint(
-                        msg,
-                        "write a pattern such as \"1.\", \"a)\", \"(i)\" or \"1.1\"",
-                    );
-                });
-            }
-            if e.start.is_some_and(|s| s > 32767) {
-                cx.key("start", |cx| {
-                    cx.error("a list starts at 32767 at most", None)
-                });
-            }
-            no_drop_cap(&e.items, cx);
-            Block::Enum(e)
-        }
+        "heading" => read_heading(map, cx),
+        "list" => read_list(map, cx),
+        "enum" => read_enum(map, cx),
         "block" if map.get("fill").is_some_and(crate::arrange::is_blend) => {
-            crate::arrange::blended(map, cx)?
+            crate::arrange::blended(map, cx)
         }
-        "block" => Block::Table(Box::new(crate::arrange::boxed(map, cx))),
-        "pad" => Block::Table(Box::new(crate::arrange::pad(map, cx))),
-        "stack" => Block::Table(Box::new(crate::arrange::stack(map, cx)?)),
-        "terms" => Block::Terms(Box::new(crate::arrange::terms(map, cx)?)),
-        "table" | "grid" => {
-            let before = cx.problem_count();
-            let mut t: Table = decode_map(map, cx, skip);
-            if tag == "grid" {
-                t.grid = true;
-                t.role.plain = t.style.is_none();
-            }
-            t.settle_rows(cx);
-            t.check(cx);
-            if cx.problem_count() == before {
-                t.settle_places(cx);
-            }
-            if cx.problem_count() == before {
-                t.settle_gutters(cx);
-            }
-            if let Some(bind) = t.repeated().and_then(|r| r.bind.as_ref()) {
-                let inner = format!("{}/rows/", cx.pointer());
-                let mut parts = t.row_parts();
-                parts.truncate(t.rows.len() - t.role.footer);
-                cx.binds.repeat(bind, inner, parts);
-            }
-            Block::Table(Box::new(t))
-        }
-        "pagebreak" => {
-            return crate::turns::page_break(map, cx);
-        }
-        "columns" => return crate::turns::columns(map, cx),
-        "title" => title(map, cx),
+        "block" => read_framed(map, cx),
+        "pad" => read_pad(map, cx),
+        "stack" => read_stack(map, cx),
+        "terms" => read_terms(map, cx),
+        "table" | "grid" => read_table(tag, map, cx),
+        "pagebreak" => crate::turns::page_break(map, cx),
+        "columns" => crate::turns::columns(map, cx),
+        "title" => Some(title(map, cx)),
         "colbreak" => {
-            decode_map::<Empty>(map, cx, skip);
-            Block::Colbreak
+            decode_map::<ColumnBreak>(map, cx, &["type"]);
+            Some(Block::Colbreak)
         }
-        "section" => {
-            // Sections are entries of the content of the document itself.
-            let path = cx.pointer();
-            let Some((first, true)) = holder(&path, cx) else {
-                cx.error(
-                    "a section stands at the top level of the content, or in a control there",
-                    Some("move it out of the element it is in".into()),
-                );
-                return None;
-            };
-            cx.holders.insert(path.clone(), false);
-            cx.section_places.push(path);
-            cx.sections += 1;
-            if cx.sections > MAX_SECTIONS {
-                if cx.sections == MAX_SECTIONS + 1 {
-                    cx.error(
-                        format!("a document has at most {MAX_SECTIONS} sections"),
+        "section" => read_section(map, cx),
+        "bibliography" => read_bibliography(map, cx),
+        "index" => read_index(map, cx),
+        "toc" => read_toc(map, cx),
+        "quote" if map.get("block") == Some(&Value::Bool(false)) => read_words_quoted(map, cx),
+        "quote" => read_quote(map, cx),
+        "code" => read_code(map, cx),
+        "divider"
+            if ["length", "angle", "start", "end"]
+                .iter()
+                .any(|k| map.contains_key(*k)) =>
+        {
+            read_divider_line(map, cx)
+        }
+        "divider" => read_divider(map, cx),
+        "space" => read_space(map, cx),
+        "figure" => read_figure(map, cx),
+        "image" => read_image(map, cx),
+        "diagram" => read_diagram(map, cx),
+        "chart" => read_chart(map, cx),
+        "group" | "barcode" => read_group(tag, map, cx),
+        moved if crate::moved::is_moved(moved) => read_moved(moved, map, cx),
+        shape if crate::shape::is_drawn(shape) => read_shape(shape, map, cx),
+        "equation" => read_equation(map, cx),
+        "inserted" | "deleted" => {
+            let change = crate::track::decode_block_change(map, tag == "deleted", cx)?;
+            Some(Block::Change(Box::new(change)))
+        }
+        "control" => {
+            let control = crate::control::decode_block_control(map, cx)?;
+            Some(Block::Control(Box::new(control)))
+        }
+        _ => None,
+    }
+}
+
+/// Reads a drawing that is enlarged as a whole.
+fn read_larger(map: &Map<String, Value>, by: f64, cx: &mut Cx) -> Option<Block> {
+    let (n, par) = crate::moved::enlarged(map, by, cx, false)?;
+    Some(Block::Par(Par {
+        text: Inline(vec![n]),
+        par,
+        ..Par::default()
+    }))
+}
+
+/// Reads a block with a frame or a ground.
+fn read_framed(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    Some(Block::Table(Box::new(crate::arrange::boxed(map, cx))))
+}
+
+/// Reads content with room around it.
+fn read_pad(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    Some(Block::Table(Box::new(crate::arrange::pad(map, cx))))
+}
+
+/// Reads content that stands side by side or one below the other.
+fn read_stack(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    Some(Block::Table(Box::new(crate::arrange::stack(map, cx)?)))
+}
+
+/// Reads a list of terms.
+fn read_terms(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    Some(Block::Terms(Box::new(crate::arrange::terms(map, cx)?)))
+}
+
+/// Reads a quotation that stays in the line.
+fn read_words_quoted(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let n = crate::quoting::quote(map, cx)?;
+    Some(dressed_par(n, cx))
+}
+
+/// Reads program code.
+fn read_code(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let c: Code = decode_map(map, cx, &["type"]);
+    check_par_props(&c.par, cx);
+    c.check(cx);
+    Some(Block::Code(c))
+}
+
+/// Reads free space.
+fn read_space(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    Some(Block::Space(decode_map(map, cx, &["type"])))
+}
+
+/// Reads a paragraph.
+fn read_paragraph(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let skip = &["type"];
+    let mut p: Par = decode_map(map, cx, skip);
+    check_par_props(&p.par, cx);
+    check_was(&mut p.was, cx);
+    check_drop_cap(&p, cx);
+    if let Some(label) = &p.label
+        && refers_to(&p.text.0, &label.0)
+    {
+        cx.key("text", own_reference);
+    }
+    take_marks(&mut p.text, cx);
+    Some(Block::Par(p))
+}
+
+/// Reads a heading.
+fn read_heading(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let skip = &["type"];
+    let mut h: Heading = decode_map(map, cx, skip);
+    check_was(&mut h.was, cx);
+    if !(1..=9).contains(&h.level) {
+        cx.key("level", |cx| {
+            cx.error("the level of a heading is a number from 1 to 9", None);
+        });
+        return None;
+    }
+    check_par_props(&h.par, cx);
+    if !h.bookmarked {
+        // One level below the deepest is that of plain text.
+        h.par.outline_level = Some(10);
+    }
+    match h.numbering.as_deref() {
+        Some("none") => h.numbered = false,
+        Some(pattern) => {
+            if let Err(msg) = crate::numbering::Pattern::parse(pattern) {
+                cx.key("numbering", |cx| {
+                    cx.error_hint(msg, "write a pattern such as \"1.1\" or \"1.a)\"");
+                });
+            } else if cx.template.is_some() || cx.in_change {
+                cx.key("numbering", |cx| {
+                    cx.warn(
+                        "has no effect: the file that is there says how headings are numbered",
                         None,
                     );
-                }
-                return None;
+                });
             }
-            let s: Section = decode_map(map, cx, skip);
-            cx.key("page", |cx| s.page.check_partial(cx));
-            if cx.in_change {
-                cx.key("page", |cx| s.page.check_in_file(cx));
-            }
-            if s.cover && !first {
-                cx.key("cover", |cx| {
+        }
+        None if cx.headings_count => h.numbered = false,
+        None => {}
+    }
+    if let Some(label) = &h.label
+        && refers_to(&h.text.0, &label.0)
+    {
+        cx.key("text", own_reference);
+    }
+    // A table of contents and a header repeat the text with all that
+    // is in it. The paragraph that follows is on the same page.
+    let mut kept = Vec::new();
+    for item in std::mem::take(&mut h.text.0) {
+        match item {
+            Inl::Mark(_) => cx.marks.push(item),
+            other => kept.push(other),
+        }
+    }
+    h.text.0 = kept;
+    let words = h.text.plain();
+    if cx.headings_before.contains(&h.level)
+        && !words.trim().is_empty()
+        && !(cx.in_shape || cx.in_note || in_margin(cx))
+    {
+        let mark = crate::tally::Mark::of_heading(h.level, &words, cx);
+        cx.marks.push(Inl::Mark(Box::new(mark)));
+    }
+    Some(Block::Heading(h))
+}
+
+/// Reads a list with bullets.
+fn read_list(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let skip = &["type", crate::rough::QUOTED];
+    let l: List = decode_map(map, cx, skip);
+    if l.style.is_some() {
+        given_by_style(
+            &[
+                ("marker", !l.marker.0.is_empty()),
+                ("indent", l.indent.is_some()),
+                ("body_indent", l.body_indent.is_some()),
+            ],
+            cx,
+        );
+    }
+    if l.marker.0.len() > MAX_LIST_LEVELS {
+        cx.key("marker", |cx| {
+            cx.error(format!("a list has at most {MAX_LIST_LEVELS} levels"), None);
+        });
+    }
+    for (i, m) in l.marker.0.iter().enumerate() {
+        if m.chars().count() > 8 || m.chars().any(char::is_control) {
+            cx.key("marker", |cx| {
+                cx.index(i, |cx| cx.error("a bullet has at most 8 characters", None));
+            });
+        }
+    }
+    no_drop_cap(&l.items, cx);
+    Some(Block::List(l))
+}
+
+/// Reads a numbered list.
+fn read_enum(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let skip = &["type", crate::rough::QUOTED];
+    let mut e: Enum = decode_map(map, cx, skip);
+    if e.reversed {
+        let count = e.items.len().min(32_767) as u32;
+        let mut next = e.start.unwrap_or(count);
+        for i in 0..e.items.len() {
+            if next == 0 && !e.items.numbers.contains_key(&i) {
+                cx.key("start", |cx| {
                     cx.error_hint(
-                        "only the first entry of the content can be the cover",
-                        "move the section to the front, or remove \"cover\"",
+                        "a reversed list cannot count down so far",
+                        "start higher, or leave \"start\" out to begin with how many entries there are",
                     );
                 });
+                break;
             }
-            Block::Section(Box::new(s))
+            let n = *e.items.numbers.entry(i).or_insert(next);
+            next = n.saturating_sub(1);
         }
-        "bibliography" => {
-            let path = cx.pointer();
-            if holder(&path, cx).is_none() {
-                cx.error(
-                    "a bibliography stands in the content of the document, of a section, or of a control there",
-                    Some("move it out of the element it is in".into()),
-                );
-                return None;
-            }
-            if cx.bibliography.is_some() {
-                cx.error(
-                    "a document has one bibliography",
-                    Some("put all sources into the first one".into()),
-                );
-                return None;
-            }
-            cx.bibliography = Some(path);
-            let spec: crate::literature::Bibliography = decode_map(map, cx, skip);
-            if !(1..=9).contains(&spec.level) {
-                cx.key("level", |cx| {
-                    cx.error("the level of a heading is a number from 1 to 9", None);
-                });
-            }
-            Block::Bibliography(Box::new(crate::literature::BibliographyBlock {
-                spec,
-                title: None,
-            }))
+    }
+    if e.style.is_some() {
+        given_by_style(
+            &[
+                ("numbering", e.numbering.is_some()),
+                ("full", e.full),
+                ("indent", e.indent.is_some()),
+                ("body_indent", e.body_indent.is_some()),
+            ],
+            cx,
+        );
+    }
+    if let Some(Err(msg)) = e.numbering.as_deref().map(crate::numbering::Pattern::parse) {
+        cx.key("numbering", |cx| {
+            cx.error_hint(
+                msg,
+                "write a pattern such as \"1.\", \"a)\", \"(i)\" or \"1.1\"",
+            );
+        });
+    }
+    if e.start.is_some_and(|s| s > 32767) {
+        cx.key("start", |cx| {
+            cx.error("a list starts at 32767 at most", None)
+        });
+    }
+    no_drop_cap(&e.items, cx);
+    Some(Block::Enum(e))
+}
+
+/// Reads a table or a grid.
+fn read_table(tag: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let skip = &["type"];
+    let before = cx.problem_count();
+    let mut t: Table = decode_map(map, cx, skip);
+    if tag == "grid" {
+        t.grid = true;
+        t.role.plain = t.style.is_none();
+    }
+    t.settle_rows(cx);
+    t.check(cx);
+    if cx.problem_count() == before {
+        t.settle_places(cx);
+    }
+    if cx.problem_count() == before {
+        t.settle_gutters(cx);
+    }
+    if let Some(bind) = t.repeated().and_then(|r| r.bind.as_ref()) {
+        let inner = format!("{}/rows/", cx.pointer());
+        let mut parts = t.row_parts();
+        parts.truncate(t.rows.len() - t.role.footer);
+        cx.binds.repeat(bind, inner, parts);
+    }
+    Some(Block::Table(Box::new(t)))
+}
+
+/// Reads a section.
+fn read_section(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let skip = &["type"];
+    // Sections are entries of the content of the document itself.
+    let path = cx.pointer();
+    let Some((first, true)) = holder(&path, cx) else {
+        cx.error(
+            "a section stands at the top level of the content, or in a control there",
+            Some("move it out of the element it is in".into()),
+        );
+        return None;
+    };
+    cx.holders.insert(path.clone(), false);
+    cx.section_places.push(path);
+    cx.sections += 1;
+    if cx.sections > MAX_SECTIONS {
+        if cx.sections == MAX_SECTIONS + 1 {
+            cx.error(
+                format!("a document has at most {MAX_SECTIONS} sections"),
+                None,
+            );
         }
-        "index" => {
-            if in_margin(cx) {
-                cx.error("an index stands in the text of the document", None);
-                return None;
-            }
-            cx.index_places.push(cx.pointer());
-            if cx.index_places.len() > 1 {
-                cx.error(
-                    "a document has one index",
-                    Some("remove this one, or the other".into()),
-                );
-                return None;
-            }
-            Block::Index(decode_map(map, cx, skip))
+        return None;
+    }
+    let s: Section = decode_map(map, cx, skip);
+    cx.key("page", |cx| s.page.check_partial(cx));
+    if cx.in_change {
+        cx.key("page", |cx| s.page.check_in_file(cx));
+    }
+    if s.cover && !first {
+        cx.key("cover", |cx| {
+            cx.error_hint(
+                "only the first entry of the content can be the cover",
+                "move the section to the front, or remove \"cover\"",
+            );
+        });
+    }
+    Some(Block::Section(Box::new(s)))
+}
+
+/// Reads the list of works.
+fn read_bibliography(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let skip = &["type"];
+    let path = cx.pointer();
+    if holder(&path, cx).is_none() {
+        cx.error(
+            "a bibliography stands in the content of the document, of a section, or of a control there",
+            Some("move it out of the element it is in".into()),
+        );
+        return None;
+    }
+    if cx.bibliography.is_some() {
+        cx.error(
+            "a document has one bibliography",
+            Some("put all sources into the first one".into()),
+        );
+        return None;
+    }
+    cx.bibliography = Some(path);
+    let spec: crate::literature::Bibliography = decode_map(map, cx, skip);
+    if !(1..=9).contains(&spec.level) {
+        cx.key("level", |cx| {
+            cx.error("the level of a heading is a number from 1 to 9", None);
+        });
+    }
+    Some(Block::Bibliography(Box::new(
+        crate::literature::BibliographyBlock { spec, title: None },
+    )))
+}
+
+/// Reads an index.
+fn read_index(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let skip = &["type"];
+    if in_margin(cx) {
+        cx.error("an index stands in the text of the document", None);
+        return None;
+    }
+    cx.index_places.push(cx.pointer());
+    if cx.index_places.len() > 1 {
+        cx.error(
+            "a document has one index",
+            Some("remove this one, or the other".into()),
+        );
+        return None;
+    }
+    Some(Block::Index(decode_map(map, cx, skip)))
+}
+
+/// Reads a table of contents.
+fn read_toc(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let skip = &["type"];
+    cx.tocs += 1;
+    if cx.tocs > MAX_TOCS {
+        if cx.tocs == MAX_TOCS + 1 {
+            cx.error(
+                format!("a document has at most {MAX_TOCS} tables of contents"),
+                None,
+            );
         }
-        "toc" => {
-            cx.tocs += 1;
-            if cx.tocs > MAX_TOCS {
-                if cx.tocs == MAX_TOCS + 1 {
-                    cx.error(
-                        format!("a document has at most {MAX_TOCS} tables of contents"),
-                        None,
-                    );
-                }
-                return None;
-            }
-            let t: Toc = decode_map(map, cx, skip);
-            if let Some(kind) = &t.target
-                && valid_kind(kind)
-                && !matches!(kind.as_str(), "heading" | "headings")
-            {
-                let path = cx.key("target", |cx| cx.pointer());
-                cx.figure_lists.push((path, kind.clone()));
-            }
-            if let Some(of) = &t.target
-                && !valid_kind(of)
-            {
-                cx.key("target", |cx| {
-                    cx.error_hint(
-                        format!("\"{}\" is not a kind of figure", shorten(of)),
-                        "write \"figure\", \"table\", or the kind you gave your figures",
-                    );
-                });
-            }
-            if !(1..=9).contains(&t.depth) {
-                cx.key("depth", |cx| {
-                    cx.error("a table of contents lists 1 to 9 levels", None);
-                });
-            }
-            Block::Toc(t)
+        return None;
+    }
+    let t: Toc = decode_map(map, cx, skip);
+    if let Some(kind) = &t.target
+        && valid_kind(kind)
+        && !matches!(kind.as_str(), "heading" | "headings")
+    {
+        let path = cx.key("target", |cx| cx.pointer());
+        cx.figure_lists.push((path, kind.clone()));
+    }
+    if let Some(of) = &t.target
+        && !valid_kind(of)
+    {
+        cx.key("target", |cx| {
+            cx.error_hint(
+                format!("\"{}\" is not a kind of figure", shorten(of)),
+                "write \"figure\", \"table\", or the kind you gave your figures",
+            );
+        });
+    }
+    if !(1..=9).contains(&t.depth) {
+        cx.key("depth", |cx| {
+            cx.error("a table of contents lists 1 to 9 levels", None);
+        });
+    }
+    Some(Block::Toc(t))
+}
+
+/// Reads a quotation.
+fn read_quote(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    // Read in the order it is written in: notes and citations are
+    // counted.
+    let mut q: Quote = decode_map(map, cx, &["type", "attribution", crate::rough::QUOTED]);
+    if let Some(v) = map.get("attribution") {
+        cx.key("attribution", |cx| q.set_field("attribution", v, cx));
+        let said = q.attribution.take();
+        let around = cx.handed.clone();
+        if let Some(size) = cx.passed.get("size").cloned()
+            && cx.passed_from == crate::decode::SizeFrom::GrownStyle
+        {
+            std::sync::Arc::make_mut(&mut cx.handed).insert("size".into(), size);
         }
-        "quote" if map.get("block") == Some(&Value::Bool(false)) => {
-            par_of(Inline(vec![crate::quoting::quote(map, cx)?]))
-        }
-        "quote" => {
-            // Read in the order it is written in: notes and citations are
-            // counted.
-            let mut q: Quote = decode_map(map, cx, &["type", "attribution"]);
-            if let Some(v) = map.get("attribution") {
-                cx.key("attribution", |cx| q.set_field("attribution", v, cx));
-            }
-            Block::Quote(q)
-        }
-        "code" => {
-            let c: Code = decode_map(map, cx, skip);
-            check_par_props(&c.par, cx);
-            c.check(cx);
-            Block::Code(c)
-        }
-        "divider" => {
-            let mut d: Divider = decode_map(map, cx, &["type", "stroke"]);
-            if let Some(stroke) = crate::values::drawn(map, cx) {
-                d.stroke = stroke;
-            }
-            match &d.stroke {
-                // What borders do not have is drawn.
-                Stroke::Line(line) if line.is_fine() && !in_margin(cx) => {
-                    let mut drawn = map.clone();
-                    drawn.insert("length".into(), "100%".into());
-                    let (shape, par) = crate::shape::decode_shape("line", &drawn, cx, true)?;
-                    Block::Par(Par {
-                        text: Inline(vec![Inl::Shape(Box::new(shape))]),
-                        par,
-                        ..Par::default()
-                    })
-                }
-                _ => Block::Divider(d),
-            }
-        }
-        "space" => Block::Space(decode_map(map, cx, skip)),
-        "figure" => {
-            if cx.in_figure {
-                cx.error(
-                    "a figure cannot stand inside another figure",
-                    Some("Word numbers captions in the order they stand in, which would put the inner figure first; set the figures one after the other".into()),
-                );
-                return None;
-            }
-            cx.in_figure = true;
-            // Read in the order it is written in: notes and citations are
-            // counted.
-            let start = cx.note_events.len();
-            let mut f: Figure = decode_map(map, cx, &["type", "caption"]);
-            let middle = cx.note_events.len();
-            if let Some(v) = map.get("caption") {
-                cx.key("caption", |cx| f.set_field("caption", v, cx));
-            }
-            if f.caption_above() {
-                cx.note_events[start..].rotate_left(middle - start);
-            }
-            cx.in_figure = false;
-            f.check(cx);
-            if f.outlined && f.number_format().is_some() {
-                cx.figure_kinds.insert(f.kind().to_owned());
-            }
-            Block::Figure(Box::new(f))
-        }
-        "image" => {
-            // A picture as a block is a paragraph that holds it.
-            let (picture, par) = decode_image(map, cx, true)?;
-            Block::Par(Par {
-                text: Inline(vec![Inl::Image(Box::new(picture))]),
-                par,
-                ..Par::default()
-            })
-        }
-        "diagram" => {
-            let (diagram, par) = crate::diagram::decode_diagram(map, cx, true)?;
-            Block::Par(Par {
-                text: Inline(vec![Inl::Diagram(Box::new(diagram))]),
-                par,
-                ..Par::default()
-            })
-        }
-        "chart" => {
-            let (chart, par) = crate::chart::decode_chart(map, cx, true)?;
-            Block::Par(Par {
-                text: Inline(vec![Inl::Chart(Box::new(chart))]),
-                par,
-                ..Par::default()
-            })
-        }
-        "group" => {
-            let (group, par) = crate::shape::decode_group(map, cx, true)?;
-            Block::Par(Par {
-                text: Inline(vec![Inl::Group(Box::new(group))]),
-                par,
-                ..Par::default()
-            })
-        }
-        shape if crate::shape::is_drawn(shape) => {
-            let (shape, par) = crate::shape::decode_shape(shape, map, cx, true)?;
+        q.attribution = said.map(|a| crate::adapt::dressed(a, cx));
+        cx.handed = around;
+    }
+    if q.quotes == Some(true) {
+        let lang = map.get("lang").and_then(Value::as_str);
+        crate::quoting::surround(&mut q.content.0, lang, cx);
+    }
+    Some(Block::Quote(q))
+}
+
+/// Reads a divider that is a drawn line.
+fn read_divider_line(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let (shape, par) = crate::shape::decode_shape("line", map, cx, true)?;
+    Some(Block::Par(Par {
+        text: Inline(vec![Inl::Shape(Box::new(shape))]),
+        par,
+        ..Par::default()
+    }))
+}
+
+/// Reads a divider that is the edge of a paragraph.
+fn read_divider(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let mut d: Divider = decode_map(map, cx, &["type", "stroke"]);
+    if let Some(stroke) = crate::values::drawn(map, cx) {
+        d.stroke = stroke;
+    }
+    Some(match &d.stroke {
+        // What borders do not have is drawn.
+        Stroke::Line(line) if line.is_fine() && !in_margin(cx) => {
+            let mut drawn = map.clone();
+            drawn.insert("length".into(), "100%".into());
+            let (shape, par) = crate::shape::decode_shape("line", &drawn, cx, true)?;
             Block::Par(Par {
                 text: Inline(vec![Inl::Shape(Box::new(shape))]),
                 par,
                 ..Par::default()
             })
         }
-        "equation" => {
-            let mut e: Equation = decode_map(map, cx, &["type"]);
-            let formula = read_formula(&e.tex, &e.formula, map, cx)?;
-            e.check_lines(&formula, map, cx);
-            e.check(cx);
-            Block::Equation(Box::new(e), Box::new(formula))
-        }
-        "inserted" | "deleted" => Block::Change(Box::new(crate::track::decode_block_change(
-            map,
-            tag == "deleted",
-            cx,
-        )?)),
-        "control" => Block::Control(Box::new(crate::control::decode_block_control(map, cx)?)),
-        _ => return None,
+        _ => Block::Divider(d),
     })
+}
+
+/// Reads a figure.
+fn read_figure(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    if cx.in_figure {
+        cx.error(
+            "a figure cannot stand inside another figure",
+            Some("Word numbers captions in the order they stand in, which would put the inner figure first; set the figures one after the other".into()),
+        );
+        return None;
+    }
+    cx.in_figure = true;
+    // Read in the order it is written in: notes and citations are
+    // counted.
+    let start = cx.note_events.len();
+    let floats = matches!(map.get("placement"), Some(Value::String(s)) if s != "none");
+    let cell = cx.in_cell;
+    cx.in_cell |= floats;
+    let mut f: Figure = decode_map(map, cx, &["type", "caption", crate::rough::CAPTION]);
+    let middle = cx.note_events.len();
+    if let Some(v) = map.get("caption") {
+        let around = (cx.em, cx.handed.clone());
+        let larger = map.get(crate::rough::CAPTION).and_then(Value::as_f64);
+        if let Some(size) = larger {
+            std::sync::Arc::make_mut(&mut cx.handed).insert("size".into(), json!(size));
+        }
+        let passed = cx
+            .passed
+            .get("size")
+            .filter(|_| !crate::adapt::in_style(cx));
+        let said = cx.handed.get("size").or(passed);
+        let said = said.and_then(Value::as_f64);
+        cx.em = said.unwrap_or_else(|| crate::rough::caption(&cx.style_sizes));
+        cx.key("caption", |cx| f.set_field("caption", v, cx));
+        f.caption = f.caption.take().map(|c| crate::adapt::dressed(c, cx));
+        (cx.em, cx.handed) = around;
+    }
+    if f.caption_above() {
+        cx.note_events[start..].rotate_left(middle - start);
+    }
+    cx.in_figure = false;
+    cx.in_cell = cell;
+    f.check(cx);
+    if f.outlined && f.number_format().is_some() {
+        cx.figure_kinds.insert(f.kind().to_owned());
+    }
+    let placement = f.placement.unwrap_or(Placement::None);
+    if placement != Placement::None && (cell || cx.in_shape || cx.in_note || in_margin(cx)) {
+        cx.key("placement", |cx| {
+            cx.error_hint(
+                "a figure floats in the text of the document only",
+                "leave \"placement\" out, or put the figure beside the box it is in",
+            );
+        });
+        return None;
+    }
+    let (page, clearance) = (f.scope == crate::moved::Scope::Page, f.clearance);
+    let b = Block::Figure(Box::new(f));
+    Some(if placement == Placement::None {
+        b
+    } else {
+        crate::moved::afloat(b, placement == Placement::Bottom, page, clearance, cx)
+    })
+}
+
+/// Reads a picture on a line of its own.
+fn read_image(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    // A picture as a block is a paragraph that holds it.
+    let (picture, par) = decode_image(map, cx, true)?;
+    Some(Block::Par(Par {
+        text: Inline(vec![Inl::Image(Box::new(picture))]),
+        par,
+        ..Par::default()
+    }))
+}
+
+/// Reads a diagram.
+fn read_diagram(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let (diagram, par) = crate::diagram::decode_diagram(map, cx, true)?;
+    Some(Block::Par(Par {
+        text: Inline(vec![Inl::Diagram(Box::new(diagram))]),
+        par,
+        ..Par::default()
+    }))
+}
+
+/// Reads a chart.
+fn read_chart(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let (chart, par) = crate::chart::decode_chart(map, cx, true)?;
+    Some(Block::Par(Par {
+        text: Inline(vec![Inl::Chart(Box::new(chart))]),
+        par,
+        ..Par::default()
+    }))
+}
+
+/// Reads a group of shapes or a code.
+fn read_group(tag: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let (group, par) = if tag == "barcode" {
+        crate::codes::decode(map, cx, true)?
+    } else {
+        crate::shape::decode_group(map, cx, true)?
+    };
+    Some(Block::Par(Par {
+        text: Inline(vec![Inl::Group(Box::new(group))]),
+        par,
+        ..Par::default()
+    }))
+}
+
+/// Reads what is moved, turned or brought to a size.
+fn read_moved(moved: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    Some(match crate::moved::decode(moved, map, cx, false)? {
+        crate::moved::Made::Block(b) => *b,
+        crate::moved::Made::Inline(n) => dressed_par(*n, cx),
+        crate::moved::Made::Nothing => return None,
+    })
+}
+
+/// Reads a shape.
+fn read_shape(shape: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let (shape, par) = crate::shape::decode_shape(shape, map, cx, true)?;
+    Some(Block::Par(Par {
+        text: Inline(vec![Inl::Shape(Box::new(shape))]),
+        par,
+        ..Par::default()
+    }))
+}
+
+/// Reads a formula on a line of its own.
+fn read_equation(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
+    let mut e: Equation = decode_map(map, cx, &["type"]);
+    let formula = read_formula(&e.tex, &e.formula, map, cx)?;
+    e.check_lines(&formula, map, cx);
+    e.check(cx);
+    Some(Block::Equation(Box::new(e), Box::new(formula)))
 }
 
 impl PageSetup {
@@ -6771,6 +7331,7 @@ impl PageSetup {
     pub(crate) fn has_behind(&self, document: Option<&Fill>) -> bool {
         matches!(&self.watermark, Some(w) if *w != Watermark::None)
             || self.background.as_ref().is_some_and(|b| !b.0.0.is_empty())
+            || self.foreground.as_ref().is_some_and(|b| !b.0.0.is_empty())
             || self.own_fill(document).is_some()
     }
 
@@ -6823,6 +7384,12 @@ impl PageSetup {
         wrong(
             "background",
             self.header.is_none() && self.background.as_ref().is_some_and(|b| !b.0.0.is_empty()),
+            behind,
+            "give the section a \"header\" of its own as well",
+        );
+        wrong(
+            "foreground",
+            self.header.is_none() && self.foreground.as_ref().is_some_and(|b| !b.0.0.is_empty()),
             behind,
             "give the section a \"header\" of its own as well",
         );
@@ -6884,9 +7451,14 @@ fn decode_block(v: &Value, cx: &mut Cx) -> Option<Block> {
             if v.is_array() && !cx.count_element() {
                 return None;
             }
-            Inline::decode(v, cx).map(|mut text| {
+            let (par, text) = if v.is_array() {
+                crate::adapt::pieces(cx, |cx| Inline::decode(v, cx))
+            } else {
+                (crate::adapt::paragraph(cx), Inline::decode(v, cx))
+            };
+            text.map(|mut text| {
                 take_marks(&mut text, cx);
-                par_of(text)
+                Block::Par(Par { text, ..par })
             })
         }
         Value::Object(map) => cx.nested(|cx| decode_block_object(map, cx)),
@@ -6897,8 +7469,78 @@ fn decode_block(v: &Value, cx: &mut Cx) -> Option<Block> {
     }
 }
 
+/// Adds a block to the others, unless it is a weak space or a weak break that
+/// has nothing to part there.
+fn put_weakly(out: &mut Vec<Block>, block: Block, item: &Value) {
+    let nothing = matches!(
+        out.last(),
+        None | Some(Block::Pagebreak | Block::Colbreak | Block::Turn(_))
+    );
+    let before = match out.last() {
+        Some(Block::Space(s)) => Some((s.amount.0.0, s.weak)),
+        _ => None,
+    };
+    match &block {
+        Block::Space(s) if s.weak => {
+            if nothing || before.is_some_and(|(b, weak)| !weak || b >= s.amount.0.0) {
+                return;
+            }
+            if before.is_some() {
+                out.pop();
+            }
+        }
+        Block::Space(_) => {
+            if before.is_some_and(|(_, weak)| weak) {
+                out.pop();
+            }
+        }
+        Block::Colbreak | Block::Pagebreak | Block::Turn(_) => {
+            if before.is_some_and(|(_, weak)| weak) {
+                out.pop();
+            }
+            let weak = item.get("weak") == Some(&Value::Bool(true));
+            if weak
+                && matches!(block, Block::Colbreak)
+                && matches!(
+                    out.last(),
+                    None | Some(Block::Pagebreak | Block::Colbreak | Block::Turn(_))
+                )
+            {
+                return;
+            }
+        }
+        _ => {}
+    }
+    out.push(block);
+}
+
 impl Decode for Content {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        if let Some(name) = cx.enters_edge() {
+            return crate::adapt::in_edge(name, cx, |cx| Self::read(v, cx));
+        }
+        Self::read(v, cx)
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        defs.named("Content", |defs| {
+            let block = block_schema(defs);
+            let inline = Inline::schema(defs);
+            json!({
+                "description": "Blocks: a string (one paragraph), an element, or an array in which every entry is one block. Inside the array a string is a paragraph and a nested array is one paragraph made of several runs.",
+                "anyOf": [
+                    { "type": "string" },
+                    block,
+                    { "type": "array", "items": { "anyOf": [{ "type": "string" }, block, inline] } },
+                    { "type": "null" }
+                ]
+            })
+        })
+    }
+}
+
+impl Content {
+    fn read(v: &Value, cx: &mut Cx) -> Option<Self> {
         match v {
             Value::Null => Some(Self(Vec::new())),
             Value::Array(items) => {
@@ -6917,29 +7559,16 @@ impl Decode for Content {
                         continue;
                     }
                     if let Some(n) = cx.index(i, |cx| decode_block(item, cx)) {
-                        out.push(n);
+                        put_weakly(&mut out, n, item);
                     }
+                }
+                if matches!(out.last(), Some(Block::Space(s)) if s.weak) {
+                    out.pop();
                 }
                 Some(Self(out))
             }
             _ => decode_block(v, cx).map(|n| Self(vec![n])),
         }
-    }
-
-    fn schema(defs: &mut Defs) -> Value {
-        defs.named("Content", |defs| {
-            let block = block_schema(defs);
-            let inline = Inline::schema(defs);
-            json!({
-                "description": "Blocks: a string (one paragraph), an element, or an array in which every entry is one block. Inside the array a string is a paragraph and a nested array is one paragraph made of several runs.",
-                "anyOf": [
-                    { "type": "string" },
-                    block,
-                    { "type": "array", "items": { "anyOf": [{ "type": "string" }, block, inline] } },
-                    { "type": "null" }
-                ]
-            })
-        })
     }
 }
 
@@ -6976,9 +7605,21 @@ fn block_schema(defs: &mut Defs) -> Value {
                 "inserted" | "deleted" => crate::track::BlockChange::schema(defs),
                 "chart" => crate::chart::Chart::schema(defs),
                 "diagram" => crate::diagram::diagram_schema(defs),
+                "colbreak" => ColumnBreak::schema(defs),
                 _ => Empty::schema(defs),
             };
-            options.push(element_schema(tag, doc, body));
+            let mut one = holding_schema(tag, doc, body, defs);
+            if *tag == "divider" {
+                for (name, what) in [
+                    ("length", "How long it is; a share is one of the width of the text."),
+                    ("angle", "The angle it runs at, clockwise: degrees, or a text such as \"0.25turn\"."),
+                    ("start", "Where it begins, as [x, y], instead of a length."),
+                    ("end", "Where it ends, as [x, y]."),
+                ] {
+                    one["properties"][name] = json!({ "description": what });
+                }
+            }
+            options.push(one);
         }
         drawn_schemas(defs, &mut options);
         json!({ "description": "An element that stands on its own: a paragraph, a table and so on.", "anyOf": options })
@@ -9321,7 +9962,13 @@ impl Document {
         }
         // So does a file that new content is written into.
         let ground = Self::open_ground(map, cx);
+        let settled = crate::adapt::in_points(map, cx);
+        let map = settled.as_ref().unwrap_or(map);
         cx.quoting = crate::quoting::Quoting::of(map);
+        crate::adapt::prepare(map, cx);
+        if let Some(Value::Object(page)) = map.get("page") {
+            crate::room::page(page, cx, false);
+        }
         // Style names are needed while the content is read.
         if let Some(Value::Object(styles)) = map.get("styles") {
             for (name, style) in styles.iter().take(MAX_STYLES) {
@@ -9335,6 +9982,9 @@ impl Document {
         }
         let pattern = heading_pattern(map);
         cx.headings_count = pattern.is_some();
+        if !map.contains_key("edit") {
+            cx.headings_before = crate::tally::levels_before(map);
+        }
         let mut doc: Self = decode_map(map, cx, &[]);
         doc.page.line_numbers = doc.page.line_numbers.or(doc.line_numbers.take());
         if pattern.is_some() {

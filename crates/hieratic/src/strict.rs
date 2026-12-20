@@ -71,6 +71,10 @@ impl<'de> Visitor<'de> for Strict {
                     shorten(&key)
                 )));
             }
+            // Such keys are used inside of Hieratic.
+            if key.starts_with('\0') {
+                return Err(A::Error::custom("a key cannot begin with the sign U+0000"));
+            }
             let v = map.next_value_seed(Strict)?;
             out.insert(key, v);
         }

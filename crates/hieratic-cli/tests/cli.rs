@@ -553,7 +553,7 @@ fn the_format_is_told_in_pieces() {
     let out = String::from_utf8(out).unwrap();
     assert_eq!(code, 0);
     assert!(
-        out.len() < 30_000 && out.contains("\"column_align\""),
+        out.len() < 34_000 && out.contains("\"column_align\""),
         "{}",
         out.len()
     );

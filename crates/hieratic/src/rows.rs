@@ -2,10 +2,12 @@
 //! headings between the rows, names in the first columns, and rules. All of
 //! it ends up at the cells, which is where Word keeps it.
 
-use crate::decode::Cx;
+use serde_json::{Value, json};
+
+use crate::decode::{Cx, Decode, Defs};
 use crate::model::{Cell, CellSpec, RowSpec, Slot, Table, TextProps};
 use crate::object;
-use crate::values::{Sides, Stroke};
+use crate::values::{Length, Sides, Size, Stroke, Width};
 
 object! {
     /// A line at one place of a table. It replaces what "stroke" says there.
@@ -29,6 +31,84 @@ const LEVELS: u8 = 6;
 fn bold(text: &mut TextProps) {
     if text.is_bold().is_none() {
         text.bold = Some(true);
+    }
+}
+
+/// Whether the header rows are repeated on every page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HeaderRepeat(pub bool);
+
+impl Decode for HeaderRepeat {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::Bool(on) => Some(Self(*on)),
+            Value::String(s) if s == "header" => Some(Self(true)),
+            Value::String(s) if s == "footer" => {
+                cx.warn(
+                    "Word repeats header rows only: the footer stands at the end of the table",
+                    Some(
+                        "what is to stand on every page belongs into \"footer\" of the page".into(),
+                    ),
+                );
+                Some(Self(false))
+            }
+            _ => {
+                cx.expected("true, false or \"header\"", v);
+                None
+            }
+        }
+    }
+
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "enum": [true, false, "header", "footer"] })
+    }
+}
+
+/// The least heights of the rows of a table, the last one for all the others.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RowHeights(pub Vec<Option<Size>>);
+
+impl RowHeights {
+    fn one(v: &Value, cx: &mut Cx) -> Option<Option<Size>> {
+        Some(match Width::decode(v, cx)? {
+            Width::Auto => None,
+            Width::Fixed(l) if l.0 >= 0.0 => Some(Size(l)),
+            Width::Ratio(r) => Some(Size(Length::pt(cx.room.1 * r))),
+            Width::Fraction(_) => {
+                cx.warn(
+                    "has no effect: how much room is left on a page is known only to Word",
+                    Some("write a length such as \"2cm\"".into()),
+                );
+                None
+            }
+            Width::Fixed(_) => {
+                cx.error("a row has no negative height", None);
+                return None;
+            }
+        })
+    }
+}
+
+impl Decode for RowHeights {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::Null => Some(Self::default()),
+            Value::Array(list) => {
+                let mut out = Vec::new();
+                for (i, v) in list.iter().enumerate() {
+                    out.push(cx.index(i, |cx| Self::one(v, cx))?);
+                }
+                Some(Self(out))
+            }
+            // The sibling takes a number as how many rows there are.
+            Value::Number(_) => Some(Self::default()),
+            _ => Self::one(v, cx).map(|h| Self(vec![h])),
+        }
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        let one = Width::schema(defs);
+        json!({ "anyOf": [{ "type": "array", "items": one }, one, { "type": "integer", "minimum": 1 }] })
     }
 }
 
@@ -64,7 +144,14 @@ impl Table {
         }
         self.role.footer = self.footer.len();
         self.rows.append(&mut self.footer);
-        for RowSpec(row) in self.header.iter_mut().chain(&mut self.rows) {
+        let heights = std::mem::take(&mut self.row_heights.0);
+        for (i, RowSpec(row)) in self.header.iter_mut().chain(&mut self.rows).enumerate() {
+            if let Some(height) = heights.get(i).or(heights.last()) {
+                row.height = row.height.or(*height);
+            }
+            if row.cells.iter().any(|c| c.0.breakable == Some(false)) {
+                row.breakable.get_or_insert(false);
+            }
             let of_row = std::mem::take(&mut row.props);
             let fill = row.fill.take();
             if row.header.is_some() {

@@ -18,6 +18,8 @@ object! {
         pub content: Inline,
         /// Another name for "content".
         pub text: Option<Inline>,
+        /// Whether quotation marks are added.
+        pub quotes: bool = true,
     }
     flatten(props: TextProps)
 }
@@ -89,6 +91,21 @@ impl Quoting {
         }
     }
 
+    /// Sets what becomes of straight marks, and gives what did before.
+    pub(crate) fn switch(&mut self, smart: SmartQuotes) -> SmartQuotes {
+        std::mem::replace(&mut self.smart, smart)
+    }
+
+    /// Sets the language of what is read next, and gives the one before.
+    pub(crate) fn speak(&mut self, lang: String) -> String {
+        std::mem::replace(&mut self.lang, lang)
+    }
+
+    /// The language of the document.
+    pub(crate) fn lang(&self) -> &str {
+        &self.lang
+    }
+
     fn marks(&self, lang: Option<&str>) -> Quotes {
         let lang = lang.unwrap_or(&self.lang);
         let (lang, region) = match lang.split_once(['-', '_']) {
@@ -134,15 +151,78 @@ pub(crate) fn quote(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
         .quoting
         .marks(q.props.lang.as_ref().map(|l| l.0.as_str()));
     let double = cx.quoting.open.is_multiple_of(2);
-    let mut text = vec![Inl::Text(opening(&marks, double).into())];
-    text.extend(words);
-    text.push(Inl::Text(closing(&marks, double).into()));
+    let mut text = words;
+    if q.quotes {
+        text.insert(0, Inl::Text(opening(&marks, double).into()));
+        text.push(Inl::Text(closing(&marks, double).into()));
+    }
     Some(Inl::Span(Span {
         text: Inline(text),
         kind: "span".into(),
         props: q.props,
         ..Span::default()
     }))
+}
+
+/// Sets quotation marks around paragraphs: one before the first, and one after
+/// the last.
+pub(crate) fn surround(blocks: &mut [crate::model::Block], lang: Option<&str>, cx: &Cx) {
+    let marks = cx.quoting.marks(lang);
+    if let Some(text) = edge(blocks, false, 0) {
+        text.insert(0, Inl::Text(marks.double_open.into()));
+    }
+    if let Some(text) = edge(blocks, true, 0) {
+        text.push(Inl::Text(marks.double_close.into()));
+    }
+}
+
+/// The first or the last line of text in content, also in a list or a table.
+fn edge(blocks: &mut [crate::model::Block], last: bool, deep: usize) -> Option<&mut Vec<Inl>> {
+    use crate::model::Block;
+    fn pick<T, R>(
+        all: &mut [T],
+        last: bool,
+        mut of: impl FnMut(&mut T) -> Option<&mut R>,
+    ) -> Option<&mut R> {
+        let mut all = all.iter_mut();
+        loop {
+            let one = if last { all.next_back() } else { all.next() };
+            if let Some(found) = of(one?) {
+                return Some(found);
+            }
+        }
+    }
+    if deep > 32 {
+        return None;
+    }
+    pick(blocks, last, |b| match b {
+        // A drawing alone has no words to stand beside.
+        Block::Par(p)
+            if !p.text.0.is_empty()
+                && p.text.0.iter().all(|n| {
+                    matches!(
+                        n,
+                        Inl::Image(_)
+                            | Inl::Shape(_)
+                            | Inl::Group(_)
+                            | Inl::Chart(_)
+                            | Inl::Diagram(_)
+                    )
+                }) =>
+        {
+            None
+        }
+        Block::Par(p) => Some(&mut p.text.0),
+        Block::Heading(h) => Some(&mut h.text.0),
+        Block::List(l) => pick(&mut l.items, last, |i| edge(&mut i.0, last, deep + 1)),
+        Block::Enum(l) => pick(l.items.all_mut(), last, |i| edge(&mut i.0, last, deep + 1)),
+        Block::Table(t) => pick(&mut t.rows, last, |r| {
+            pick(&mut r.0.cells, last, |c| {
+                edge(&mut c.0.content.0, last, deep + 1)
+            })
+        }),
+        _ => None,
+    })
 }
 
 /// Reads a text, and gives it the marks of its language once it is whole.

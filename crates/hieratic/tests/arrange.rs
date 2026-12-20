@@ -275,11 +275,11 @@ fn a_leader_fills_the_line() {
         "/content/0/1/content",
         "cannot fill",
     );
-    refused(
-        r#"["a", {"type": "repeat", "content": ".", "gap": "2pt"}]"#,
-        "/content/0/1/gap",
-        "itself",
-    );
+    // Word sets the distance itself, which is told.
+    let gap =
+        br#"{"hieratic": 1, "content": [["a", {"type": "repeat", "content": ".", "gap": "2pt"}]]}"#;
+    let told = hieratic::examine(gap, &hieratic::Options::default()).unwrap();
+    assert!(told.len() == 1 && told[0].path == "/content/0/1/gap");
 }
 
 #[test]

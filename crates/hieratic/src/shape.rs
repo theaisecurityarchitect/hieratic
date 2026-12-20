@@ -17,7 +17,7 @@ use crate::values::{Color, HAlign, Length, Sides, Size, Stroke, VAlign, Width};
 use crate::{keyword, object};
 
 /// The most levels of groups inside groups.
-const MAX_GROUP_DEPTH: usize = 8;
+pub(crate) const MAX_GROUP_DEPTH: usize = 8;
 
 /// The longest side of a drawing, in points: 22 inches, as in Word.
 pub const MAX_SIDE: f64 = 1584.0;
@@ -27,7 +27,7 @@ pub const MAX_SIDE: f64 = 1584.0;
 const MAX_REACH: f64 = 10.0;
 
 /// The distance from the edge of a shape to its text, if nothing is said.
-const INSET: f64 = 5.0;
+pub(crate) const INSET: f64 = 5.0;
 
 /// The elements that are shapes, and what each is.
 pub const SHAPE_ELEMENTS: &[(&str, &str)] = &[
@@ -85,15 +85,15 @@ const COMMON: &[&str] = &[
 ];
 
 /// Whether an element takes a property.
-fn takes(tag: &str, key: &str) -> bool {
+pub(crate) fn takes(tag: &str, key: &str) -> bool {
     let own: &[&str] = match tag {
-        "rect" | "textbox" => &["width", "height", "radius"],
-        "ellipse" => &["width", "height"],
-        "circle" => &["radius"],
+        "rect" | "textbox" => &["width", "height", "radius", "outset"],
+        "ellipse" => &["width", "height", "radius"],
+        "circle" => &["radius", "width"],
         "shape" => &["width", "height", "shape", "radius", "tip"],
         "line" => &["length", "angle", "from", "to", "start", "end", "route"],
-        "polygon" => &["width", "height", "points", "sides", "size"],
-        "curve" => &["width", "height", "path", "view"],
+        "polygon" => &["width", "height", "points", "sides", "size", "fill_rule"],
+        "curve" => &["width", "height", "path", "view", "fill_rule"],
         _ => &[],
     };
     own.contains(&key) || COMMON.contains(&key) || (tag != "line" && AREA.contains(&key))
@@ -102,6 +102,16 @@ fn takes(tag: &str, key: &str) -> bool {
 // ---------------------------------------------------------------------------
 // Fills
 // ---------------------------------------------------------------------------
+
+keyword! {
+    /// What is filled where an outline crosses itself.
+    pub enum FillRule {
+        /// All that it goes around.
+        NonZero = "non_zero",
+        /// What it goes around once, but not twice.
+        EvenOdd = "even_odd",
+    }
+}
 
 keyword! {
     /// How the colours of a gradient follow each other.
@@ -704,8 +714,8 @@ object! {
         pub tip: Option<RelPoint>,
         /// The length of a line: a length, or a share such as "100%".
         pub length: Option<Width>,
-        /// The direction of a line with a length, in degrees: 0 to the right, 90 down.
-        pub angle: Option<f64>,
+        /// The direction of a line with a length: degrees, or a text such as "0.25turn"; 0 to the right, 90 down.
+        pub angle: Option<crate::moved::Angle>,
         /// Where a line begins: a point [x, y], or in a group the name of an element.
         pub from: Option<End>,
         /// Where a line ends.
@@ -728,6 +738,8 @@ object! {
         pub view: Option<RelPoint>,
         /// What fills the shape: a colour, "none", a gradient, a pattern or a picture.
         pub fill: Option<Fill>,
+        /// What is filled where the outline of a polygon or a curve crosses itself: "non_zero" (all it goes around, the default) or "even_odd" (what it goes around twice stays empty).
+        pub fill_rule: FillRule,
         /// The line around the shape. By default a thin one if nothing fills the shape.
         pub stroke: Stroke,
         /// How much of the fill and the line shows, from 0 (nothing) to 1.
@@ -740,6 +752,8 @@ object! {
         pub flip: Option<Flip>,
         /// The distance from the edge to the content, 5 points by default.
         pub inset: Option<Sides<Size>>,
+        /// How far a rectangle reaches beyond its size on each side.
+        pub outset: Option<Sides<Size>>,
         /// Where content stands that is less high than the shape.
         pub valign: Option<VAlign>,
         /// The colour of the text. By default white on a dark fill.
@@ -788,6 +802,50 @@ pub struct Shape {
     pub mark: Option<u32>,
     /// For a box in a line of text: how it stands there.
     pub in_line: Option<Box<crate::inline_box::InLine>>,
+    /// How it is turned in space, if it is slanted or mirrored.
+    pub tilt: Option<Tilt>,
+    /// Whether left and right change places, beside what the document says.
+    pub mirror: bool,
+    /// How its text runs.
+    pub flow: TextFlow,
+}
+
+/// How the text of a shape runs where that is not as usual.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TextFlow {
+    /// The direction of its lines. Programs that turn no text with a shape
+    /// can show lines that run up or down.
+    pub lines: Lines,
+    /// Whether the shape may grow with its text though it has a height: that
+    /// was a guess.
+    pub loose: bool,
+}
+
+/// The direction of lines.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Lines {
+    /// As usual.
+    #[default]
+    Level,
+    /// From top to bottom.
+    Down,
+    /// From bottom to top.
+    Up,
+}
+
+/// Three turns in space that slant a shape or mirror it, in degrees, in the
+/// order Word takes them: around the upright axis, around the level one, and
+/// in the plane of the page, against the clock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tilt {
+    /// Around the upright axis.
+    pub lon: f64,
+    /// Around the level axis.
+    pub lat: f64,
+    /// In the plane of the page.
+    pub rev: f64,
+    /// What becomes of a point through all three: two rows of two numbers.
+    pub of: [f64; 4],
 }
 
 /// The room a drawing can take shares of, in points.
@@ -946,7 +1004,7 @@ pub(crate) fn check_stroke(stroke: &Stroke, cx: &mut Cx) {
 
 /// Whether the element is a shape or a group.
 pub fn is_drawn(tag: &str) -> bool {
-    tag == "group" || SHAPE_ELEMENTS.iter().any(|(t, _)| *t == tag)
+    matches!(tag, "group" | "barcode") || SHAPE_ELEMENTS.iter().any(|(t, _)| *t == tag)
 }
 
 /// The schema of a shape: the properties this element takes.
@@ -1025,6 +1083,15 @@ pub(crate) fn decode_shape(
             continue;
         }
         unknown.insert(key.as_str());
+        // Looks of text go on to the words in it.
+        if matches!(crate::adapt::passes("Boxed", &k), Some(None)) {
+            if !takes(tag, "content") {
+                cx.key(key, |cx| {
+                    cx.warn("has no effect: there are no words in it", None)
+                });
+            }
+            continue;
+        }
         let owners: Vec<&str> = SHAPE_ELEMENTS
             .iter()
             .map(|(t, _)| *t)
@@ -1068,16 +1135,48 @@ pub(crate) fn decode_shape(
         }
     }
     let map = map.as_ref();
+    // A point can be a share of the shape, or of the room on the page if the
+    // shape has no size of its own.
+    let side = |key: &str, all: f64| {
+        map.get(key)
+            .and_then(|v| Width::decode(v, &mut Cx::new(4, 4)))
+            .and_then(|w| match w {
+                Width::Fixed(l) => Some(l.0),
+                Width::Ratio(r) => Some(r * all),
+                _ => None,
+            })
+            .unwrap_or(all)
+    };
+    cx.outline = (side("width", cx.room.0), side("height", cx.room.1));
     // What stands in the text of a shape has no place in the group around
     // it.
     let around = std::mem::replace(&mut cx.in_group, 0);
     cx.in_shape = true;
-    let mut spec: ShapeSpec = decode_map(map, cx, &["type", "stroke"]);
+    let mut spec: ShapeSpec = decode_map(map, cx, &["type", "stroke", "content"]);
+    if let Some(content) = map.get("content") {
+        spec.content = words_in(tag, map, content, cx);
+    }
     cx.in_shape = false;
     if let Some(stroke) = crate::values::drawn(map, cx) {
         spec.stroke = stroke;
     }
     cx.in_group = around;
+    spec.settle_size(tag, cx);
+    let grown = cx.grown;
+    if grown != 1.0 {
+        // The group makes its form larger, and Word nothing else.
+        let mut inset = spec.inset.unwrap_or(Sides::all(Size(Length::pt(INSET))));
+        for side in [
+            &mut inset.left,
+            &mut inset.right,
+            &mut inset.top,
+            &mut inset.bottom,
+        ] {
+            side.0.0 *= grown;
+        }
+        spec.inset = Some(inset);
+        thicken(&mut spec.stroke, tag, &spec.fill, grown);
+    }
     let given = [
         spec.align.is_some(),
         spec.above.is_some(),
@@ -1146,7 +1245,12 @@ pub(crate) fn decode_shape(
         // smaller than this is set on purpose, and says so.
         let line = match first {
             Block::Par(p) if p.text.plain().trim().is_empty() => 0.0,
-            Block::Par(p) => p.props.size.map_or(6.0, |s| s.0.0),
+            Block::Par(p) => match p.props.size {
+                Some(s) if says_size(map) => s.0.0,
+                // Nobody asked for more than that some of it is seen.
+                Some(s) => s.0.0 * 6.0 / 11.0,
+                None => 6.0 * grown.min(1.0),
+            },
             _ => 0.0,
         };
         let edges = spec.inset.map_or([2.0 * INSET; 2], |s| {
@@ -1155,7 +1259,7 @@ pub(crate) fn decode_shape(
         let key = if tag == "circle" { "radius" } else { "height" };
         if let Some(Width::Fixed(h)) = h
             && h.0 > 0.0
-            && h.0 * share - edges[1] < line
+            && h.0 * grown * share - edges[1] < line
         {
             wrong(
                 cx,
@@ -1169,7 +1273,7 @@ pub(crate) fn decode_shape(
             );
         } else if let Some(Width::Fixed(w)) = w
             && w.0 > 0.0
-            && w.0 * share - edges[0] < line.min(6.0)
+            && w.0 * grown * share - edges[0] < line.min(6.0)
         {
             wrong(
                 cx,
@@ -1194,11 +1298,164 @@ pub(crate) fn decode_shape(
             spec,
             form: form?,
             glue: None,
+            tilt: None,
+            mirror: false,
+            flow: crate::shape::TextFlow::default(),
             mark: None,
             in_line: None,
         },
         par,
     ))
+}
+
+/// Whether a shape or the first thing in it says how large its words are.
+fn says_size(map: &Map<String, Value>) -> bool {
+    let first = match map.get("content") {
+        Some(Value::Array(a)) => a.first(),
+        v => v,
+    };
+    let inner = first.and_then(Value::as_object);
+    map.contains_key("size") || inner.is_some_and(|m| m.contains_key("size"))
+}
+
+/// Reads the words of a shape, larger if a group makes the shape larger.
+fn words_in(tag: &str, map: &Map<String, Value>, content: &Value, cx: &mut Cx) -> Content {
+    let (room, em, grown) = (cx.room, cx.em, cx.grown);
+    let handed = cx.handed.clone();
+    cx.room = crate::room::in_shape(tag, map, cx);
+    cx.grown = 1.0;
+    let larger;
+    let mut content = content;
+    if grown != 1.0 || cx.size_from == crate::decode::SizeFrom::Grown {
+        let (mut all, whole) = match content {
+            Value::Array(all) => (all.clone(), true),
+            one => (vec![one.clone()], false),
+        };
+        crate::moved::sized(&mut all, grown, em, cx);
+        larger = match all.pop() {
+            Some(one) if !whole => one,
+            last => Value::Array(all.into_iter().chain(last).collect()),
+        };
+        content = &larger;
+    }
+    let out = cx.key("content", |cx| Content::decode(content, cx));
+    (cx.room, cx.em, cx.grown, cx.handed) = (room, em, grown, handed);
+    out.unwrap_or_default()
+}
+
+/// Makes the line around a drawing thicker.
+pub(crate) fn thicken(stroke: &mut Stroke, tag: &str, fill: &Option<Fill>, by: f64) {
+    let line = match stroke {
+        Stroke::Line(l) => l,
+        Stroke::None => return,
+        Stroke::Unset => {
+            let filled = !matches!(fill, None | Some(Fill::None));
+            if tag != "line" && (filled || tag == "textbox" || tag == "image") {
+                return;
+            }
+            *stroke = Stroke::Line(crate::values::Line::default());
+            let Stroke::Line(l) = stroke else { return };
+            l
+        }
+    };
+    let now = line.thickness.map_or(1.0, |t| t.0.0);
+    line.thickness = Some(Size(Length::pt((now * by).min(MAX_SIDE))));
+}
+
+impl ShapeSpec {
+    /// Brings the ways to say how large something is to one: a circle by its
+    /// width, an ellipse by its radius, a rectangle that reaches further.
+    fn settle_size(&mut self, tag: &str, cx: &mut Cx) {
+        let points = |s: f64| Size(Length::pt(s));
+        match tag {
+            "circle" => {
+                let width = self.width.take();
+                if width.is_some() && self.radius.is_some() {
+                    wrong(
+                        cx,
+                        "width",
+                        "a circle has a radius or a width, not both",
+                        Some("remove one of them"),
+                    );
+                    return;
+                }
+                match width {
+                    None | Some(Width::Auto) => {}
+                    Some(Width::Fixed(l)) => self.radius = Some(points(l.0 / 2.0)),
+                    Some(Width::Ratio(r)) if cx.in_group == 0 => {
+                        self.radius = Some(points(cx.room.0 * r / 2.0));
+                    }
+                    Some(_) => wrong(
+                        cx,
+                        "width",
+                        "the width of a circle is a length",
+                        Some("write for example \"3cm\""),
+                    ),
+                }
+            }
+            "ellipse" => {
+                if let Some(r) = self.radius.take() {
+                    let both = Width::Fixed(Length::pt(r.0.0 * 2.0));
+                    self.width.get_or_insert(both);
+                    self.height.get_or_insert(both);
+                }
+            }
+            _ => {}
+        }
+        let Some(out) = self.outset.take() else {
+            return;
+        };
+        let all = [out.left, out.right, out.top, out.bottom].map(|s| s.0.0);
+        if all.iter().any(|v| !(0.0..=500.0).contains(v)) {
+            wrong(
+                cx,
+                "outset",
+                "a shape reaches from 0 to 500 points beyond its size",
+                None,
+            );
+            return;
+        }
+        let [left, right, top, bottom] = all;
+        let wider = matches!(self.width, Some(Width::Fixed(_)));
+        let higher = !matches!(self.height, Some(Width::Ratio(_)));
+        match &mut self.width {
+            Some(Width::Fixed(w)) => w.0 += left + right,
+            _ if left + right > 0.0 => cx.key("outset", |cx| {
+                cx.warn(
+                    "has no effect on the width: the shape is as wide as the room for it",
+                    Some("give it a \"width\" that is a length".into()),
+                );
+            }),
+            _ => {}
+        }
+        if let Some(Width::Fixed(h)) = &mut self.height {
+            h.0 += top + bottom;
+        }
+        // Where it has a place, that is the place of what it reaches beyond.
+        for (at, more) in [
+            (&mut self.place.x, if wider { left } else { 0.0 }),
+            (&mut self.place.y, if higher { top } else { 0.0 }),
+        ] {
+            match at {
+                Some(Place::Offset(l)) => l.0 -= more,
+                None if cx.in_group > 0 && more > 0.0 => {
+                    *at = Some(Place::Offset(Length::pt(-more)));
+                }
+                _ => {}
+            }
+        }
+        // The content stays where it is, and so does the shape around it.
+        let mut inset = self.inset.unwrap_or(Sides::all(points(INSET)));
+        for (side, more) in [
+            (&mut inset.left, left),
+            (&mut inset.right, right),
+            (&mut inset.top, top),
+            (&mut inset.bottom, bottom),
+        ] {
+            side.0.0 += more;
+        }
+        self.inset = Some(inset);
+    }
 }
 
 /// What a shape looks like, if it says enough.
@@ -1329,6 +1586,22 @@ fn outline(
     if !cx.count_elements(items.len() / 4) {
         return None;
     }
+    if spec.fill_rule == FillRule::NonZero && items.len() > 4 {
+        // Every piece is held against every other one.
+        let n = crate::winding::count(&items);
+        if !crate::winding::can(n) {
+            if spec.fill.as_ref().is_some_and(|f| *f != Fill::None) {
+                cx.key(key, |cx| {
+                    cx.warn(
+                        "the outline has many pieces: where it crosses itself, what it goes around twice stays empty",
+                        None,
+                    );
+                });
+            }
+        } else if !cx.count_elements(n * n / 2000) {
+            return None;
+        }
+    }
     let Some((min, max)) = curve::bounds(&items) else {
         wrong(
             cx,
@@ -1406,14 +1679,6 @@ fn line_form(spec: &ShapeSpec, cx: &mut Cx) -> Option<Form> {
             );
             return None;
         }
-        if spec.angle.is_some_and(|a| !(-360.0..=360.0).contains(&a)) {
-            wrong(
-                cx,
-                "angle",
-                "a direction is a number of degrees from -360 to 360",
-                None,
-            );
-        }
         match spec.length {
             None if cx.in_group > 0 => {
                 wrong(
@@ -1458,7 +1723,7 @@ fn line_form(spec: &ShapeSpec, cx: &mut Cx) -> Option<Form> {
         if cx.in_group > 0
             && let (Some(End::At(p)), Some(Width::Fixed(l))) = (&spec.from, spec.length)
         {
-            let (sin, cos) = spec.angle.unwrap_or(0.0).to_radians().sin_cos();
+            let (sin, cos) = spec.angle.map_or(0.0, |a| a.0).to_radians().sin_cos();
             let from = Point::new(p.0, p.1);
             return Some(Form::Line(Some(vec![
                 PathItem::Move(from),
@@ -1605,6 +1870,9 @@ impl Shape {
             },
             form: Form::Preset("rect"),
             glue: None,
+            tilt: None,
+            mirror: false,
+            flow: crate::shape::TextFlow::default(),
             mark: None,
             in_line: None,
         }
@@ -1716,7 +1984,7 @@ impl Shape {
             Some(Width::Ratio(r)) => room.width * r,
             _ => room.width,
         };
-        let (sin, cos) = self.spec.angle.unwrap_or(0.0).to_radians().sin_cos();
+        let (sin, cos) = self.spec.angle.map_or(0.0, |a| a.0).to_radians().sin_cos();
         // What rounding leaves of a right angle is no slant.
         let part = |v: f64| if v.abs() < 1.0e-9 { 0.0 } else { v * l };
         vec![
@@ -1762,12 +2030,13 @@ impl Shape {
 
     /// Whether left and right, and top and bottom, change places.
     pub fn mirrored(&self) -> (bool, bool) {
-        match self.spec.flip {
+        let (across, down) = match self.spec.flip {
             None => (false, false),
             Some(Flip::Horizontal) => (true, false),
             Some(Flip::Vertical) => (false, true),
             Some(Flip::Both) => (true, true),
-        }
+        };
+        (across != self.mirror, down)
     }
 
     /// Whether text stands in the middle if nothing is said.
@@ -1868,7 +2137,7 @@ fn table_height(t: &crate::model::Table, width: f64) -> f64 {
 }
 
 /// How high blocks come out, roughly, in points.
-fn content_height(blocks: &[Block], width: f64) -> f64 {
+pub(crate) fn content_height(blocks: &[Block], width: f64) -> f64 {
     let lines = |text: &str, size: f64| {
         let per_line = (width / (size * 0.5)).max(1.0);
         text.split('\n')
@@ -2029,7 +2298,7 @@ impl Decode for Parts {
         // The elements are described where they stand in the text.
         let _ = defs;
         let mut names: Vec<&str> = SHAPE_ELEMENTS.iter().map(|(t, _)| *t).collect();
-        names.extend(["image", "group"]);
+        names.extend(["image", "group", "barcode"]);
         json!({
             "type": "array",
             "items": {
@@ -2041,7 +2310,23 @@ impl Decode for Parts {
     }
 }
 
-fn decode_part(map: &Map<String, Value>, cx: &mut Cx) -> Option<Part> {
+pub(crate) fn decode_part(map: &Map<String, Value>, cx: &mut Cx) -> Option<Part> {
+    if let Some(by) = crate::moved::enlarged_by(map) {
+        let tag = crate::model::usual_tag(map);
+        let made = crate::adapt::around(&tag, map, cx, |cx| {
+            crate::moved::enlarged(map, by, cx, true)
+        });
+        return match made?.0 {
+            Inl::Group(g) => Some(Part::Group(g)),
+            _ => None,
+        };
+    }
+    read_part(map, cx, false)
+}
+
+/// Reads what is drawn. `dressed` says that the looks around it are sorted
+/// out already.
+pub(crate) fn read_part(map: &Map<String, Value>, cx: &mut Cx, dressed: bool) -> Option<Part> {
     if !cx.count_element() {
         return None;
     }
@@ -2068,12 +2353,20 @@ fn decode_part(map: &Map<String, Value>, cx: &mut Cx) -> Option<Part> {
             Some(Part::Picture(Box::new(p)))
         }
         "group" => decode_group(map, cx, false).map(|(g, _)| Part::Group(Box::new(g))),
-        t if is_drawn(t) => decode_shape(t, map, cx, false).map(|(s, _)| Part::Shape(Box::new(s))),
+        "barcode" => crate::codes::decode(map, cx, false).map(|(g, _)| Part::Group(Box::new(g))),
+        t if is_drawn(t) => {
+            let (s, _) = if dressed {
+                decode_shape(t, map, cx, false)
+            } else {
+                crate::adapt::around(t, map, cx, |cx| decode_shape(t, map, cx, false))
+            }?;
+            Some(Part::Shape(Box::new(s)))
+        }
         other => {
             cx.key("type", |cx| {
                 cx.error_hint(
                     format!("a group cannot hold the element \"{}\"", shorten(other)),
-                    "it holds shapes, lines, pictures and groups; put text into a \"textbox\"",
+                    "it holds shapes, lines, pictures, codes and groups; put text into a \"textbox\"",
                 );
             });
             None
@@ -2119,6 +2412,10 @@ pub struct Group {
     /// The area its elements take: the corner and the size. The corner
     /// is the origin unless an element reaches beyond it.
     pub area: (Point, (f64, f64)),
+    /// For a group that stands for content which was turned or moved: how
+    /// far it is lowered in its line. What reaches beyond its area takes no
+    /// room then.
+    pub stands_for: Option<f64>,
 }
 
 fn corner(place: &Floating, own: Point) -> Point {
@@ -2158,8 +2455,29 @@ impl Part {
         }
     }
 
+    /// Puts it somewhere else in the group.
+    pub(crate) fn put(&mut self, at: Point) {
+        let place = match self {
+            Self::Shape(s) => &mut s.spec.place,
+            Self::Picture(p) => &mut p.image.place,
+            Self::Group(g) => &mut g.spec.place,
+        };
+        place.x = Some(Place::Offset(Length::pt(at.x)));
+        place.y = Some(Place::Offset(Length::pt(at.y)));
+    }
+
+    /// Turns it further around its middle.
+    pub(crate) fn turn_by(&mut self, degrees: f64) {
+        let turn = match self {
+            Self::Shape(s) => &mut s.spec.rotate,
+            Self::Picture(p) => &mut p.image.rotate,
+            Self::Group(g) => &mut g.spec.rotate,
+        };
+        *turn = Some((turn.unwrap_or(0.0) + degrees) % 360.0);
+    }
+
     /// The turn in degrees.
-    fn turn(&self) -> f64 {
+    pub(crate) fn turn(&self) -> f64 {
         match self {
             Self::Shape(s) => s.spec.rotate,
             Self::Picture(p) => p.image.rotate,
@@ -2408,6 +2726,7 @@ pub(crate) fn decode_group(
         Group {
             spec,
             area: (min, size),
+            stands_for: None,
         },
         par,
     ))

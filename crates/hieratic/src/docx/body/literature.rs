@@ -86,7 +86,7 @@ impl Body<'_> {
             if let Some(names) = names {
                 self.runs(x, rels, names, &props, style);
             }
-            self.note(x, note, "footnote");
+            self.note(x, note, "footnote", &props);
             return;
         }
         // A note in a style for notes ends with a full stop; in the middle

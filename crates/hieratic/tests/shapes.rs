@@ -356,10 +356,7 @@ fn what_makes_no_sense_is_refused() {
             "belongs to: polygon",
         ),
         (r#"{"type": "rect", "wdith": 3}"#, "width"),
-        (
-            r#"{"type": "circle", "width": 3}"#,
-            "a circle has no \"width\"",
-        ),
+        (r#"{"type": "circle", "width": 3, "radius": 3}"#, "not both"),
         (r#"{"type": "circle", "radius": 0}"#, "above zero"),
         (r#"{"type": "rect", "width": 0}"#, "above zero"),
         (
@@ -399,10 +396,6 @@ fn what_makes_no_sense_is_refused() {
         ),
         (r#"{"type": "polygon"}"#, "\"points\" or \"sides\""),
         (r#"{"type": "polygon", "sides": 2}"#, "3 to 100"),
-        (
-            r#"{"type": "polygon", "points": [["5%", 0], [1, 1], [2, 2]]}"#,
-            "no shares",
-        ),
         (r#"{"type": "curve"}"#, "draws nothing"),
         (r#"{"type": "curve", "path": "L 1 1"}"#, "the command M"),
         (

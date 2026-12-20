@@ -38,6 +38,10 @@ object! {
         pub rule: Option<bool>,
         /// Whether the columns end at the same height. In Word they always do where text follows.
         pub balance: Option<bool>,
+        /// The space above.
+        pub above: Option<Size>,
+        /// The space below.
+        pub below: Option<Size>,
     }
     required(content)
 }
@@ -57,7 +61,8 @@ enum Kind {
         /// Which margins are named: left, top, right, bottom.
         margins: [bool; 4],
     },
-    Columns(PageSetup, Content),
+    /// The columns, what is in them, and the space above and below.
+    Columns(PageSetup, Content, [Option<Size>; 2]),
 }
 
 /// The sides of a margin an object names.
@@ -77,6 +82,9 @@ fn named(map: &Map<String, Value>) -> [bool; 4] {
 
 /// Whether a turn may stand here. Says why not.
 fn may_stand(what: &str, cx: &mut Cx) -> bool {
+    if cx.hidden {
+        return true;
+    }
     if cx.in_change {
         cx.error_hint(
             format!("{what} cannot be put into an existing file"),
@@ -144,6 +152,9 @@ pub(crate) fn page_break(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block>
             }
         }
     }
+    if let Some(Value::Object(sizes)) = map.get("page") {
+        crate::room::page(sizes, cx, true);
+    }
     page.start = Some(b.to.unwrap_or(SectionStart::Page));
     page.number_start = b.number;
     cx.key("page", |cx| page.check_partial(cx));
@@ -182,7 +193,7 @@ pub(crate) fn columns(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
     }
     Some(Block::Turn(Box::new(Turn {
         place: cx.pointer(),
-        kind: Kind::Columns(page, c.content),
+        kind: Kind::Columns(page, c.content, [c.above, c.below]),
     })))
 }
 
@@ -266,7 +277,19 @@ impl Cut {
                 self.open(start, number, &place);
                 self.asked = true;
             }
-            Kind::Columns(page, content) => {
+            Kind::Columns(page, content, [above, below]) => {
+                let space = |amount: Size| {
+                    Block::Space(crate::model::Space {
+                        amount,
+                        weak: false,
+                    })
+                };
+                if let Some(above) = above.filter(|s| s.0.0 > 0.0) {
+                    if self.open.is_none() && self.out.is_empty() {
+                        self.open(None, None, &place);
+                    }
+                    self.put(space(above));
+                }
                 let begins = self.close(true);
                 // The same numbers and headers go on.
                 let mut s = Self::section(self.page.merged(&page));
@@ -275,6 +298,9 @@ impl Cut {
                 self.out.push(Block::Section(Box::new(s)));
                 self.places.push(place.clone());
                 self.open(Some(SectionStart::Continuous), None, &place);
+                if let Some(below) = below.filter(|s| s.0.0 > 0.0) {
+                    self.put(space(below));
+                }
                 self.asked = false;
             }
         }

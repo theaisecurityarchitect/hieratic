@@ -24,6 +24,9 @@ Decisions that hold until there is a good reason to change them.
    shapes and texts; `src/diagram.rs` turns it into the shapes every document
    can have. Iteru is pinned like the others and built without its font for
    formulas, which would take 1.3 MB.
+   A page of a PDF file that is named as a picture is drawn by Medu, which has
+   a reader and a painter for them; this is the feature `pdf-pages`, which can be
+   left out of a build.
 5. **Never execute or write macros.**
 6. **New content in an old file is a document first.** It is written by the
    same code as any document, with the file as its template, and then taken

@@ -22,12 +22,15 @@
 #![recursion_limit = "256"]
 
 mod access;
+mod adapt;
 pub mod arrange;
+mod barcode;
 pub mod bib;
 mod bitmap;
 mod bound;
 pub mod chart;
 mod charting;
+pub mod codes;
 pub mod color;
 mod control;
 mod convert;
@@ -55,12 +58,14 @@ pub mod math;
 mod mend;
 mod merge;
 pub mod model;
+pub mod moved;
 mod newer;
 mod notes;
 pub mod numbering;
 mod pages;
 mod paint;
 mod parts;
+mod pdfpage;
 pub mod picture;
 mod pixels;
 pub mod places;
@@ -68,6 +73,8 @@ mod quoting;
 mod registers;
 mod reshape;
 pub mod revision;
+mod room;
+mod rough;
 mod rows;
 pub mod shape;
 mod sites;
@@ -81,6 +88,7 @@ mod turns;
 mod usual;
 pub mod values;
 mod warnings;
+mod winding;
 pub mod xml;
 pub mod zip;
 

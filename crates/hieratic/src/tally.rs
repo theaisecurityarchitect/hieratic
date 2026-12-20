@@ -186,6 +186,54 @@ impl Mark {
     }
 }
 
+/// What headings of a level are remembered as.
+pub(crate) fn heading_mark(level: u8) -> String {
+    format!("heading-{level}")
+}
+
+impl Mark {
+    /// Remembers a heading for the headers of the pages after it.
+    pub(crate) fn of_heading(level: u8, words: &str, cx: &mut Cx) -> Self {
+        let name = heading_mark(level);
+        cx.mark_names.insert(name.clone());
+        Self {
+            name,
+            text: Inline(vec![Inl::Text(
+                words.trim().chars().take(LONGEST).collect(),
+            )]),
+        }
+    }
+}
+
+/// The levels of headings that a header shows the last one before its page
+/// of, as far as the document has such headings.
+pub(crate) fn levels_before(document: &Map<String, Value>) -> std::collections::BTreeSet<u8> {
+    let (mut wanted, mut there) = (std::collections::BTreeSet::new(), [false; 10]);
+    let mut stack: Vec<&Value> = document.values().collect();
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::Array(list) => stack.extend(list),
+            Value::Object(map) => {
+                let level = map.get("level").map_or(Some(1), Value::as_u64);
+                let level = level.filter(|l| (1..=9).contains(l)).unwrap_or(1) as u8;
+                match map.get("type").and_then(Value::as_str) {
+                    Some("heading") => there[usize::from(level)] = true,
+                    Some("running_heading" | "running-heading")
+                        if map.get("pick").and_then(Value::as_str) == Some("before") =>
+                    {
+                        wanted.insert(level);
+                    }
+                    _ => {}
+                }
+                stack.extend(map.values());
+            }
+            _ => {}
+        }
+    }
+    wanted.retain(|l| there[usize::from(*l)]);
+    wanted
+}
+
 fn words_only(items: &[Inl]) -> bool {
     items.iter().all(|item| match item {
         Inl::Text(_) | Inl::Linebreak | Inl::Tab | Inl::Counter(_) => true,

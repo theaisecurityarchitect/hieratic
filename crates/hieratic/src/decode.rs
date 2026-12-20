@@ -50,6 +50,24 @@ enum Seg {
     Index(usize),
 }
 
+/// The room between the usual margins of a page where nothing is said of it:
+/// 160 by 247 millimetres, in points.
+const PAGE: (f64, f64) = (160.0 * 72.0 / 25.4, 247.0 * 72.0 / 25.4);
+
+/// Where the size of letters comes from. One that is written counts for more
+/// than that of a style, and what is made larger has to know both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SizeFrom {
+    /// An element says it.
+    Said,
+    /// The style of what is around: plain paragraphs have it by themselves.
+    Style,
+    /// Plain text was made larger.
+    Grown,
+    /// Text in a style was made larger: plain paragraphs have to say it.
+    GrownStyle,
+}
+
 /// The state of one decoding run: where we are, what went wrong so far and
 /// how much of each budget is used.
 pub struct Cx {
@@ -64,6 +82,55 @@ pub struct Cx {
     deadline: Option<std::time::Instant>,
     /// The size of the text around what is read, in points.
     pub em: f64,
+    /// The looks an element around gives to what is in it.
+    pub(crate) handed: std::sync::Arc<Map<String, Value>>,
+    /// Those of them that the next element takes itself.
+    pub(crate) given: Map<String, Value>,
+    /// What styles say about words that Word knows only at the words.
+    pub(crate) word_looks: BTreeMap<String, Map<String, Value>>,
+    /// The width and height between the margins of the page, in points.
+    pub room: (f64, f64),
+    /// What the shares of the points of an outline are taken of, in points.
+    pub outline: (f64, f64),
+    /// The same for a page as a whole, whatever its columns.
+    pub(crate) sheet: (f64, f64),
+    /// What the pages here say about their sizes.
+    pub(crate) paper: Map<String, Value>,
+    /// The columns of the table whose cells are read.
+    pub(crate) grid: crate::room::Grid,
+    /// The looks of the text in the line that is read.
+    pub(crate) line_looks: std::sync::Arc<Map<String, Value>>,
+    /// The size of that line where it is not that of the text around.
+    pub(crate) line_em: Option<f64>,
+    /// Whether the size of the text around moved content was set by what is
+    /// around.
+    pub(crate) has_size: bool,
+    /// Where the size that is handed on comes from.
+    pub(crate) size_from: SizeFrom,
+    /// The same for the size in `passed`.
+    pub(crate) passed_from: SizeFrom,
+    /// The same for the size of the line.
+    pub(crate) line_from: SizeFrom,
+    /// The size that headings have from the box they are in.
+    pub(crate) head_size: Option<f64>,
+    /// Right in a box made for moved content in a quotation or a header: the
+    /// size of lists there, which do not take that of the style around.
+    pub(crate) box_plain: Option<f64>,
+    /// Whether it is read only to say what is wrong, and leaves room alone.
+    pub(crate) hidden: bool,
+    /// How much larger the words in drawings become, whose form is made
+    /// larger by a group around them.
+    pub(crate) grown: f64,
+    /// The looks that elements of Word hand on to the text in them.
+    pub(crate) passed: std::sync::Arc<Map<String, Value>>,
+    /// The sizes of letters that styles set, in points.
+    pub(crate) style_sizes: std::sync::Arc<BTreeMap<String, f64>>,
+    /// The same as they are in footnotes and endnotes, once there was one.
+    pub(crate) note_sizes: [Option<std::sync::Arc<BTreeMap<String, f64>>>; 2],
+    /// Whether moved content becomes part of a drawing around it.
+    pub(crate) as_drawing: bool,
+    /// The margin below the text, in points.
+    pub below_text: f64,
     timed_out: bool,
     /// How many sections were read.
     pub sections: usize,
@@ -130,6 +197,8 @@ pub struct Cx {
     pub index_places: Vec<String>,
     /// Whether a term is marked for the index.
     pub indexed: bool,
+    /// The levels of headings whose last one before a page a header shows.
+    pub(crate) headings_before: std::collections::BTreeSet<u8>,
     /// The names of the texts that headers look for.
     pub(crate) mark_names: std::collections::BTreeSet<String>,
     /// Where headers look for such a text, and its name.
@@ -193,6 +262,8 @@ pub struct Pictures {
     pub known: BTreeMap<String, Result<Found, String>>,
     /// How many dots of pictures that are written anew may still be read.
     pub dots: u64,
+    /// The moment at which the reading of the document gives up.
+    pub until: Option<std::time::Instant>,
     /// What was taken out of pictures, as warnings.
     pub mended: Vec<Problem>,
     /// The bitmaps of the SVG pictures, for older programs.
@@ -215,6 +286,29 @@ impl Cx {
             elements_reported: false,
             deadline: None,
             em: 11.0,
+            handed: std::sync::Arc::default(),
+            given: Map::new(),
+            word_looks: BTreeMap::new(),
+            room: PAGE,
+            outline: PAGE,
+            sheet: PAGE,
+            paper: Map::new(),
+            grid: Default::default(),
+            line_looks: Default::default(),
+            line_em: None,
+            grown: 1.0,
+            has_size: false,
+            size_from: SizeFrom::Style,
+            passed_from: SizeFrom::Said,
+            line_from: SizeFrom::Said,
+            head_size: None,
+            box_plain: None,
+            hidden: false,
+            passed: Default::default(),
+            style_sizes: Default::default(),
+            note_sizes: Default::default(),
+            as_drawing: false,
+            below_text: 70.9,
             timed_out: false,
             sections: 0,
             tocs: 0,
@@ -243,6 +337,7 @@ impl Cx {
             titles: Vec::new(),
             index_places: Vec::new(),
             indexed: false,
+            headings_before: std::collections::BTreeSet::new(),
             mark_names: std::collections::BTreeSet::new(),
             running: Vec::new(),
             marks: Vec::new(),
@@ -270,6 +365,103 @@ impl Cx {
                 dots: crate::convert::ALL_DOTS,
                 ..Pictures::default()
             },
+        }
+    }
+
+    /// Reads something only to learn about it: what goes wrong and what it
+    /// names leaves no trace, but it counts as work.
+    pub(crate) fn trial<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        self.apart(read).0
+    }
+
+    /// Reads what will not stand in the document only to say what is wrong
+    /// with it.
+    pub(crate) fn rehearse<T>(&mut self, read: impl FnOnce(&mut Self) -> T) {
+        let path = self.path.len();
+        let (_, mut t) = self.apart(read);
+        t.path.truncate(path);
+        for p in t.problems {
+            if self.problems.len() >= MAX_PROBLEMS {
+                self.drop_problem();
+            } else {
+                self.problems.push(p);
+            }
+        }
+        self.dropped += t.dropped;
+    }
+
+    /// The style of the header or footer whose content begins here.
+    pub(crate) fn enters_edge(&self) -> Option<&'static str> {
+        let [.., Seg::Key(page), Seg::Key(key)] = &self.path[..] else {
+            return None;
+        };
+        if page != "page" {
+            return None;
+        }
+        match key.replace('-', "_").as_str() {
+            "header" | "first_header" | "even_header" => Some("header"),
+            "footer" | "first_footer" | "even_footer" => Some("footer"),
+            _ => None,
+        }
+    }
+
+    /// Reads something with a state of its own, which is given back. The
+    /// limits are those of the whole document.
+    fn apart<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> (T, Self) {
+        let mut t = Self::new(self.max_depth, self.max_elements);
+        (t.depth, t.elements) = (self.depth, self.elements);
+        (t.deadline, t.timed_out) = (self.deadline, self.timed_out);
+        t.path = std::mem::take(&mut self.path);
+        t.pictures = std::mem::take(&mut self.pictures);
+        t.word_looks = std::mem::take(&mut self.word_looks);
+        t.style_names = std::mem::take(&mut self.style_names);
+        (t.em, t.line_em, t.grown) = (self.em, self.line_em, self.grown);
+        (t.room, t.sheet, t.outline) = (self.room, self.sheet, self.outline);
+        t.below_text = self.below_text;
+        t.paper = self.paper.clone();
+        t.grid = self.grid.clone();
+        t.handed = self.handed.clone();
+        (t.size_from, t.passed_from) = (self.size_from, self.passed_from);
+        (t.line_from, t.head_size) = (self.line_from, self.head_size);
+        t.box_plain = self.box_plain;
+        t.line_looks = self.line_looks.clone();
+        t.passed = self.passed.clone();
+        t.style_sizes = self.style_sizes.clone();
+        t.quoting = self.quoting.clone();
+        t.template = self.template.clone();
+        t.template_failed = self.template_failed;
+        (t.in_group, t.as_drawing) = (self.in_group, self.as_drawing);
+        (t.in_note, t.in_cell, t.in_shape) = (self.in_note, self.in_cell, self.in_shape);
+        (t.in_change, t.in_margin) = (self.in_change, self.in_margin);
+        (t.in_figure, t.in_comment) = (self.in_figure, self.in_comment);
+        (t.in_tracked, t.drawn) = (self.in_tracked, self.drawn);
+        t.hidden = self.hidden;
+        t.holders = self.holders.clone();
+        let count = t.pictures.count;
+        let out = read(&mut t);
+        t.pictures.count = count;
+        self.pictures = std::mem::take(&mut t.pictures);
+        self.word_looks = std::mem::take(&mut t.word_looks);
+        self.style_names = std::mem::take(&mut t.style_names);
+        self.path = std::mem::take(&mut t.path);
+        // When the limits are reached, what comes next says so.
+        self.elements = t.elements;
+        self.timed_out |= t.timed_out;
+        (out, t)
+    }
+
+    /// Gives what was said since `from` another place: what stood below
+    /// `old`, seen from here, stands below `new`.
+    pub(crate) fn moved_to(&mut self, from: (usize, usize), old: &str, new: &str) {
+        let here = self.pointer();
+        let old = format!("{here}{old}");
+        let problems = self.problems.iter_mut().skip(from.0);
+        for p in problems.chain(self.told.iter_mut().skip(from.1)) {
+            if let Some(rest) = p.path.strip_prefix(&old)
+                && (rest.is_empty() || rest.starts_with('/'))
+            {
+                p.path = format!("{here}{new}{rest}");
+            }
         }
     }
 
@@ -416,6 +608,7 @@ impl Cx {
     /// Sets the moment at which reading gives up.
     pub fn set_deadline(&mut self, deadline: Option<std::time::Instant>) {
         self.deadline = deadline;
+        self.pictures.until = deadline;
     }
 
     /// The moment at which reading gives up.
@@ -715,7 +908,9 @@ impl Defs {
 
     /// The collected schemas.
     pub fn into_map(self) -> Map<String, Value> {
-        self.defs.into_iter().collect()
+        let mut all = self.defs.into_iter().collect();
+        crate::adapt::fill_handed(&mut all);
+        all
     }
 }
 
@@ -783,7 +978,17 @@ fn own_size<T: Object>(map: &Map<String, Value>, around: f64) -> f64 {
 pub fn decode_map<T: Object>(map: &Map<String, Value>, cx: &mut Cx, skip: &[&str]) -> T {
     let mut out = T::default();
     let around = cx.em;
-    let inner = own_size::<T>(map, around);
+    let given = if cx.given.is_empty() {
+        Map::new()
+    } else {
+        std::mem::take(&mut cx.given)
+    };
+    let inner = if given.contains_key("size") {
+        own_size::<T>(&given, around)
+    } else {
+        own_size::<T>(map, around)
+    };
+    let mut other_words = false;
     for (key, fv) in map {
         // A size counts in that of the text around, all else in the size.
         cx.em = if key == "size" { around } else { inner };
@@ -814,7 +1019,24 @@ pub fn decode_map<T: Object>(map: &Map<String, Value>, cx: &mut Cx, skip: &[&str
         if !known {
             let mut names = Vec::new();
             T::field_names(&mut names);
-            if names.contains(&"tracking")
+            if match k {
+                "leading" => names.contains(&"line_spacing"),
+                "par_spacing" => names.contains(&"line_spacing") && names.contains(&"below"),
+                "region" => names.contains(&"lang"),
+                _ => false,
+            } {
+                other_words = true;
+                continue;
+            }
+            match crate::adapt::passes(T::NAME, k) {
+                Some(None) => continue,
+                Some(Some(why)) => {
+                    cx.key(key, |cx| cx.warn(format!("has no effect: {why}"), None));
+                    continue;
+                }
+                None => {}
+            }
+            if (names.contains(&"tracking") || crate::adapt::holds(T::NAME))
                 && let Some(why) = crate::finer::unknown_to_word(k)
             {
                 cx.key(key, |cx| cx.warn(format!("has no effect: {why}"), None));
@@ -828,6 +1050,25 @@ pub fn decode_map<T: Object>(map: &Map<String, Value>, cx: &mut Cx, skip: &[&str
                 );
             });
         }
+    }
+    if other_words {
+        let mut names = Vec::new();
+        T::field_names(&mut names);
+        let target = |k: &str| names.contains(&if k == "par_spacing" { "below" } else { k });
+        for (key, v) in crate::adapt::translated(map, &target, cx) {
+            let key = if key == "par_spacing" { "below" } else { key };
+            // What is said in the words of Word goes first.
+            if key == "lang" || !map.contains_key(key) {
+                out.set_field(key, &v, cx);
+            }
+        }
+    }
+    if !given.is_empty() {
+        crate::adapt::settle(&mut out, given, cx);
+    }
+    let looks = crate::adapt::of_style(T::NAME, map, cx);
+    if !looks.is_empty() {
+        crate::adapt::settle(&mut out, looks, cx);
     }
     cx.em = around;
     for req in T::required() {

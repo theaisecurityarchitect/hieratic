@@ -3135,6 +3135,73 @@ impl Template {
         Ok((out, document, Around::default()))
     }
 
+    /// The size of letters of one of them.
+    pub fn letters_of(&self, name: &str) -> Option<f64> {
+        self.letters().get(name).copied()
+    }
+
+    /// The sizes of letters its styles of paragraphs have, by the names used
+    /// in JSON, also those they build on.
+    pub fn letters<'a>(&'a self) -> BTreeMap<String, f64> {
+        let Some(root) = &self.styles else {
+            return BTreeMap::new();
+        };
+        let size = |e: &Element| -> Option<f64> {
+            let said = e.child("w:rPr")?.child("w:sz")?.attr("w:val")?;
+            // Word writes whole half points, and no more than these.
+            let half = said
+                .parse::<u16>()
+                .ok()
+                .filter(|h| (1..=3276).contains(h))?;
+            // Nothing larger can be said in the document, so where content
+            // grows or moves, a larger size of a template counts as the most.
+            Some((f64::from(half) / 2.0).min(1584.0))
+        };
+        let usual = root
+            .child("w:docDefaults")
+            .and_then(|d| d.child("w:rPrDefault"))
+            .and_then(size);
+        let mut all = BTreeMap::new();
+        for e in root.elements().filter(|e| e.name == "w:style") {
+            if let Some(id) = e.attr("w:styleId") {
+                let base = e.child("w:basedOn").and_then(|b| b.attr("w:val"));
+                all.insert(id, (size(e), base));
+            }
+        }
+        // Without a word Word writes in this size.
+        let usual = usual.unwrap_or(10.0);
+        let mut known: BTreeMap<&str, f64> = BTreeMap::new();
+        let mut of = |id: &'a str| -> Option<f64> {
+            all.get(id)?;
+            let mut chain = Vec::new();
+            let mut next = Some(id);
+            let mut found = usual;
+            while let Some(id) = next {
+                if let Some(size) = known.get(id) {
+                    found = *size;
+                    break;
+                }
+                // A style that builds on itself ends here.
+                known.insert(id, usual);
+                chain.push(id);
+                let (own, base) = all.get(id).copied().unwrap_or((None, None));
+                if let Some(own) = own {
+                    found = own;
+                    break;
+                }
+                next = base;
+            }
+            known.extend(chain.into_iter().map(|id| (id, found)));
+            Some(found)
+        };
+        let own = BUILTIN_STYLES.iter().map(|(key, id, ..)| (*key, *id));
+        let named = self.style_names.iter();
+        let named = named.filter(|(_, (_, kind))| *kind == StyleKind::Paragraph);
+        own.chain(named.map(|(name, (id, _))| (&**name, &**id)))
+            .filter_map(|(name, id)| Some((name.to_owned(), of(id)?)))
+            .collect()
+    }
+
     /// One of the settings that are taken over, as XML, if the template
     /// has it and it says nothing but how text is set.
     pub fn setting(&self, name: &str) -> Option<String> {

@@ -70,14 +70,17 @@ impl RelPoint {
     }
 }
 
-fn number(v: &Value, cx: &mut Cx) -> Option<f64> {
+/// Reads a number; a share is one of `whole`.
+fn number(v: &Value, whole: f64, cx: &mut Cx) -> Option<f64> {
     if let Value::String(s) = v {
-        if s.trim().ends_with('%') {
-            cx.error_hint(
-                "a point of an outline has fixed places, no shares",
-                "give points as numbers or lengths, and bring the outline to size with \"width\"",
-            );
-            return None;
+        if let Some(share) = s.trim().strip_suffix('%') {
+            return match share.trim().parse::<f64>() {
+                Ok(n) if n.is_finite() && n.abs() <= 1000.0 => Some(n / 100.0 * whole),
+                _ => {
+                    cx.error("a share is -1000% to 1000%", None);
+                    None
+                }
+            };
         }
         return crate::values::Length::decode(v, cx).map(|l| l.0);
     }
@@ -98,8 +101,8 @@ impl Decode for RelPoint {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         match v {
             Value::Array(a) if a.len() == 2 => {
-                let x = cx.index(0, |cx| number(&a[0], cx));
-                let y = cx.index(1, |cx| number(&a[1], cx));
+                let x = cx.index(0, |cx| number(&a[0], cx.outline.0, cx));
+                let y = cx.index(1, |cx| number(&a[1], cx.outline.1, cx));
                 Some(Self(x?, y?))
             }
             _ => {

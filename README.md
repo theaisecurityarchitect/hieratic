@@ -64,7 +64,8 @@ Text, styles, lists, tables, sections, headers and footers, links, tables of
 contents, footnotes and endnotes, fields, figures with captions,
 cross-references, lists of figures, pictures, charts with their data,
 formulas, shapes, text boxes, groups, and diagrams in the notation of Mermaid
-that stay shapes work and are checked in Word.
+that stay shapes, codes to scan, blacked out text and pages of PDF files work
+and are checked in Word.
 So do watermarks, comments, tracked changes, places to fill in, and writing
 into a company template (a DOCX or DOTX whose styles, headers and footers are
 taken over), data filled into a document (placeholders, calculating,

@@ -271,6 +271,19 @@ pub struct Role {
     /// The corners, if they are round. Then the first row, the last one or
     /// both are strips that are drawn.
     pub round: Option<Box<Round>>,
+    /// Whether it stands at an edge of the page, with the text around it.
+    pub afloat: Option<Afloat>,
+}
+
+/// Where a table stands that is not in the text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Afloat {
+    /// At the bottom rather than at the top.
+    pub bottom: bool,
+    /// As wide as the page with all its columns.
+    pub page: bool,
+    /// The distance to the text, in points.
+    pub clearance: f64,
 }
 
 /// A box with round corners.
@@ -509,6 +522,20 @@ pub fn pad(map: &Map<String, Value>, cx: &mut Cx) -> Table {
     }
 }
 
+/// Blocks held together by nothing that is seen.
+pub(crate) fn held(content: Content) -> Table {
+    let cell = Cell {
+        content,
+        ..Cell::default()
+    };
+    Table {
+        columns: Some(Columns(vec![Width::Fraction(1.0)])),
+        rows: vec![row(vec![CellSpec(cell)])],
+        inset: Some(Sides::all(Size(Length::ZERO))),
+        ..plain()
+    }
+}
+
 fn row(cells: Vec<CellSpec>) -> RowSpec {
     RowSpec(Row {
         cells,
@@ -692,6 +719,7 @@ fn empty_cell() -> Cell {
     Cell {
         content: Content(vec![Block::Space(Space {
             amount: Size(Length::pt(1.0)),
+            weak: false,
         })]),
         inset: Some(Sides::default()),
         ..Cell::default()
@@ -734,7 +762,7 @@ fn entry(
 /// Reads a list of `terms`.
 pub fn terms(map: &Map<String, Value>, cx: &mut Cx) -> Option<Terms> {
     let before = cx.problem_count();
-    let list: TermList = decode_map(map, cx, &["type"]);
+    let list: TermList = decode_map(map, cx, &["type", crate::rough::QUOTED]);
     if list.items.is_empty() {
         if cx.problem_count() == before {
             cx.error_hint(
@@ -746,6 +774,8 @@ pub fn terms(map: &Map<String, Value>, cx: &mut Cx) -> Option<Terms> {
     }
     let separator = list.separator.unwrap_or_else(|| "\u{2002}".into());
     let hanging = list.hanging_indent;
+    // A term without a paragraph to go with has the looks from around.
+    let alone = crate::adapt::paragraph(cx);
     let items = list.items.into_iter().map(|TermEntry(item)| {
         let mut blocks = item.description.0;
         let mut line = vec![
@@ -761,7 +791,7 @@ pub fn terms(map: &Map<String, Value>, cx: &mut Cx) -> Option<Terms> {
         let joins = matches!(blocks.first(), Some(Block::Par(p)) if p.drop_cap.is_none() && p.was.is_none());
         let mut first = match blocks.first_mut() {
             Some(Block::Par(p)) if joins => std::mem::take(p),
-            _ => Par::default(),
+            _ => alone.clone(),
         };
         line.append(&mut first.text.0);
         first.text = Inline(line);
@@ -792,9 +822,9 @@ pub fn terms(map: &Map<String, Value>, cx: &mut Cx) -> Option<Terms> {
 pub fn repeat(map: &Map<String, Value>, cx: &mut Cx) -> Option<(Leader, TextProps)> {
     if map.get("gap").is_some_and(|v| !is_zero(v)) {
         cx.key("gap", |cx| {
-            cx.error_hint(
-                "Word sets the distance between repeated signs itself",
-                "remove \"gap\"",
+            cx.warn(
+                "has no effect: Word sets the distance between repeated signs itself",
+                None,
             );
         });
     }

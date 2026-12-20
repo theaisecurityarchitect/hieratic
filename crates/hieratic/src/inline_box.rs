@@ -67,6 +67,17 @@ pub(crate) fn decode(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
     if !stands_here("box", cx) {
         return None;
     }
+    if let Some(only) = crate::moved::alone(map) {
+        // A box that does nothing but hold what is turned or slanted.
+        let path = map.get("content").is_some_and(Value::is_array);
+        return cx.key("content", |cx| {
+            if path {
+                cx.index(0, |cx| crate::model::decode_inline_object(only, cx))
+            } else {
+                crate::model::decode_inline_object(only, cx)
+            }
+        });
+    }
     let before = cx.problem_count();
     let around = std::mem::replace(&mut cx.in_group, 0);
     cx.in_shape = true;
@@ -190,6 +201,9 @@ pub(crate) fn decode(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
         spec,
         form: Form::Preset("rect"),
         glue: None,
+        tilt: None,
+        mirror: false,
+        flow: crate::shape::TextFlow::default(),
         mark: None,
         in_line: Some(Box::new(in_line)),
     })))

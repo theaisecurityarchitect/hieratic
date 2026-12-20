@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::decode::{Cx, Decode, Defs, decode_map, shorten};
 use crate::model::{TextProps, Theme};
 use crate::shape::{Fill, Gradient, GradientKind};
-use crate::values::{Color, Dash, Line, Size, Stroke};
+use crate::values::{Color, Dash, Length, Line, Size, Stroke};
 use crate::xml::Xml;
 use crate::{keyword, object};
 
@@ -154,6 +154,10 @@ object! {
         pub font_width: Option<FontWidth>,
         /// An outline around the letters.
         pub text_stroke: Option<Stroke>,
+        /// A line over the text: true, or an object with its stroke. Word draws it as a small formula around each word.
+        pub overline: Option<Overline>,
+        /// The width of the space between words: a share of the usual one such as "150%", or a length that is added to it.
+        pub word_spacing: Option<WordSpacing>,
     }
 }
 
@@ -170,7 +174,9 @@ impl Finer {
             ligatures,
             features,
             font_width,
-            text_stroke
+            text_stroke,
+            overline,
+            word_spacing
         )
     }
 }
@@ -479,6 +485,87 @@ impl Decode for Strike {
     }
 }
 
+/// A line over text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Overline(pub bool);
+
+impl Decode for Overline {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        Strike::decode(v, cx).map(|s| Self(s.0))
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        Strike::schema(defs)
+    }
+}
+
+/// The room between words.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WordSpacing {
+    /// A share of the usual room.
+    pub share: f64,
+    /// What is added, in points.
+    pub more: f64,
+    /// What a space has in points where nothing else is known.
+    space: f64,
+}
+
+/// How wide a space is, in heights of the letters: so in most fonts.
+const SPACE: f64 = 0.25;
+
+impl WordSpacing {
+    /// What each space gets more than usual, in points.
+    pub(crate) fn extra(&self, size: Option<f64>) -> f64 {
+        let space = size.map_or(self.space, |s| s * SPACE);
+        let extra = (self.share - 1.0) * space + self.more;
+        // It never goes back over the letters.
+        extra.clamp(-space, 1000.0)
+    }
+}
+
+impl Decode for WordSpacing {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let space = cx.em * SPACE;
+        let length = |more: f64| Self {
+            share: 1.0,
+            more,
+            space,
+        };
+        let Value::String(s) = v else {
+            return Length::decode(v, cx).map(|l| length(l.0));
+        };
+        let Some((share, rest)) = s.split_once('%') else {
+            return Length::decode(v, cx).map(|l| length(l.0));
+        };
+        let share = share.trim().parse::<f64>().ok();
+        let share = share.filter(|s| (0.0..=1000.0).contains(s));
+        let rest = rest.replace(' ', "");
+        let more = if rest.is_empty() {
+            Some(0.0)
+        } else if rest.starts_with(['+', '-']) {
+            Length::decode(&Value::String(rest.trim_start_matches('+').into()), cx).map(|l| l.0)
+        } else {
+            None
+        };
+        let Some((share, more)) = share.zip(more) else {
+            cx.error_hint(
+                format!("\"{}\" is not a width of a space", shorten(s)),
+                "write a share from 0% to 1000% such as \"150%\", or a length such as \"2pt\"",
+            );
+            return None;
+        };
+        Some(Self {
+            share: share / 100.0,
+            more,
+            space,
+        })
+    }
+
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "type": ["string", "number"] })
+    }
+}
+
 object! {
     /// A highlight behind text, with a line around it. Word draws it with
     /// square corners, as high as the line.
@@ -580,13 +667,13 @@ impl Decode for Highlight {
 /// Why Word lacks a property of text that the sibling for PDF knows.
 pub(crate) fn unknown_to_word(key: &str) -> Option<&'static str> {
     Some(match key {
-        "overline" => "Word has no line over text",
-        "word_spacing" | "justification_limits" => "Word sets the room between words by itself",
+        "justification_limits" => "Word sets the room between words by itself",
         "costs" | "linebreaks" => {
             "Word breaks lines by its own rules; \"hyphenate\" and \"widow_control\" are there"
         }
         "cjk_latin_spacing" | "overhang" => "Word decides this by the language of the text",
         "variations" => "Word shows the named styles of a font only",
+        "pdf" => "it is about PDF files, which Word writes by its own settings",
         "top_edge" | "bottom_edge" => "Word measures a line by its font; see \"line_spacing\"",
         _ => return None,
     })

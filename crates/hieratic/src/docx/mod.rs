@@ -221,6 +221,59 @@ impl Rels {
 
 const CT_MAIN: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
 
+/// Whether a style, or one it is built on, begins a new page.
+fn breaks(doc: &Document, name: &str) -> bool {
+    let mut next = Some(name);
+    // A circle is reported elsewhere.
+    for _ in 0..16 {
+        let Some(style) = next.and_then(|n| doc.styles.get(n)) else {
+            break;
+        };
+        if let Some(b) = style.par.page_break_before {
+            return b;
+        }
+        next = style.extends.as_deref();
+    }
+    name != "normal" && breaks(doc, "normal")
+}
+
+/// Whether a document begins with a table and has words in a group later on.
+/// LibreOffice leaves out the words of every group then; a paragraph in front
+/// of the table that nobody sees keeps them.
+fn loses_words(body: &str, doc: &Document, styles: &styles::Styles) -> bool {
+    let Some(table) = body.find("<w:tbl>") else {
+        return false;
+    };
+    let par = body.find("<w:p>").into_iter().chain(body.find("<w:p "));
+    let first = par.min().is_none_or(|par| table < par);
+    // A new page in front of the table would leave one with nothing on it.
+    let fresh = || {
+        let end = body[table..]
+            .find("</w:p>")
+            .map_or(body.len(), |i| table + i);
+        let first = &body[table..end];
+        let id = |name: &str| format!("<w:pStyle w:val=\"{}\"/>", styles.id(name));
+        let named = first.contains("<w:pStyle ");
+        let by_style = doc.styles.keys().any(|name| {
+            let used = if named {
+                first.contains(&id(name))
+            } else {
+                name == "normal"
+            };
+            used && breaks(doc, name)
+        });
+        !by_style && !first.contains("<w:pageBreakBefore/>")
+    };
+    first
+        && fresh()
+        && body.split("<wpg:wgp>").skip(1).any(|group| {
+            group
+                .split("</wpg:wgp>")
+                .next()
+                .is_some_and(|g| g.contains("<w:t"))
+        })
+}
+
 /// Writes `doc` as the bytes of a DOCX file.
 ///
 /// `max_bytes` bounds the parts together before compression, and the file.
@@ -250,7 +303,11 @@ pub fn write(
         };
     }
     x.open("w:body", &[]);
-    x.raw(&inner.finish());
+    let inner = inner.finish();
+    if loses_words(&inner, doc, &body.styles) {
+        body::thin_par(&mut x);
+    }
+    x.raw(&inner);
     x.close("w:body").close("w:document");
     let document = body.steady(x.finish());
     if body.timed_out {

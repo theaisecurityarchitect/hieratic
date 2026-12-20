@@ -42,6 +42,7 @@ const ORDERS: &[(&str, &[&str])] = &[
             "a:pattFill",
             "a:ln",
             "a:effectLst",
+            "a:scene3d",
         ],
     ),
     (
@@ -805,6 +806,16 @@ impl Package {
                 .filter_map(|e| e.attr("w:abstractNumId"))
                 .collect();
             for n in numbering.elements().filter(|e| e.name == "w:num") {
+                // Word shows no marks of a level that only begins anew beside
+                // one the list brings itself.
+                let over: Vec<bool> = n
+                    .elements()
+                    .filter(|e| e.name == "w:lvlOverride")
+                    .map(|e| e.elements().any(|l| l.name == "w:lvl"))
+                    .collect();
+                if over.contains(&true) && over.contains(&false) {
+                    out.push("word/numbering.xml: a list brings only some of its levels".into());
+                }
                 num_ids.insert(n.attr("w:numId").unwrap_or("").to_owned());
                 let a = n
                     .child("w:abstractNumId")

@@ -43,7 +43,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Page and column breaks, line numbers, page borders, vertical alignment
 - [x] Watermarks: a text or a picture behind every page, by section
 - [x] The colour of the paper (shown on screen; printed only if Word is told to)
-- [x] Content behind every page, by section; cover pages (in front of the page is not possible: Word draws what repeats behind the text)
+- [x] Content behind every page, by section; cover pages (`foreground` lies above the background and below the text, since Word draws all that repeats behind the text)
 
 ## 4. Elements
 - [x] Tables: widths, merged cells, repeated headers, borders, shading, alignment, nested tables
@@ -92,7 +92,7 @@ exported to PDF by Word, and the pages looked at.
 - [x] Good own templates with sample data: letter, offer, contract, report, minutes, CV, invoice (`examples/templates`, in German)
 
 ## 7. Quality
-- [x] The format in pieces, for models that cannot take in the whole schema (425,000 characters): `schema table` (at most 29,000 characters a part), `example table`; an unknown name brings the list
+- [x] The format in pieces, for models that cannot take in the whole schema (700,000 characters): `schema table` (at most 33,000 characters a part), `example table`; an unknown name brings the list
 - [x] Ten tasks in plain words with fixed checks (`evals/tasks.json`, `evals/check.py`), tried with right and wrong answers of our own (`evals/selftest.py`) and with hostile files
 - [ ] A model has worked on these tasks
 - [x] Warnings for what a document says without any effect
@@ -135,6 +135,11 @@ Words of Medu
 - [x] `above` and `below` for lists and `terms`, `gap`, `above`, `below` and `outlined` for `figure`, `supplement` for `ref`, `radius` and `outset` for `block`, `alt` for formulas, `within` for figures and formulas, `scaling` for pictures, the paper colour by section
 - [x] `quote` in a line of text and `smart_quotes`, with the marks of the language
 - [x] A `box` in a line of text, lines to fill in, `"1fr"` between entries side by side, columns that are as wide as their content beside `"1fr"`, `row_gutter` with rows that repeat, `\hline` and `\\[2mm]` in formulas
+- [x] Looks that go on from an element to what is in it; `leading`, `par_spacing`, `region`; `overline`, `word_spacing`, `lower`; numbers that count down; heights of rows; space and column breaks that go away; the sizes and the filling of shapes in the words of Medu; pages bound at the right, `header_ascent`, `foreground`; the last heading of a page and the one before it
+- [x] Codes to scan, thirteen kinds, as drawings of Word (read back with a scanner from pages of Word)
+- [x] Content that is placed, moved, turned, scaled, slanted, hidden, blacked out, made to fit, or chosen by the room there is (sizes are estimates, since only Word lays out); figures at the top or bottom of the page
+- [x] A page of a PDF file as a picture (drawn by Medu)
+- [x] Every example of the description of Medu is taken, and every property has its effect or a warning why not
 
 Other programs
 - [x] More signs that count: Greek, Hebrew, Arabic, Chinese, Japanese and Korean, circles, `001`, words between apostrophes; page numbers in a pattern

@@ -114,7 +114,7 @@ fn lines_at_text_and_highlights_say_how_they_look() {
     assert_eq!(
         warnings(r#""underline": {"offset": "2pt"}, "overline": true, "costs": {"runt": "0%"}"#)
             .len(),
-        3
+        2
     );
     assert!(warnings(r#""highlight": {"fill": "red"}"#).is_empty());
 }
