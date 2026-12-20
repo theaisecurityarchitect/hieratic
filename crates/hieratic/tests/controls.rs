@@ -217,6 +217,8 @@ fn controls_are_bound_to_data() {
         .descendants("w15:dataBinding")
         .iter()
         .map(|b| b.attr("w:xpath").unwrap().to_owned())
+        // Those of boxes to tick have the same name.
+        .filter(|path| !path.ends_with("ns0:ok[1]"))
         .collect();
     assert_eq!(
         outer,

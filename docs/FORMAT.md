@@ -252,7 +252,10 @@ with `left`, `right`, `top`, `bottom`, `x`, `y` and `rest`.
 A `stack` sets its `items` one after the other, with `spacing` between them.
 `dir` is `"ttb"` (down, the default), `"btt"`, `"ltr"` or `"rtl"`. Side by
 side the entries are as wide as their content. The element `space` between
-two entries takes the place of `spacing` there.
+two entries takes the place of `spacing` there. Side by side, both also take a
+share of the room that is left: with `"spacing": "1fr"` the entries reach from
+margin to margin. One below the other they are lengths, since only Word knows
+how much is left on a page.
 
 Word has none of these elements. They become tables without lines, which run
 over pages and can be changed like any other table. A table has no round
@@ -263,6 +266,27 @@ whatever the `inset` says. Inside the text of a shape Word draws nothing, so
 there a block has no `radius`; the shape can have one. Above and below, an
 `outset` takes of the `above` and `below` of the box. What Word does not allow in a table, such as page breaks, has no
 place in them.
+
+A `box` in a line of text is a box around a few words, or an empty one:
+
+```json
+["Press ", {"type": "box", "stroke": "0.5pt", "inset": {"x": 4, "y": 1}, "radius": 3, "content": "Ctrl+C"}, "."]
+["Name: ", {"type": "box", "width": "1fr", "stroke": {"bottom": "0.5pt"}},
+  " Date: ", {"type": "box", "width": "3cm", "stroke": {"bottom": "0.5pt"}}]
+```
+
+| Property | Meaning |
+| --- | --- |
+| `content` | The text or blocks inside. More than text needs a `width`. |
+| `width` | A length or a share of the line; as wide as the text by default. `"1fr"` makes an empty box with at most a line below: a line to fill in that takes the rest of the line. |
+| `height` | A length. As high as the content by default; what does not fit is cut off. |
+| `baseline` | How far the box is raised above the line. |
+| `fill`, `stroke`, `radius`, `inset`, `outset` | As for a `block`, but the lines of a box all look the same, though not each side needs one. `fill` may be all that fills a shape. An `outset` takes room in the line. |
+| the text properties | For the text inside. |
+
+It becomes a text box that stands in the line like a letter, so it has no place
+in another drawing, and in a note it can only be empty. Word fits it to its text
+when it opens the file.
 
 ### Lists of terms
 
@@ -987,14 +1011,15 @@ signs and functions. A name that is not known is an error with a suggestion.
 
 Word sets formulas in its own way, and some things are left to it:
 
-- How large a part is (`\displaystyle`, `\dfrac`, `\Big`), and the extra room
-  of `\\\\[2mm]`. A pair such as `\bigl( … \bigr)` grows with what it holds.
+- How large a part is (`\displaystyle`, `\dfrac`, `\Big`). A pair such as `\bigl( … \bigr)` grows with what it holds.
 - `\mathcal` and `\mathscr` are the same letters.
 - A sum and a function hold what they apply to. Hieratic takes what follows,
   up to the next sign such as `+` or `=`; this only matters when the formula
   is changed in Word.
-- An `array` may have lines between its columns. Word has none between rows:
-  `\hline` is an error.
+- An `array` may have lines between its columns, and between its rows with
+  `\hline`. Where both meet there is a small gap. Two `\hline` in a row are one.
+- `\\\\[2mm]` adds room below a line or a row. Less room than usual, as with a
+  negative length, is nothing Word knows.
 - More than six growing brackets inside one another: the inner ones keep the
   size of the text.
 
@@ -1361,7 +1386,7 @@ takes the place of its own word, and an empty text leaves that out.
 
 | Property | Meaning |
 | --- | --- |
-| `columns` | How many, or the width of each: a length, a share of the table (`"30%"`), a part of what is left (`"1fr"`), or `"auto"`. Worked out from the rows by default. At most 63. |
+| `columns` | How many, or the width of each: a length, a share of the table (`"30%"`), a part of what is left (`"1fr"`), or `"auto"`: beside columns with a part of what is left as wide as the content, otherwise an equal share. Worked out from the rows by default. At most 63. |
 | `width` | The width of the table: a length, a share of the text width, or `"auto"`. |
 | `header` | Header rows: bold, and repeated on every page the table runs over (`"repeat": false` turns that off). |
 | `rows` | The rows of the body. A row is an array of cells, or an object with `cells`, `height`, `exact_height` and `breakable`. A height is that of the whole row, with the distance from the lines to the content. |
@@ -2577,15 +2602,22 @@ same text on the same pages, but shows some things in another way:
 - `valign` is not known there: text that stands in the middle or at the
   bottom of a page, as on a cover, stands at the top.
 - A formula of several lines shows the signs `&` at which Word aligns them.
-- A box to tick that is bound to data shows "true" in place of the tick.
-- Line numbers run through the whole document and not only through the
-  sections that ask for them.
+- LibreOffice puts the text of a `box` in a line at the beginning of the
+  paragraph, as of every text box in a line that is fitted to its text.
+- A formula with lines between its rows loses the lines.
 - A watermark is larger.
 - `repeat` does not fill the line where Word's own tab for it has to be
   used. Hieratic writes an ordinary one where that does the same: in plain
   paragraphs, cells, headers and footers without a template, on the left,
-  without an indent, tab stops or other tabs, and with one such place on a
-  line.
+  without an indent, tab stops or other tabs. Several such places on a line
+  share the room that the words leave; how wide those are is an estimate.
+
+These stay, since mending them would cost something in Word: only Word knows
+the numbers of the pages, text placed at the bottom of a page would have to be
+a table, a watermark under another name could no longer be taken out with the
+command of Word, and a text box that is not fitted would no longer follow its
+text. What can be mended without that is: line numbers count only where they
+should, and a box to tick shows its tick.
 
 Apple Pages 15.4 opens all examples too, and 23 of 27 have as many pages as
 in Word. Some things are lost there or look different:
@@ -2635,8 +2667,9 @@ Word document is:
   both. Here they can float, turn and carry a name, a shadow or a link.
   `shape`, `textbox` and `group` are only here.
 - The `height` of a `block` is a length, and so is its `radius`. `box`
-  is another name for it and stands between paragraphs, not in a line of text.
-  A `stack` takes lengths between its entries, not shares such as `"1fr"`. A
+  is another name for it between paragraphs. In a line of text the lines of a
+  `box` all look the same, and one that is `"1fr"` wide is a line to fill in.
+  A `stack` takes shares such as `"1fr"` only between entries side by side. A
   `repeat` knows the signs Word can repeat.
 - `background` is in both. `foreground` is not here, since Word draws what
   repeats on every page behind the text.

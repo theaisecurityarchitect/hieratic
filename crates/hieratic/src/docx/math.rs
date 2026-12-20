@@ -66,12 +66,6 @@ pub fn unsupported(m: &Math) -> Option<(&'static str, &'static str)> {
             base, above, below, ..
         } => unsupported(base).or_else(|| either(above, below)),
         Math::Table(t) => {
-            if !t.horizontal.is_empty() {
-                return Some((
-                    "the formulas of Word have no lines between rows (\\hline)",
-                    "leave the line out, or write a \"table\" with formulas in its cells",
-                ));
-            }
             let width = t.rows.iter().map(Vec::len).max().unwrap_or(0).max(
                 // Lines between columns reach over all that are named.
                 if t.vertical.is_empty() {
@@ -84,6 +78,13 @@ pub fn unsupported(m: &Math) -> Option<(&'static str, &'static str)> {
                 return Some((
                     "a matrix in Word has at most 64 columns",
                     "divide it, or write a \"table\"",
+                ));
+            }
+            // Each is a box of its own, and Word takes long over many.
+            if t.horizontal.len() > 200 {
+                return Some((
+                    "a formula has at most 200 lines between rows",
+                    "divide it, or write a \"table\" with formulas in its cells",
                 ));
             }
             // Rows that are shorter are filled up.
@@ -845,7 +846,7 @@ impl<'a> Formulas<'a> {
         };
         if t.lines {
             self.open("m:eqArr", &[("m:baseJc", line)]);
-            for row in &t.rows {
+            for (at, row) in t.rows.iter().enumerate() {
                 self.flush();
                 self.x.open("m:e", &[]);
                 let before = self.x.len();
@@ -865,6 +866,8 @@ impl<'a> Formulas<'a> {
                 if self.x.len() == before {
                     self.push(NOTHING, Look::default());
                 }
+                let all: Vec<&Math> = row.iter().collect();
+                self.room_below(t, at, &all);
                 self.close("m:e");
             }
             return self.close("m:eqArr");
@@ -913,34 +916,164 @@ impl<'a> Formulas<'a> {
         }
     }
 
-    /// Writes the first cell of a row that goes on behind a line. Both sides
-    /// are matrices of their own for Word, so this one gets the height of
-    /// the whole row, or the rows would not stand beside one another.
-    fn strut(&mut self, row: &[Math], cell: &Math) {
-        let outer = std::mem::replace(&mut self.display, false);
-        self.flush();
-        self.x.open("m:e", &[]);
+    /// Begins a row that goes on behind a line. Both sides are matrices of
+    /// their own for Word, so this one gets the height of the whole row, or
+    /// the rows would not stand beside one another.
+    fn strut(&mut self, row: &[Math]) {
         self.open("m:phant", &[("m:show", "0"), ("m:zeroWid", "1")]);
         self.x.open("m:e", &[]);
         self.symbol('(', Variant::default());
-        // Each side of a line writes the row again, so there is an end to
-        // how much is written twice.
-        let mut left = self.struts.min(200);
-        let small = row.iter().all(|m| is_small(m, &mut left));
-        self.struts = self.struts.saturating_sub(200 - left.min(200));
-        if small {
+        // Each side of a line writes the row again.
+        let all: Vec<&Math> = row.iter().collect();
+        if self.again(&all) {
             for m in row {
                 self.row(&[m]);
             }
         }
         self.close("m:e");
         self.close("m:phant");
-        self.row(&[cell]);
-        self.close("m:e");
-        self.display = outer;
     }
 
+    /// Whether a part of a formula may be written once more, where it only
+    /// takes room. There is an end to how much of that there is.
+    fn again(&mut self, parts: &[&Math]) -> bool {
+        let most = self.struts.min(200);
+        let mut left = most;
+        let small = parts.iter().all(|m| is_small(m, &mut left));
+        self.struts = self.struts.saturating_sub(most - left.min(most));
+        small
+    }
+
+    /// Lines one below the other without room between them, the first of
+    /// which is on the line of what is around.
+    fn pile(&mut self) {
+        self.open(
+            "m:eqArr",
+            &[("m:baseJc", "top"), ("m:rSpRule", "3"), ("m:rSp", "0")],
+        );
+    }
+
+    /// Adds room below a row: something unseen that hangs down as far as
+    /// the row does and then as much further as is asked for.
+    fn room_below(&mut self, t: &Table, at: usize, row: &[&Math]) {
+        let size = self.props.size.map_or(11.0, |s| s.0.0);
+        let room: f64 = t
+            .extra
+            .iter()
+            .filter(|(r, ..)| *r == at)
+            .map(|(_, room, points)| if *points { *room } else { *room * size })
+            .sum();
+        // Less room than usual is nothing Word knows.
+        if room < 0.5 {
+            return;
+        }
+        self.flush();
+        self.open(
+            "m:phant",
+            &[("m:show", "0"), ("m:zeroWid", "1"), ("m:zeroAsc", "1")],
+        );
+        self.x.open("m:e", &[]);
+        self.pile();
+        self.x.open("m:e", &[]);
+        self.symbol('x', Variant::default());
+        if self.again(row) {
+            for m in row {
+                self.row(&[m]);
+            }
+        }
+        self.close("m:e");
+        self.x.open("m:e", &[]);
+        self.open("m:phant", &[("m:show", "0"), ("m:zeroDesc", "1")]);
+        self.x.open("m:e", &[]).open("m:r", &[]);
+        // An x of Cambria Math is this share of its size high.
+        let letters = (room / 0.466 * 2.0).round().clamp(2.0, 3276.0);
+        let font = "Cambria Math";
+        self.x.open("w:rPr", &[]);
+        self.x
+            .empty("w:rFonts", &[("w:ascii", font), ("w:hAnsi", font)]);
+        self.x.empty("w:sz", &[("w:val", &letters.to_string())]);
+        self.x.close("w:rPr").leaf("m:t", &[], "x").close("m:r");
+        self.close("m:e");
+        self.close("m:phant");
+        self.close("m:e");
+        self.close("m:eqArr");
+        self.close("m:e");
+        self.close("m:phant");
+    }
+
+    /// Writes rows and columns. Word has no lines between rows, but boxes
+    /// that show single sides: the rows above a line are a matrix of their
+    /// own in a box with a line below.
     fn matrix(&mut self, t: &Table, from: usize, to: usize, line: &str) {
+        let count = t.rows.len();
+        let ruled = |at: usize| t.horizontal.contains(&at);
+        let mut ends: Vec<usize> = (1..count).filter(|at| ruled(*at)).collect();
+        ends.push(count);
+        if !ruled(0) && !ruled(count) && ends.len() == 1 {
+            return self.rows(t, from, to, line, 0..count, false);
+        }
+        let parted = ends.len() > 1;
+        if parted {
+            self.flush();
+            self.x.open("m:m", &[]).open("m:mPr", &[]);
+            self.x.empty("m:baseJc", &[("m:val", line)]);
+            self.x.empty("m:plcHide", &[("m:val", "1")]);
+            self.x.empty("m:rSpRule", &[("m:val", "3")]);
+            self.x.empty("m:rSp", &[("m:val", "0")]);
+            self.x.open("m:mcs", &[]).open("m:mc", &[]);
+            self.x.open("m:mcPr", &[]);
+            self.x.empty("m:count", &[("m:val", "1")]);
+            self.x.empty("m:mcJc", &[("m:val", "center")]);
+            self.x.close("m:mcPr").close("m:mc").close("m:mcs");
+            self.control();
+            self.x.close("m:mPr");
+        }
+        let mut start = 0;
+        for end in ends {
+            if parted {
+                self.x.open("m:mr", &[]).open("m:e", &[]);
+            }
+            let (above, below) = (start == 0 && ruled(0), ruled(end));
+            let boxed = above || below;
+            if boxed {
+                let mut hidden = Vec::new();
+                if !above {
+                    hidden.push(("m:hideTop", "1"));
+                }
+                if !below {
+                    hidden.push(("m:hideBot", "1"));
+                }
+                hidden.extend([("m:hideLeft", "1"), ("m:hideRight", "1")]);
+                self.open("m:borderBox", &hidden);
+                self.x.open("m:e", &[]);
+            }
+            self.rows(t, from, to, line, start..end, parted);
+            if boxed {
+                self.close("m:e");
+                self.close("m:borderBox");
+            }
+            if parted {
+                self.close("m:e");
+                self.x.close("m:mr");
+            }
+            start = end;
+        }
+        if parted {
+            self.close("m:m");
+        }
+    }
+
+    /// Writes some of the rows as one matrix. If they are `parted` from the
+    /// others by a line, unseen cells of those make the columns as wide.
+    fn rows(
+        &mut self,
+        t: &Table,
+        from: usize,
+        to: usize,
+        line: &str,
+        which: std::ops::Range<usize>,
+        parted: bool,
+    ) {
         self.flush();
         self.x.open("m:m", &[]).open("m:mPr", &[]);
         self.x.empty("m:baseJc", &[("m:val", line)]);
@@ -968,19 +1101,169 @@ impl<'a> Formulas<'a> {
         self.x.close("m:mPr");
         let none = Math::Row(Vec::new());
         let divided = from > 0 || to < t.align.len() && !t.vertical.is_empty();
-        for row in &t.rows {
+        for at in which.clone() {
+            let row = &t.rows[at];
             self.x.open("m:mr", &[]);
             for i in from..to.max(from + 1) {
                 let cell = row.get(i).unwrap_or(&none);
-                if divided && i == from {
-                    self.strut(row, cell);
+                let first = i == from;
+                let strut = if parted && at + 1 == which.end {
+                    Some(self.widest(t, i, &which))
                 } else {
+                    None
+                };
+                if strut.is_none() && !first {
                     self.part("m:e", cell, true);
+                    continue;
                 }
+                let outer = std::mem::replace(&mut self.display, false);
+                self.flush();
+                self.x.open("m:e", &[]);
+                let align = t.align.get(i).or(t.align.last());
+                let sides = match (&strut, align) {
+                    (Some(_), Some(ColumnAlign::Left)) => (true, false),
+                    (Some(_), Some(ColumnAlign::Right)) => (false, true),
+                    _ => (false, false),
+                };
+                if strut.is_some() {
+                    self.pile();
+                    self.x.open("m:e", &[]);
+                }
+                if sides.0 {
+                    self.neutral('&');
+                }
+                if divided && first {
+                    self.strut(row);
+                }
+                let before = self.x.len();
+                self.row(&[cell]);
+                if first {
+                    let all: Vec<&Math> = row.iter().collect();
+                    self.room_below(t, at, &all);
+                }
+                if sides.1 {
+                    self.neutral('&');
+                }
+                self.flush();
+                if strut.is_some() && self.x.len() == before {
+                    self.push(NOTHING, Look::default());
+                    self.flush();
+                }
+                if let Some(strut) = strut {
+                    self.close("m:e");
+                    self.flush();
+                    self.x.open("m:e", &[]);
+                    if sides.0 {
+                        self.neutral('&');
+                    }
+                    self.open(
+                        "m:phant",
+                        &[("m:show", "0"), ("m:zeroAsc", "1"), ("m:zeroDesc", "1")],
+                    );
+                    self.part("m:e", strut, false);
+                    self.close("m:phant");
+                    // LibreOffice passes over what is unseen and takes an
+                    // empty line for a mistake.
+                    self.push(NOTHING, Look::default());
+                    if sides.1 {
+                        self.neutral('&');
+                    }
+                    self.close("m:e");
+                    self.close("m:eqArr");
+                }
+                self.close("m:e");
+                self.display = outer;
             }
             self.x.close("m:mr");
         }
         self.close("m:m");
+    }
+
+    /// The cell of a column that is likely the widest, of the rows that
+    /// stand on other sides of a line.
+    fn widest<'m>(
+        &mut self,
+        t: &'m Table,
+        column: usize,
+        but: &std::ops::Range<usize>,
+    ) -> &'m Math {
+        static NARROW: Math = Math::Symbol(
+            '1',
+            Class::Normal,
+            Variant {
+                alphabet: Alphabet::Plain,
+                bold: false,
+                italic: None,
+            },
+            Limits::Never,
+        );
+        let cells = t.rows.iter().enumerate();
+        let widest = cells
+            // There may be thousands, each with a line of its own.
+            .take(200)
+            .filter(|(at, _)| !but.contains(at))
+            .filter_map(|(_, row)| row.get(column))
+            .max_by(|a, b| width(a).total_cmp(&width(b)));
+        // All columns have one, so that they stand at the same height.
+        match widest {
+            Some(m) if width(m) > 0.0 && self.again(&[m]) => m,
+            _ => &NARROW,
+        }
+    }
+}
+
+/// How wide a part is in heights of its letters, roughly.
+fn width(m: &Math) -> f64 {
+    let some = |m: &Option<Box<Math>>| m.as_ref().map_or(0.0, |m| width(m));
+    match m {
+        Math::Row(parts) => parts.iter().map(width).sum(),
+        Math::Fenced { parts, .. } => parts.iter().map(|m| width(m) + 0.4).sum::<f64>() + 0.4,
+        Math::Symbol(c, class, ..) => {
+            let around = match class {
+                Class::Relation | Class::Binary => 0.5,
+                _ => 0.0,
+            };
+            crate::shape::rough_width(c.encode_utf8(&mut [0; 4])) + around
+        }
+        Math::Text(s, _) | Math::Operator(s, ..) => crate::shape::rough_width(s),
+        Math::Space(w, points) => {
+            if *points {
+                w / 11.0
+            } else {
+                *w
+            }
+        }
+        Math::Sized(..) => 0.5,
+        Math::Group(b)
+        | Math::Line(b, _)
+        | Math::Class(b, ..)
+        | Math::Size(b, _)
+        | Math::Color(b, _)
+        | Math::Cancel(b, ..)
+        | Math::Boxed(b)
+        | Math::Smash(b, ..)
+        | Math::Accent { base: b, .. } => width(b),
+        Math::Phantom(b, wide, _) => {
+            if *wide {
+                width(b)
+            } else {
+                0.0
+            }
+        }
+        Math::Fraction { above, below, .. } => width(above).max(width(below)) * 0.75 + 0.1,
+        Math::Root { body, .. } => width(body) + 0.7,
+        Math::Scripts { base, below, above } => width(base) + some(below).max(some(above)) * 0.72,
+        Math::Stack {
+            base, above, below, ..
+        } => width(base).max(some(above).max(some(below)) * 0.72),
+        Math::Arrow { above, below, .. } => width(above).max(some(below)) * 0.72 + 1.0,
+        Math::Table(t) => {
+            let rows = t
+                .rows
+                .iter()
+                .map(|r| r.iter().map(|m| width(m) + 1.0).sum());
+            rows.fold(0.0, f64::max)
+        }
     }
 }
 
@@ -992,6 +1275,7 @@ fn is_small(m: &Math, left: &mut usize) -> bool {
     *left -= 1;
     let mut all = |m: &Math| is_small(m, left);
     match m {
+        // Doubled in each of several levels it would be too much for Word.
         Math::Table(_) => false,
         Math::Row(parts) | Math::Fenced { parts, .. } => parts.iter().all(all),
         Math::Symbol(..) | Math::Text(..) | Math::Operator(..) | Math::Space(..) => true,

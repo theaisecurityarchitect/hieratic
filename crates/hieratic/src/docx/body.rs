@@ -260,6 +260,8 @@ struct SectionRoom {
     height: i32,
     /// The width and the height of the paper.
     paper: (i32, i32),
+    /// Whether its lines are numbered.
+    numbered: bool,
 }
 
 /// One entry of a table of contents.
@@ -467,6 +469,10 @@ pub struct Body<'a> {
     /// memory, which is quick, and by the bytes themselves.
     /// The room of the section being written.
     section: SectionRoom,
+    /// Whether the lines of some sections are numbered, but not of all.
+    /// LibreOffice then counts all of them, unless a paragraph says that
+    /// its lines do not count.
+    lines_in_part: bool,
     /// Whether the paragraph written next keeps no space below it.
     no_gap: bool,
     /// The levels of the list styles.
@@ -1049,6 +1055,13 @@ impl<'a> Body<'a> {
             tree_parts: Vec::new(),
             comments: Vec::new(),
             section: section_room(&doc.page),
+            lines_in_part: {
+                let mut all = std::iter::once(&doc.page)
+                    .chain(doc.sections().into_iter().map(|s| &s.page))
+                    .map(numbers_lines);
+                let first = all.next();
+                doc.template().is_none() && all.any(|n| Some(n) != first)
+            },
             no_gap: false,
             in_link: false,
             margins_seen: [false; 6],
@@ -2178,6 +2191,7 @@ impl<'a> Body<'a> {
             }
             par
         };
+        let uncounted = self.lines_in_part && !self.section.numbered;
         let was = self.was.take().map(|(was, old_style)| {
             let id = self.id();
             let author = self.signer(was.author.as_deref());
@@ -2188,6 +2202,7 @@ impl<'a> Body<'a> {
             let extra = ParExtra {
                 style: style.as_deref(),
                 num,
+                uncounted,
                 ..ParExtra::default()
             };
             let before = fit(&was.par, style.as_deref());
@@ -2207,6 +2222,7 @@ impl<'a> Body<'a> {
             was: was.as_deref(),
             style,
             num,
+            uncounted,
             sect,
             mark: (!mark.is_empty()).then_some(mark.as_str()),
             drop_cap: self.frame,
@@ -2366,13 +2382,35 @@ impl<'a> Body<'a> {
         {
             return None;
         }
-        let leader = only_leader(&p.text.0)?;
         let stop = |at: i32, align, leader| TabStop {
             at: Size(Length::pt(f64::from(at) / 20.0)),
             align,
             leader,
         };
-        let mut tabs = vec![stop(cx.avail, TabAlign::Right, leader)];
+        let mut tabs = Vec::new();
+        if let Some(leader) = only_leader(&p.text.0) {
+            tabs.push(stop(cx.avail, TabAlign::Right, leader));
+        } else {
+            // Several places share the room that the words leave.
+            let size = text.size.or(doc.props.size).map_or(11.0, |s| s.0.0);
+            let avail = f64::from(cx.avail) / 20.0;
+            let (before, places) = several_leaders(&p.text.0, size, avail)?;
+            let words = before + places.iter().map(|(_, w)| w).sum::<f64>();
+            let each = (avail - words) / places.len() as f64;
+            if each < 9.0 {
+                return None;
+            }
+            let mut at = before;
+            for (n, (leader, after)) in places.iter().enumerate() {
+                at += each;
+                tabs.push(if n + 1 == places.len() {
+                    stop(cx.avail, TabAlign::Right, *leader)
+                } else {
+                    stop((at * 20.0).round() as i32, TabAlign::Left, *leader)
+                });
+                at += after;
+            }
+        }
         if margin {
             // The stops the style has for pages of the document.
             let width = doc.page.text_width();
@@ -3067,7 +3105,13 @@ impl<'a> Body<'a> {
                 Inl::Image(p) => self.picture(x, rels, p),
                 Inl::Chart(c) => self.chart(x, rels, c),
                 Inl::Diagram(d) => self.diagram(x, rels, d),
-                Inl::Shape(s) => self.shape(x, rels, s),
+                Inl::Shape(s) => {
+                    let letters = base.size.map(|s| s.0.0).or_else(|| {
+                        let template = self.doc.template().and_then(|t| t.styles.as_ref());
+                        self.styles.letters(style.unwrap_or("Normal"), template).0
+                    });
+                    self.shape(x, rels, s, letters.unwrap_or(11.0));
+                }
                 Inl::Group(g) => self.group(x, rels, g),
                 Inl::Math(m, formula) => {
                     let props = formula_props(base, m.size, m.color);
@@ -3231,6 +3275,7 @@ impl<'a> Body<'a> {
                 hint: hint_name.as_deref(),
                 bind: stored.as_ref().map(|(path, _)| path.as_str()),
                 parts: false,
+                tick: c.kind == K::Checkbox,
                 looks: &c.looks,
             },
             theme,
@@ -3515,6 +3560,7 @@ impl<'a> Body<'a> {
                 hint: hint_name.as_deref(),
                 bind: stored.as_ref().map(|(path, _)| path.as_str()),
                 parts: c.items.is_some(),
+                tick: false,
                 looks: &c.looks,
             },
             theme,
@@ -3678,6 +3724,7 @@ impl<'a> Body<'a> {
                 keeps_shape: true,
                 needs: None,
                 hull: None,
+                drop: 0,
             },
         );
         x.open("a:graphic", &[("xmlns:a", A)]);
@@ -3883,6 +3930,7 @@ impl<'a> Body<'a> {
                 keeps_shape: false,
                 needs: None,
                 hull: None,
+                drop: 0,
             },
         );
         x.open("a:graphic", &[("xmlns:a", A)]);
@@ -3945,6 +3993,7 @@ impl<'a> Body<'a> {
                 keeps_shape: false,
                 needs: Some("cx1"),
                 hull: None,
+                drop: 0,
             },
         );
         x.open("a:graphic", &[("xmlns:a", A)]);
@@ -5067,6 +5116,7 @@ impl<'a> Body<'a> {
                 hint: None,
                 bind: stored.as_ref().map(|(path, _)| path.as_str()),
                 parts: true,
+                tick: false,
                 looks: &spec.looks,
             },
             &self.doc.theme,
@@ -5134,6 +5184,8 @@ struct ControlHead<'a> {
     bind: Option<&'a str>,
     /// Whether the data are those of parts that repeat.
     parts: bool,
+    /// Whether it is a box to tick.
+    tick: bool,
     looks: &'a crate::control::Looks,
 }
 
@@ -5165,6 +5217,10 @@ fn control_head(x: &mut Xml, head: &ControlHead, theme: &crate::model::Theme) {
         let (name, path) = if head.parts {
             // All parts, not the first one.
             ("w15:dataBinding", format!("{path}/ns0:item"))
+        } else if head.tick {
+            // The same for Word, under a name LibreOffice does not know: it
+            // would show the word "true" in place of the tick.
+            ("w15:dataBinding", path.to_owned())
         } else {
             ("w:dataBinding", path.to_owned())
         };
@@ -5366,9 +5422,14 @@ pub fn column_widths(t: &Table, ncols: usize, avail: i32) -> (Vec<i32>, Option<i
         .unwrap_or(avail - between)
         .clamp(ncols as i32 * 100, 31_680);
     let rest = (base - fixed_sum(base)).max(0);
+    // Beside columns that take shares, the others are as wide as what they
+    // hold.
+    let hug = hugging(t, &specs, rest);
+    let rest = (rest - hug.iter().flatten().sum::<i32>()).max(0);
     let shares: f64 = specs
         .iter()
         .map(|w| match w {
+            Width::Auto if !hug.is_empty() => 0.0,
             Width::Auto => 1.0,
             Width::Fraction(f) => *f,
             _ => 0.0,
@@ -5376,8 +5437,10 @@ pub fn column_widths(t: &Table, ncols: usize, avail: i32) -> (Vec<i32>, Option<i
         .sum();
     let mut widths: Vec<i32> = specs
         .iter()
-        .map(|w| {
+        .enumerate()
+        .map(|(c, w)| {
             let v = match w {
+                Width::Auto if let Some(Some(wide)) = hug.get(c) => *wide,
                 Width::Fixed(l) => l.twips(),
                 Width::Ratio(r) => (shared(if grows { grown } else { base }) * r).round() as i32,
                 Width::Auto if shares > 0.0 => (f64::from(rest) / shares).round() as i32,
@@ -5407,9 +5470,9 @@ pub fn column_widths(t: &Table, ncols: usize, avail: i32) -> (Vec<i32>, Option<i
     // Rounding must not make the columns miss the width of the table.
     if let (Some(_), true) = (table_width, total <= 31_680) {
         let sum: i32 = widths.iter().sum();
-        let flexible = specs
-            .iter()
-            .rposition(|w| matches!(w, Width::Auto | Width::Fraction(_)));
+        let flexible = specs.iter().rposition(|w| {
+            matches!(w, Width::Fraction(_)) || (hug.is_empty() && *w == Width::Auto)
+        });
         if let Some(i) = flexible
             && (base - sum).abs() <= ncols as i32
             && widths[i] + base - sum >= 100
@@ -5419,6 +5482,60 @@ pub fn column_widths(t: &Table, ncols: usize, avail: i32) -> (Vec<i32>, Option<i
     }
     let table_width = table_width.map(|_| widths.iter().sum());
     (widths, table_width)
+}
+
+/// How wide the columns without a width are beside some that take shares of
+/// the room, in twips: as wide as what they hold, as far as that can be told
+/// from its letters. Empty if no column takes shares.
+fn hugging(t: &Table, specs: &[Width], rest: i32) -> Vec<Option<i32>> {
+    let shares = specs.iter().any(|w| matches!(w, Width::Fraction(_)));
+    let count = specs.iter().filter(|w| **w == Width::Auto).count();
+    if !shares || count == 0 {
+        return Vec::new();
+    }
+    let size = t.props.size.map_or(11.0, |s| s.0.0);
+    let usual = t.inset.map_or(2.0 * 5.4, |s| s.left.0.0 + s.right.0.0);
+    // What the letters of a font that is not known take more, and the lines.
+    let room = |text: f64| text * 1.08 + 2.0;
+    let mut wants: Vec<Option<f64>> = specs
+        .iter()
+        .map(|w| (*w == Width::Auto).then_some(0.0))
+        .collect();
+    for (slots, row) in t.layout().0.iter().zip(t.all_rows()) {
+        for (c, slot) in slots.iter().enumerate() {
+            let (Slot::Start(i), Some(Some(want))) = (slot, wants.get_mut(c)) else {
+                continue;
+            };
+            let cell = &row.cells[usize::from(*i)].0;
+            if cell.colspan > 1 {
+                continue;
+            }
+            let size = cell.props.size.map_or(size, |s| s.0.0);
+            let sides = cell.inset.map_or(usual, |s| s.left.0.0 + s.right.0.0);
+            let text = crate::shape::content_width(&cell.content.0, size);
+            *want = want.max(room(text) + sides);
+        }
+    }
+    // The columns with shares keep some room. What is too wide for the rest
+    // gives way, the widest first.
+    let mut left = f64::from(rest) / 20.0 * (1.0 - 0.25 / count as f64).min(0.85);
+    let mut order: Vec<usize> = (0..wants.len()).filter(|c| wants[*c].is_some()).collect();
+    order.sort_by(|a, b| {
+        wants[*a]
+            .partial_cmp(&wants[*b])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for (n, c) in order.iter().enumerate() {
+        let most = left / (order.len() - n) as f64;
+        if let Some(want) = &mut wants[*c] {
+            *want = want.min(most);
+            left -= *want;
+        }
+    }
+    wants
+        .into_iter()
+        .map(|w| w.map(|w| (w * 20.0).ceil() as i32))
+        .collect()
 }
 
 /// Writes the number of the page or of all pages.
@@ -5631,6 +5748,8 @@ struct Frame<'a> {
     needs: Option<&'a str>,
     /// The outline text keeps to if it stands close, in shares of the size.
     hull: Option<&'a [(f64, f64)]>,
+    /// How far it stands below the line of the text, in half points.
+    drop: i64,
 }
 
 /// Closes what [`drawing_start`] opened.
@@ -5650,6 +5769,11 @@ fn drawing_start(x: &mut Xml, place: &crate::model::Floating, f: &Frame) -> &'st
     let floats = place.floats();
     let outer = if floats { "wp:anchor" } else { "wp:inline" };
     x.open("w:r", &[]);
+    if f.drop != 0 {
+        x.open("w:rPr", &[]);
+        x.empty("w:position", &[("w:val", &(-f.drop).to_string())]);
+        x.close("w:rPr");
+    }
     if let Some(needs) = f.needs {
         x.open("mc:AlternateContent", &[]);
         if needs == "cx1" {
@@ -5931,6 +6055,7 @@ fn paper(fill: Color, setup: &PageSetup) -> Block {
         form: Form::Preset("rect"),
         glue: None,
         mark: None,
+        in_line: None,
     };
     Block::Par(Par {
         text: Inline(vec![Inl::Shape(Box::new(sheet))]),
@@ -5947,7 +6072,16 @@ fn section_room(setup: &PageSetup) -> SectionRoom {
         text: setup.text_width(),
         height: (paper.1 - m.top - m.bottom).max(720),
         paper,
+        numbered: numbers_lines(setup),
     }
+}
+
+/// Whether the lines of a section are numbered.
+fn numbers_lines(setup: &PageSetup) -> bool {
+    matches!(
+        &setup.line_numbers,
+        Some(crate::model::LineNumbersSpec(Some(_)))
+    )
 }
 
 /// The levels of a list style.
@@ -6012,6 +6146,7 @@ fn only_leader(text: &[Inl]) -> Option<Leader> {
                 std::mem::take(free) && *found.get_or_insert(*leader) == *leader
             }
             Inl::Span(span) => walk(&span.text.0, free, found),
+            Inl::Shape(s) => s.in_line.is_some(),
             // Anything else can hold a tab or be as wide as the line.
             _ => false,
         })
@@ -6020,30 +6155,55 @@ fn only_leader(text: &[Inl]) -> Option<Leader> {
     walk(text, &mut true, &mut found).then_some(found).flatten()
 }
 
+/// What fills a line in several places, each with the width of the text
+/// after it; and first the width of the text before all of them. In points,
+/// for letters of this size.
+fn several_leaders(text: &[Inl], size: f64, avail: f64) -> Option<(f64, Vec<(Leader, f64)>)> {
+    type Found = (f64, Vec<(Leader, f64)>);
+    fn walk(text: &[Inl], size: f64, avail: f64, found: &mut Found) -> bool {
+        text.iter().all(|inl| {
+            let wide = match inl {
+                Inl::Text(t) if !t.contains(['\t', '\n', '\r']) => {
+                    if t.is_empty() {
+                        0.0
+                    } else {
+                        crate::shape::rough_width(t) * size
+                    }
+                }
+                Inl::PageNumber(_) | Inl::PageCount(_) => size,
+                Inl::Repeat(leader, _) => {
+                    found.1.push((*leader, 0.0));
+                    return true;
+                }
+                Inl::Span(span) => {
+                    let size = span.props.size.map_or(size, |s| s.0.0);
+                    return walk(&span.text.0, size, avail, found);
+                }
+                Inl::Shape(s) if s.in_line.is_some() => {
+                    let room = crate::shape::Room {
+                        width: avail,
+                        height: 0.0,
+                    };
+                    s.size_in_line(room, size).0
+                }
+                _ => return false,
+            };
+            match found.1.last_mut() {
+                Some((_, after)) => *after += wide,
+                None => found.0 += wide,
+            }
+            true
+        })
+    }
+    let mut found = (0.0, Vec::new());
+    (walk(text, size, avail, &mut found) && found.1.len() > 1).then_some(found)
+}
+
 /// Stands for the number of a watermark shape until the header it is in
 /// is known to be a new one.
 /// It holds a character that text never has once it is written, so it
 /// cannot be met in what the document says.
 const WATERMARK_ID: &str = "\u{0}watermark\u{0}";
-
-/// How wide a text is, in heights of its letters. A rough measure: the
-/// shape of the watermark is cut to it, and Word fits the letters in.
-fn rough_width(text: &str) -> f64 {
-    text.chars()
-        .map(|c| match c {
-            ' ' | 'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '\'' | '!' | '|' => 0.28,
-            'f' | 't' | 'r' | '(' | ')' | '-' | '/' | '"' => 0.36,
-            'm' | 'w' | 'M' | 'W' | '@' | '%' => 0.88,
-            c if c.is_ascii_uppercase() => 0.66,
-            c if c.is_ascii() => 0.53,
-            // Letters of other scripts; those of East Asia are square.
-            c if (c as u32) >= 0x2E80 => 1.0,
-            c if c.is_uppercase() => 0.66,
-            _ => 0.55,
-        })
-        .sum::<f64>()
-        .max(0.3)
-}
 
 /// Writes a text watermark as the run of a header paragraph: a shape of
 /// the older drawing language, as Word writes it itself.
@@ -6079,7 +6239,7 @@ fn watermark_text(
     // fill less of the height than letters that reach below the line.
     let below = mark.text.chars().any(|c| "gjpqyQ,;".contains(c));
     let ink = if below { 0.93 } else { 0.72 };
-    let wide = rough_width(&mark.text);
+    let wide = crate::shape::rough_width(&mark.text);
     let size = match mark.size {
         Some(size) => size.0.0,
         // As large as fits between the margins once it is turned.

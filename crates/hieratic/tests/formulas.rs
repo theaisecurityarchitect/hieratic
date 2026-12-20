@@ -269,8 +269,8 @@ fn what_cannot_be_is_said_where_it_stands() {
             "is not a colour",
         ),
         (
-            r#"{"type": "equation", "tex": "\\begin{array}{c}a\\\\\\hline b\\end{array}"}"#,
-            "no lines between rows",
+            r#"{"type": "equation", "tex": "a \\\\ \\hline b"}"#,
+            "belongs into an array",
         ),
         (
             r#"{"type": "equation", "tex": "x", "numbering": "1.1"}"#,
@@ -321,6 +321,15 @@ fn formulas_stay_within_bounds() {
         nest(r"\sum (", "", 10_000),
         nest("{x^2}", "", 10_000),
         nest(r"\bar ", "", 19),
+        nest(
+            r"\begin{array}{l|r}1&2\\[1em]\hline a&",
+            r"\\[9pt]\hline 3&4\end{array}",
+            15,
+        ),
+        format!(
+            r"\begin{{array}}{{l|c}}{}\end{{array}}",
+            r"\hline a&b\\[2pt]".repeat(200)
+        ),
     ] {
         let found = formula(&tex);
         // Brackets that double in height from one to the next.
@@ -333,6 +342,10 @@ fn formulas_stay_within_bounds() {
     }
     for tex in [
         nest(r"\sqrt{", "}", 200),
+        format!(
+            r"\begin{{array}}{{l}}{}\end{{array}}",
+            r"\hline a\\".repeat(201)
+        ),
         nest("{", "}", 5000),
         "x".repeat(200_000),
     ] {
@@ -341,6 +354,46 @@ fn formulas_stay_within_bounds() {
         assert_eq!(problems(&json.to_string()).len(), 1);
     }
     assert!(before.elapsed().as_secs() < 60, "{:?}", before.elapsed());
+}
+
+#[test]
+fn lines_between_rows_are_boxes_with_one_side() {
+    let tex = r"\begin{array}{lr}a&b\\\hline 1&1234\\2&3\\\hline\end{array}";
+    let found = formula(tex);
+    let boxes = found.descendants("m:borderBox");
+    assert_eq!(boxes.len(), 2);
+    for b in boxes {
+        assert!(b.descendants("m:hideTop").len() == 1 && b.descendants("m:hideBot").is_empty());
+    }
+    // Above the line something unseen is as wide as the widest cell below.
+    let unseen = found.descendants("m:phant");
+    let words: Vec<String> = unseen.iter().map(|p| signs(p)).collect();
+    assert!(words.iter().any(|w| w.contains("1234")), "{words:?}");
+    // One that is only around the rows needs none of that.
+    let found = formula(r"\begin{matrix}\hline a&b\\c&d\\\hline\end{matrix}");
+    assert_eq!(found.descendants("m:borderBox").len(), 1);
+    assert!(found.descendants("m:phant").is_empty());
+}
+
+#[test]
+fn room_below_a_row_is_kept() {
+    // Ten points, in heights of an x.
+    let size = r#"<w:sz w:val="43"/>"#;
+    for tex in [
+        r"a&=b\\[10pt]&=c",
+        r"\begin{pmatrix}a\\[10pt]b\end{pmatrix}",
+    ] {
+        let tex = serde_json::to_string(tex).expect("text");
+        let x = render_content(&format!(r#"[{{"type": "equation", "tex": {tex}}}]"#))
+            .raw("word/document.xml");
+        assert_eq!(x.matches(size).count(), 1, "{x}");
+    }
+    assert!(formula(r"a\\[-2pt]b").descendants("m:phant").is_empty());
+}
+
+/// The signs of a part of a formula.
+fn signs(e: &Element) -> String {
+    e.descendants("m:t").iter().map(|t| t.text()).collect()
 }
 
 #[test]

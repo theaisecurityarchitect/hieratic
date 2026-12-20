@@ -133,8 +133,9 @@ Changing a file
 
 Words of Medu
 - [x] `above` and `below` for lists and `terms`, `gap`, `above`, `below` and `outlined` for `figure`, `supplement` for `ref`, `radius` and `outset` for `block`, `alt` for formulas, `within` for figures and formulas, `scaling` for pictures, the paper colour by section
+- [x] A `box` in a line of text, lines to fill in, `"1fr"` between entries side by side, columns that are as wide as their content beside `"1fr"`, `row_gutter` with rows that repeat, `\hline` and `\\[2mm]` in formulas
 
 Other programs
 - [x] More signs that count: Greek, Hebrew, Arabic, Chinese, Japanese and Korean, circles, `001`, words between apostrophes; page numbers in a pattern
 - [x] Counters of one's own, with levels, chapters and totals; texts that headers find page by page (`mark`, `running`), such as a sum carried to the next page
-- [ ] What LibreOffice and Pages show otherwise, mended where Word does not suffer from it
+- [x] What LibreOffice and Pages show otherwise, mended where Word does not suffer from it: line numbers by section, boxes to tick with data, several places to fill on a line; the rest is named with its reason in [FORMAT.md](FORMAT.md#other-programs-than-word)

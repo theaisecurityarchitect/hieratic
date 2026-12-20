@@ -295,9 +295,10 @@ impl Body<'_> {
     }
 
     /// Writes a shape: in the line, or floating with text around it.
-    pub(super) fn shape(&mut self, x: &mut Xml, rels: &mut Rels, s: &Shape) {
+    pub(super) fn shape(&mut self, x: &mut Xml, rels: &mut Rels, s: &Shape, letters: f64) {
         let room = self.room(&s.spec.place);
-        let (w, h, _) = s.size(room);
+        let letters = s.letters(letters);
+        let (w, h) = s.size_in_line(room, letters);
         // What is larger than Word draws is made smaller as a whole.
         let scale = (shape::MAX_SIDE / w.max(h).max(0.1)).min(1.0);
         let (w, h) = (w * scale, h * scale);
@@ -334,6 +335,11 @@ impl Body<'_> {
                 keeps_shape: false,
                 needs: Some("wps"),
                 hull: hull.as_deref(),
+                drop: s
+                    .in_line
+                    .as_ref()
+                    .map_or(0, |b| (b.lowered(&s.spec, h, letters) * 2.0).round() as i64)
+                    .clamp(-3168, 3168),
             },
         );
         x.open("a:graphic", &[("xmlns:a", super::A)]);
@@ -401,6 +407,15 @@ impl Body<'_> {
             Form::Line(_) if let Some(g) = &s.glue => {
                 let bend = g.bend.map(|b| ("adj1", b));
                 dml::Geometry::Preset(g.preset, bend.into_iter().collect())
+            }
+            Form::Preset(_) if let Some(b) = s.in_line.as_ref().filter(|b| b.is_own()) => {
+                let (area, lines) = b.outline(size);
+                let mut area = path(&area, Point::ZERO, size, true);
+                area.stroke = false;
+                dml::Geometry::Custom(
+                    vec![area, path(&lines, Point::ZERO, size, false)],
+                    dml::MID_SITES,
+                )
             }
             Form::Preset(name) => {
                 let mut adjust = Vec::new();
@@ -504,7 +519,7 @@ impl Body<'_> {
             &[
                 ("rot", "0"),
                 ("vert", "horz"),
-                ("wrap", "square"),
+                ("wrap", if s.hugs() { "none" } else { "square" }),
                 ("lIns", &l),
                 ("tIns", &t),
                 ("rIns", &r),
@@ -523,7 +538,10 @@ impl Body<'_> {
         let inner = BlockCx {
             text: TextProps {
                 color: s.text_color(&self.doc.theme),
-                ..TextProps::default()
+                ..s.in_line
+                    .as_ref()
+                    .map(|b| b.props.clone())
+                    .unwrap_or_default()
             },
             align: s.centred().then_some(HAlign::Center),
             avail: ((width * 20.0) as i32).max(20),
@@ -638,6 +656,7 @@ impl Body<'_> {
                 keeps_shape: false,
                 needs: Some(if canvas { "wpc" } else { "wpg" }),
                 hull: None,
+                drop: 0,
             },
         );
         x.open("a:graphic", &[("xmlns:a", super::A)]);

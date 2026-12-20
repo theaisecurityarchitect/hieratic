@@ -165,6 +165,7 @@ impl Body<'_> {
                 form: Form::Outline(items, Point::new(0.0, 0.0), (w, h)),
                 glue: None,
                 mark: None,
+                in_line: None,
             })));
         };
         if let Some(fill) = round.fill {

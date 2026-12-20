@@ -2777,6 +2777,7 @@ fn check_link(link: &mut Link, cx: &mut Cx) {
 }
 
 const INLINE_ALIASES: &[(&str, &str)] = &[
+    ("block", "box"),
     ("text", "span"),
     ("bold", "strong"),
     ("b", "strong"),
@@ -2810,6 +2811,10 @@ const INLINE_ONLY: &[(&str, &str)] = &[
     (
         "repeat",
         "Dots or a line across the rest of the line; what follows stands at its end.",
+    ),
+    (
+        "box",
+        "A box in the line: a size, a background and lines around content.",
     ),
     ("page_number", "The number of the current page."),
     ("page_count", "The number of pages."),
@@ -3122,6 +3127,7 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
             crate::diagram::decode_diagram(map, cx, false).map(|(d, _)| Inl::Diagram(Box::new(d)))
         }
         "group" => crate::shape::decode_group(map, cx, false).map(|(g, _)| Inl::Group(Box::new(g))),
+        "box" => crate::inline_box::decode(map, cx),
         shape if crate::shape::is_drawn(shape) => {
             crate::shape::decode_shape(shape, map, cx, false).map(|(s, _)| Inl::Shape(Box::new(s)))
         }
@@ -3349,6 +3355,7 @@ impl Decode for Inline {
                     "field" => Field::schema(defs),
                     "running_heading" => RunningHeading::schema(defs),
                     "page_number" | "page_count" => PageNo::schema(defs),
+                    "box" => crate::inline_box::InlineBox::schema(defs),
                     "counter" => crate::tally::Counter::schema(defs),
                     "mark" => crate::tally::Mark::schema(defs),
                     "running" => crate::tally::Running::schema(defs),
@@ -4598,6 +4605,11 @@ impl Table {
         let mut parts = Vec::with_capacity(self.rows.len());
         let (mut part, mut left) = (0, 0);
         for row in &self.rows {
+            // The room below a row is repeated with it.
+            if left == 0 && part > 0 && row.0.exact_height && row.0.cells.is_empty() {
+                parts.push(part - 1);
+                continue;
+            }
             let high = row.0.cells.iter().map(|c| usize::from(c.0.rowspan)).max();
             left = left.max(high.unwrap_or(1).max(1));
             parts.push(part);

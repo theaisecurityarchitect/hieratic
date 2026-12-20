@@ -5,7 +5,7 @@
 //! text: they run over pages, can be edited, and hold whatever a page holds.
 //! So that is what these elements become when they are read.
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::decode::{Cx, Decode, Defs, Object, decode_map};
 use crate::model::{
@@ -90,8 +90,8 @@ object! {
         pub items: Vec<Item>,
         /// The direction: "ttb" (down, the default), "btt", "ltr" or "rtl".
         pub dir: StackDir,
-        /// The space between the entries.
-        pub spacing: Option<Size>,
+        /// The space between the entries: a length or, for entries side by side, a share of the room that is left, such as "1fr".
+        pub spacing: Option<Width>,
         /// How the content of the entries is aligned.
         pub align: Option<HAlign>,
         /// The space above.
@@ -113,7 +113,15 @@ impl Decode for Item {
     }
 
     fn schema(defs: &mut Defs) -> Value {
-        Content::schema(defs)
+        let content = Content::schema(defs);
+        let amount = Width::schema(defs);
+        json!({ "anyOf": [content, {
+            "type": "object",
+            "description": "Space between two entries. Side by side also a share of the room that is left, such as \"1fr\".",
+            "properties": { "type": { "const": "space" }, "amount": amount },
+            "required": ["type", "amount"],
+            "additionalProperties": false
+        }] })
     }
 }
 
@@ -484,19 +492,41 @@ pub fn stack(map: &Map<String, Value>, cx: &mut Cx) -> Option<Table> {
         order.reverse();
     }
     let mut cells: Vec<Cell> = Vec::new();
-    let mut extra: Option<f64> = None;
+    // The room that takes shares of the line: in front of which cell, and
+    // how many shares.
+    let mut flexible: Vec<(usize, f64)> = Vec::new();
+    let usual = match s.spacing {
+        None => Gap::default(),
+        Some(w) => cx.key("spacing", |cx| Gap::of(w, sideways, cx)),
+    };
+    let mut extra: Option<Gap> = None;
     for i in order {
         let item = &given[i];
         let space = item
             .as_object()
             .filter(|m| m.get("type").and_then(Value::as_str) == Some("space"));
-        let read = |cx: &mut Cx| cx.key("items", |cx| cx.index(i, |cx| entry(item, space, cx)));
+        let read = |cx: &mut Cx| {
+            cx.key("items", |cx| {
+                cx.index(i, |cx| entry(item, space, sideways, cx))
+            })
+        };
         match in_cell(cx, read) {
-            Some(Entry::Space(amount)) => *extra.get_or_insert(0.0) += amount,
+            Some(Entry::Space(amount)) => {
+                let sum = extra.get_or_insert_default();
+                sum.fixed += amount.fixed;
+                sum.shares += amount.shares;
+            }
             Some(Entry::Content(content)) => {
-                let usual = s.spacing.filter(|_| !cells.is_empty());
-                let gap = extra.take().or(usual.map(|s| s.0.0)).unwrap_or(0.0);
-                let gap = Size(Length::pt(gap.min(MOST_SPACE)));
+                let usual = if cells.is_empty() {
+                    Gap::default()
+                } else {
+                    usual
+                };
+                let between = extra.take().unwrap_or(usual);
+                if between.shares > 0.0 {
+                    flexible.push((cells.len(), between.shares));
+                }
+                let gap = between.size();
                 let mut inset = Sides::<Size>::default();
                 if sideways {
                     inset.left = gap;
@@ -516,11 +546,13 @@ pub fn stack(map: &Map<String, Value>, cx: &mut Cx) -> Option<Table> {
     if let Some(gap) = extra
         && let Some(inset) = cells.last_mut().and_then(|c| c.inset.as_mut())
     {
-        let gap = Size(Length::pt(gap.min(MOST_SPACE)));
         if sideways {
-            inset.right = gap;
+            inset.right = gap.size();
         } else {
-            inset.bottom = gap;
+            inset.bottom = gap.size();
+        }
+        if gap.shares > 0.0 {
+            flexible.push((cells.len(), gap.shares));
         }
     }
     if cells.is_empty() {
@@ -534,7 +566,7 @@ pub fn stack(map: &Map<String, Value>, cx: &mut Cx) -> Option<Table> {
     }
     let mut table = plain();
     if sideways {
-        if cells.len() > MAX_COLUMNS {
+        if cells.len() + flexible.len() > MAX_COLUMNS {
             cx.key("items", |cx| {
                 cx.error(
                     format!("at most {MAX_COLUMNS} entries stand side by side"),
@@ -543,9 +575,22 @@ pub fn stack(map: &Map<String, Value>, cx: &mut Cx) -> Option<Table> {
             });
             return None;
         }
-        // As wide as their content.
-        table.width = Some(Width::Auto);
-        table.columns = Some(Columns(vec![Width::Auto; cells.len()]));
+        // As wide as their content, unless the room between them grows.
+        table.width = flexible.is_empty().then_some(Width::Auto);
+        // What stands at the right end reaches it, however wide its column
+        // turns out.
+        if flexible.last().is_some_and(|(at, _)| *at < cells.len())
+            && let Some(last) = cells.last_mut()
+            && matches!(last.content.0.as_slice(), [Block::Par(_)])
+        {
+            last.align.get_or_insert(HAlign::Right);
+        }
+        let mut columns = vec![Width::Auto; cells.len()];
+        for (at, shares) in flexible.into_iter().rev() {
+            columns.insert(at, Width::Fraction(shares));
+            cells.insert(at, empty_cell());
+        }
+        table.columns = Some(Columns(columns));
         table.rows = vec![row(cells.into_iter().map(CellSpec).collect())];
     } else {
         table.columns = Some(Columns(vec![Width::Fraction(1.0)]));
@@ -560,18 +605,88 @@ pub fn stack(map: &Map<String, Value>, cx: &mut Cx) -> Option<Table> {
 /// The most space Word puts between two things: 22 inches.
 const MOST_SPACE: f64 = 1584.0;
 
+/// The room between two entries of a stack.
+#[derive(Debug, Clone, Copy, Default)]
+struct Gap {
+    /// In points.
+    fixed: f64,
+    /// Shares of the room that is left.
+    shares: f64,
+}
+
+impl Gap {
+    fn of(w: Width, sideways: bool, cx: &mut Cx) -> Self {
+        match w {
+            Width::Fixed(l) => Self {
+                fixed: l.0.max(0.0),
+                shares: 0.0,
+            },
+            Width::Fraction(f) if sideways => Self {
+                fixed: 0.0,
+                shares: f,
+            },
+            Width::Fraction(_) => {
+                cx.error_hint(
+                    "one below the other, entries have fixed room between them: Word does not know how much is left on the page",
+                    "write a length such as \"1cm\"; \"valign\" of the page or of a cell with a height moves content down",
+                );
+                Self::default()
+            }
+            _ => {
+                cx.error_hint(
+                    "the room between entries is a length, or a share of what is left",
+                    "write for example \"1cm\" or \"1fr\"",
+                );
+                Self::default()
+            }
+        }
+    }
+
+    fn size(self) -> Size {
+        Size(Length::pt(self.fixed.min(MOST_SPACE)))
+    }
+}
+
+/// A cell that only keeps room.
+fn empty_cell() -> Cell {
+    Cell {
+        content: Content(vec![Block::Space(Space {
+            amount: Size(Length::pt(1.0)),
+        })]),
+        inset: Some(Sides::default()),
+        ..Cell::default()
+    }
+}
+
 enum Entry {
-    Space(f64),
+    Space(Gap),
     Content(Content),
 }
 
-fn entry(v: &Value, space: Option<&Map<String, Value>>, cx: &mut Cx) -> Option<Entry> {
+fn entry(
+    v: &Value,
+    space: Option<&Map<String, Value>>,
+    sideways: bool,
+    cx: &mut Cx,
+) -> Option<Entry> {
     if !cx.count_element() {
         return None;
     }
     if let Some(map) = space {
+        if let Some(Value::String(amount)) = map.get("amount")
+            && amount.trim().ends_with("fr")
+        {
+            decode_map::<Space>(map, cx, &["type", "amount"]);
+            let gap = cx.key("amount", |cx| {
+                Width::decode(&map["amount"], cx).map(|w| Gap::of(w, sideways, cx))
+            });
+            return gap.map(Entry::Space);
+        }
         let s: Space = decode_map(map, cx, &["type"]);
-        return Some(Entry::Space(s.amount.0.0));
+        return Some(Entry::Space(Gap {
+            fixed: s.amount.0.0,
+            shares: 0.0,
+        }));
     }
     Content::decode(v, cx).map(Entry::Content)
 }
@@ -729,15 +844,8 @@ impl Table {
                 return;
             }
         };
-        if down > 0 && self.repeated().is_some() {
-            cx.key(key, |cx| {
-                cx.error_hint(
-                    "rows that the reader repeats stand close together",
-                    "remove \"row_gutter\" or \"repeat_rows\"",
-                );
-            });
-            return;
-        }
+        // What the reader repeats brings the room below it along.
+        let repeats = self.repeated().is_some();
         let (grid, columns) = self.layout();
         let wide = if across > 0 { 2 * columns - 1 } else { columns };
         if wide > MAX_COLUMNS {
@@ -757,15 +865,7 @@ impl Table {
             return;
         }
         let gap = |t: i32| Size(Length::pt(f64::from(t) / 20.0));
-        let empty = || {
-            CellSpec(Cell {
-                content: Content(vec![Block::Space(Space {
-                    amount: Size(Length::pt(1.0)),
-                })]),
-                inset: Some(Sides::default()),
-                ..Cell::default()
-            })
-        };
+        let empty = || CellSpec(empty_cell());
         let fills = std::mem::take(&mut self.fill.0);
         let aligns = std::mem::take(&mut self.column_align);
         let heads = self.header.len();
@@ -846,24 +946,30 @@ impl Table {
                 if row.change.is_some() {
                     before.clone_from(&row.change);
                 }
-                if down > 0
-                    && (n > 0 || (!is_head && heads > 0))
-                    && let Some(change) = change
-                {
-                    let between = RowSpec(Row {
+                let between = |change| {
+                    RowSpec(Row {
                         height: Some(gap(down)),
                         exact_height: true,
                         breakable: Some(false),
                         change,
                         ..Row::default()
-                    });
+                    })
+                };
+                if down > 0 && repeats && !is_head && n > 0 {
+                    // It stands already.
+                } else if down > 0
+                    && (n > 0 || (!is_head && heads > 0))
+                    && let Some(change) = change
+                {
                     if n > 0 {
-                        out.push(between);
+                        out.push(between(change));
                     } else {
-                        below_header = Some(between);
+                        below_header = Some(between(change));
                     }
                 }
+                let below = (down > 0 && repeats && !is_head).then(|| between(row.change.clone()));
                 out.push(RowSpec(row));
+                out.extend(below);
             }
             *rows = out;
         }

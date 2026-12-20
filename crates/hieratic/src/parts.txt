@@ -288,3 +288,8 @@
 # comment
 {"hieratic": 1,
  "content": [["The price is ", {"type": "comment", "author": "Ada", "text": "£800", "comment": "Is this still right?"}, "."]]}
+
+# box
+{"hieratic": 1,
+ "content": [["Press ", {"type": "box", "stroke": "0.5pt", "inset": 2, "radius": 3, "content": "Ctrl+C"}, "."],
+   ["Name: ", {"type": "box", "width": "1fr", "stroke": {"bottom": "0.5pt"}}]]}

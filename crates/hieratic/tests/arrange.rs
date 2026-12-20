@@ -258,7 +258,6 @@ fn a_leader_fills_the_line() {
     for odd in [
         format!(r#"{{"type": "paragraph", "indent": "1cm", "text": ["a", {dots}, "b"]}}"#),
         format!(r#"{{"type": "paragraph", "align": "center", "text": ["a", {dots}, "b"]}}"#),
-        format!(r#"["a", {dots}, "b", {dots}, "c"]"#),
         format!(r#"["a", {{"type": "tab"}}, "b", {dots}, "c"]"#),
         format!(r#"{{"type": "list", "items": [[["a", {dots}, "b"]]]}}"#),
         format!(

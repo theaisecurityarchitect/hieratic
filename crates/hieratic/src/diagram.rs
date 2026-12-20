@@ -1830,6 +1830,7 @@ fn boxed(name: &'static str, spec: ShapeSpec, frame: Frame) -> Made {
             form: Form::Preset(name),
             glue: None,
             mark: None,
+            in_line: None,
         },
         frame,
     }
@@ -1843,6 +1844,7 @@ fn line(items: Vec<PathItem>, spec: ShapeSpec) -> Shape {
         form: Form::Line(Some(items)),
         glue: None,
         mark: None,
+        in_line: None,
     }
 }
 
@@ -1880,6 +1882,7 @@ fn outlined(items: Vec<PathItem>, spec: ShapeSpec) -> Option<Made> {
             form: Form::Outline(items, Point::new(frame.x, frame.y), (frame.w, frame.h)),
             glue: None,
             mark: None,
+            in_line: None,
         },
         frame,
     })

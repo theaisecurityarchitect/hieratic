@@ -44,6 +44,7 @@ pub mod glue;
 mod graft;
 mod imagery;
 pub mod index;
+pub mod inline_box;
 pub mod literature;
 mod lock;
 pub mod math;

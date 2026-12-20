@@ -674,6 +674,8 @@ pub struct Shape {
     pub glue: Option<Box<Glue>>,
     /// The number lines of the same drawing know it by.
     pub mark: Option<u32>,
+    /// For a box in a line of text: how it stands there.
+    pub in_line: Option<Box<crate::inline_box::InLine>>,
 }
 
 /// The room a drawing can take shares of, in points.
@@ -843,6 +845,25 @@ pub fn shape_schema(tag: &str, defs: &mut Defs) -> Value {
         props.retain(|key, _| takes(tag, key));
         json!({ "type": "object", "properties": props })
     })
+}
+
+/// How wide a text is, in heights of its letters. A rough measure: the
+/// shape of the watermark is cut to it, and Word fits the letters in.
+pub(crate) fn rough_width(text: &str) -> f64 {
+    text.chars()
+        .map(|c| match c {
+            ' ' | 'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '\'' | '!' | '|' => 0.28,
+            'f' | 't' | 'r' | '(' | ')' | '-' | '/' | '"' => 0.36,
+            'm' | 'w' | 'M' | 'W' | '@' | '%' => 0.88,
+            c if c.is_ascii_uppercase() => 0.66,
+            c if c.is_ascii() => 0.53,
+            // Letters of other scripts; those of East Asia are square.
+            c if (c as u32) >= 0x2E80 => 1.0,
+            c if c.is_uppercase() => 0.66,
+            _ => 0.55,
+        })
+        .sum::<f64>()
+        .max(0.3)
 }
 
 /// Reports a drawing with text in a note. Word shows drawings there, but
@@ -1059,6 +1080,7 @@ pub(crate) fn decode_shape(
             form: form?,
             glue: None,
             mark: None,
+            in_line: None,
         },
         par,
     ))
@@ -1469,6 +1491,7 @@ impl Shape {
             form: Form::Preset("rect"),
             glue: None,
             mark: None,
+            in_line: None,
         }
     }
 
@@ -1520,6 +1543,52 @@ impl Shape {
                 (w, h, false)
             }
         }
+    }
+
+    /// Whether the shape is as wide as its text.
+    pub(crate) fn hugs(&self) -> bool {
+        self.in_line.is_some() && self.spec.width.is_none()
+    }
+
+    /// The size of the letters in the shape, where those around have that
+    /// of `around`.
+    pub(crate) fn letters(&self, around: f64) -> f64 {
+        let own = self.in_line.as_ref().and_then(|b| b.props.size);
+        own.map_or(around, |s| s.0.0)
+    }
+
+    /// The width and the height where it stands, in points. A box in a line
+    /// of text is as large as its text with `letters` of this size; Word
+    /// fits it again when it opens the file.
+    pub(crate) fn size_in_line(&self, room: Room, letters: f64) -> (f64, f64) {
+        let (w, h, grows) = self.size(room);
+        if self.in_line.is_none() || self.spec.content.0.is_empty() {
+            return (w, h);
+        }
+        let [l, t, r, b] = self.inset();
+        let mut wide: f64 = 0.0;
+        for block in &self.spec.content.0 {
+            if let Block::Par(p) = block {
+                let size = p.props.size.map_or(letters, |s| s.0.0);
+                for line in p.text.plain().split('\n') {
+                    wide = wide.max(rough_width(line) * size);
+                }
+            }
+        }
+        let w = if self.hugs() {
+            (wide + l + r).min(room.width.max(1.0))
+        } else {
+            w
+        };
+        if !grows {
+            return (w, h);
+        }
+        let only_text = self.in_line.as_ref().is_some_and(|b| b.text);
+        let inner = (w - l - r).max(1.0);
+        if self.hugs() || (only_text && wide <= inner) {
+            return (w, self.spec.content.0.len() as f64 * letters * 1.22 + t + b);
+        }
+        (w, self.rough_height(w))
     }
 
     /// The way of a line: what was worked out, or its length and direction.
@@ -1738,6 +1807,69 @@ fn content_height(blocks: &[Block], width: f64) -> f64 {
         };
     }
     sum.clamp(12.0, MAX_SIDE)
+}
+
+/// How wide blocks are if no line of them is broken, roughly, in points.
+/// `size` is that of their letters.
+pub(crate) fn content_width(blocks: &[Block], size: f64) -> f64 {
+    const ALL: f64 = 1584.0;
+    let lines = |text: &str, size: f64| {
+        text.split('\n')
+            .map(|l| {
+                if l.is_empty() {
+                    0.0
+                } else {
+                    rough_width(l) * size
+                }
+            })
+            .fold(0.0, f64::max)
+    };
+    let within = |items: &[Content], by: f64| {
+        items
+            .iter()
+            .map(|i| content_width(&i.0, size) + by)
+            .fold(0.0, f64::max)
+    };
+    let wide = |block: &Block| match block {
+        Block::Par(p) => {
+            let room = Room {
+                width: ALL,
+                height: 0.0,
+            };
+            let drawn: f64 = p
+                .text
+                .0
+                .iter()
+                .map(|i| match i {
+                    Inl::Image(i) => match (i.image.width, i.image.height) {
+                        (Some(Width::Fixed(w)), _) => w.0,
+                        (_, None) => i.info.size_pt().0,
+                        (_, Some(h)) => {
+                            let (w, own) = i.info.size_pt();
+                            w * h.0.0 / own.max(0.1)
+                        }
+                    },
+                    Inl::Shape(s) => s.size_in_line(room, size).0,
+                    Inl::Chart(_) | Inl::Diagram(_) | Inl::Group(_) | Inl::Repeat(..) => ALL,
+                    _ => 0.0,
+                })
+                .sum();
+            let bold = if p.props.is_bold() == Some(true) {
+                1.06
+            } else {
+                1.0
+            };
+            let indent = p.par.indent.map_or(0.0, |l| l.0.max(0.0));
+            lines(&p.text.plain(), p.props.size.map_or(size, |s| s.0.0)) * bold + drawn + indent
+        }
+        Block::Heading(h) => lines(&h.text.plain(), 18.0),
+        Block::Space(_) => 0.0,
+        Block::List(l) => within(&l.items, 18.0),
+        Block::Enum(l) => within(&l.items, 18.0),
+        Block::Code(c) => lines(&c.text, size * 1.1),
+        _ => ALL,
+    };
+    blocks.iter().map(wide).fold(0.0, f64::max).min(ALL)
 }
 
 // ---------------------------------------------------------------------------

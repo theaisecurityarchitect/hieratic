@@ -209,6 +209,8 @@ pub struct ParExtra<'a> {
     pub style: Option<&'a str>,
     /// A numbering: the identifier of the list and the level from 0.
     pub num: Option<(u32, u8)>,
+    /// Whether its lines are passed over where lines are numbered.
+    pub uncounted: bool,
     /// A section that ends with this paragraph, as ready XML.
     pub sect: Option<&'a str>,
     /// The properties of the paragraph mark, as ready XML of `w:rPr`.
@@ -281,6 +283,9 @@ pub fn par_props(x: &mut Xml, p: &ParProps, dir: Option<Dir>, extra: &ParExtra, 
         }
         x.val("w:numId", num);
         x.close("w:numPr");
+    }
+    if extra.uncounted {
+        x.empty("w:suppressLineNumbers", &[]);
     }
     if p.stroke.is_some() || (p.fill.is_some() && p.inset.is_some()) {
         let unset = Sides::<Stroke>::default();
