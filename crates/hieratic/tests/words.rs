@@ -185,3 +185,30 @@ fn a_level_within_is_checked() {
     let json = r#"{"hieratic": 1, "styles": {"normal": {"within": 1}}, "content": ["a"]}"#;
     assert!(render(json, None).unwrap_err().contains("only the styles"));
 }
+
+fn paragraphs(json: &str) -> Vec<String> {
+    let bytes = hieratic::render(json.as_bytes(), &Options::default()).expect(json);
+    let file = Package::open(&bytes);
+    file.assert_sound();
+    file.paragraphs()
+}
+
+#[test]
+fn quotations_have_the_marks_of_the_language() {
+    let lines = paragraphs(
+        r#"{"hieratic": 1, "lang": "de-DE", "content": [
+            ["a ", {"type": "quote", "content": ["b ", {"type": "quote", "text": "c"}]}, " \"d\""],
+            {"type": "quote", "block": false, "content": "e", "lang": "fr"}]}"#,
+    );
+    assert_eq!(lines, ["a „b ‚c‘“ \"d\"", "«\u{202f}e\u{202f}»"]);
+    let lines = paragraphs(
+        r#"{"hieratic": 1, "lang": "en-GB", "smart_quotes": true, "content": [
+            "He said: \"It's 'so'.\" 5' 3\"",
+            ["\"", {"type": "strong", "text": "x"}, "\" ", {"type": "code", "text": "\"y\""}]]}"#,
+    );
+    assert_eq!(lines, ["He said: “It’s ‘so’.” 5′ 3″", "“x” \"y\""]);
+    let lines = paragraphs(
+        r#"{"hieratic": 1, "lang": "de", "smart-quotes": "alternative", "content": ["\"a\""]}"#,
+    );
+    assert_eq!(lines, ["»a«"]);
+}

@@ -59,6 +59,7 @@ mod parts;
 pub mod picture;
 mod pixels;
 pub mod places;
+mod quoting;
 mod registers;
 mod reshape;
 pub mod revision;

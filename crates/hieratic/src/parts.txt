@@ -293,3 +293,8 @@
 {"hieratic": 1,
  "content": [["Press ", {"type": "box", "stroke": "0.5pt", "inset": 2, "radius": 3, "content": "Ctrl+C"}, "."],
    ["Name: ", {"type": "box", "width": "1fr", "stroke": {"bottom": "0.5pt"}}]]}
+
+# quote
+{"hieratic": 1, "lang": "de-DE",
+ "content": [["Sie sagte ", {"type": "quote", "content": "noch nicht"}, "."],
+   {"type": "quote", "content": "Ich weiß, dass ich nichts weiß.", "attribution": "Sokrates"}]}

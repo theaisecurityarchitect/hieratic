@@ -107,7 +107,7 @@ fn a_stored_value_follows_the_text() {
     let shown: String = header.descendants("w:t").iter().map(|t| t.text()).collect();
     assert_eq!(shown, "Miss Lovelace");
     assert_eq!(p.document().descendants("w:dataBinding").len(), 5);
-    assert_eq!(p.document().descendants("w15:dataBinding").len(), 1);
+    assert_eq!(p.document().descendants("w15:dataBinding").len(), 2);
     // One place changed is enough for all of them.
     let p = edit(&file, r#""changes": [{"control": "n", "text": "Eve"}]"#);
     assert!(store(&p).contains("<name>Eve</name>"));

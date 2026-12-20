@@ -93,6 +93,7 @@ about what can come from a template nothing is said.
 | `styles` | Styles by name, see [Styles](#styles). |
 | `footnotes`, `endnotes` | How the notes are numbered and where they stand, see [Notes](#notes). |
 | `protect` | What readers may still do: `"read_only"`, `"comments"`, `"tracked_changes"` or `"forms"`. `{"allow": "read_only", "password": "…"}` makes Word ask for a password (1 to 15 characters) before it ends the protection. It keeps a reader from changing the document by accident. It is not a way to keep something secret or unchanged: the text stays readable, and other programs can take the protection out, with or without a password. For secrets see [Passwords](#passwords). |
+| `smart_quotes` | `true` turns the straight quotation marks `"` and `'` of all texts into those of the language in `lang`, apostrophes, and the signs for feet and inches after a digit; `"alternative"` takes the other marks of languages that have two kinds, such as »…« in German. Code and the texts of changes that exchange words stay as they are. Off by default. |
 | `track_changes` | `true` makes Word track every change made from now on. With `edit`, the changes of the request themselves are shown as tracked, see [Changes shown as tracked](#changes-shown-as-tracked). |
 | `template` | A Word file to write the document into, see [Templates](#templates). |
 | `data`, `let`, `components` | Values for placeholders, values calculated from them, and pieces to use many times, see [Data](#data). |
@@ -206,7 +207,7 @@ code blocks.
 | `pad` | `padding` | `content`, `padding`, `align`, `above`, `below`, text properties; see [Boxes and stacks](#boxes-and-stacks) |
 | `stack` | | `items`, `dir`, `spacing`, `align`, `above`, `below`, text properties; see [Boxes and stacks](#boxes-and-stacks) |
 | `terms` | `term_list`, `description_list` | see [Lists of terms](#lists-of-terms) |
-| `quote` | `blockquote` | `content`, `attribution` |
+| `quote` | `blockquote` | `content`, `attribution`; with `"block": false` a paragraph between quotation marks |
 | `code` | `raw` | `text`; spaces and line breaks are kept |
 | `toc` | `outline`, `contents`, `table_of_contents` | `title`, `depth`, `target` |
 | `index` | | see [Index](#index) |
@@ -1038,6 +1039,7 @@ formula in an existing file is not changed.
 | `sub`, `super` | `subscript`; `superscript`, `sup` | |
 | `smallcaps`, `upper` | `small_caps` | |
 | `code` | `raw` | Inline code. |
+| `quote` | | `content`, the words of others, between the quotation marks of the language; one inside another gets the inner marks. Text properties are allowed. |
 | `link` | `a`, `hyperlink` | `to`, `text`, `tooltip`. The target starts with `https:`, `http:`, `mailto:` or `tel:`, or is `"#"` and the `label` of an element of this document. Anything else is refused. |
 | `linebreak` | `br`, `line_break` | |
 | `tab` | | |
@@ -2682,7 +2684,9 @@ Word document is:
   begin elsewhere than at zero (`min`) also for columns.
 - Formulas have the same notation in both. Here they take of
   the text properties only `font`, `size` and `color`.
-- A `quote` is always a block.
+- A `quote` between paragraphs is set apart unless it says `"block": false`.
+  Straight quotation marks stay as they are unless `smart_quotes` is `true` for
+  the document, since texts in Word files are searched and compared.
 - A `footnote` is in both. Here it also takes `text` for a note of one
   paragraph, and its numbering is set once for the document in `footnotes`.
 - Only here: `index`, `index_entry`, `drop_cap`, the `cover`, `comment`, `inserted`, `deleted`, `control`,

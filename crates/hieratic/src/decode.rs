@@ -71,6 +71,8 @@ pub struct Cx {
     pub in_note: bool,
     /// Whether the cell of a table is being read.
     pub in_cell: bool,
+    /// What is known about quotation marks.
+    pub quoting: crate::quoting::Quoting,
     /// Whether the text of a shape is being read.
     pub in_shape: bool,
     /// Whether new content for an existing file is being read.
@@ -206,6 +208,7 @@ impl Cx {
             tocs: 0,
             in_note: false,
             in_cell: false,
+            quoting: crate::quoting::Quoting::default(),
             in_shape: false,
             in_change: false,
             in_margin: false,

@@ -133,6 +133,7 @@ Changing a file
 
 Words of Medu
 - [x] `above` and `below` for lists and `terms`, `gap`, `above`, `below` and `outlined` for `figure`, `supplement` for `ref`, `radius` and `outset` for `block`, `alt` for formulas, `within` for figures and formulas, `scaling` for pictures, the paper colour by section
+- [x] `quote` in a line of text and `smart_quotes`, with the marks of the language
 - [x] A `box` in a line of text, lines to fill in, `"1fr"` between entries side by side, columns that are as wide as their content beside `"1fr"`, `row_gutter` with rows that repeat, `\hline` and `\\[2mm]` in formulas
 
 Other programs

@@ -2813,6 +2813,10 @@ const INLINE_ONLY: &[(&str, &str)] = &[
         "Dots or a line across the rest of the line; what follows stands at its end.",
     ),
     (
+        "quote",
+        "Words of others, between the quotation marks of the language.",
+    ),
+    (
         "box",
         "A box in the line: a size, a background and lines around content.",
     ),
@@ -2990,6 +2994,11 @@ fn drawn_schemas(defs: &mut Defs, options: &mut Vec<Value>) {
     ));
 }
 
+/// Whether an element is only text with a look.
+pub(crate) fn is_span(tag: &str) -> bool {
+    SPAN_KINDS.iter().any(|(k, _)| *k == tag)
+}
+
 fn is_inline_tag(tag: &str) -> bool {
     SPAN_KINDS.iter().any(|(k, _)| *k == tag)
         || INLINE_ONLY.iter().any(|(k, _)| *k == tag)
@@ -3027,7 +3036,13 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
     if !crate::track::allowed(&tag, span, cx) {
         return None;
     }
-    match tag.as_str() {
+    crate::quoting::apart(&tag, cx, |cx| decode_inline_tag(&tag, map, cx))
+}
+
+/// Reads an element in a line, by its name.
+fn decode_inline_tag(tag: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
+    match tag {
+        "quote" => crate::quoting::quote(map, cx),
         "link" => {
             let mut link: Link = decode_map(map, cx, &["type"]);
             check_link(&mut link, cx);
@@ -3335,9 +3350,9 @@ fn decode_inline_into(v: &Value, cx: &mut Cx, out: &mut Vec<Inl>) {
 
 impl Decode for Inline {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
-        let mut out = Vec::new();
-        decode_inline_into(v, cx, &mut out);
-        Some(Self(out))
+        Some(Self(crate::quoting::whole(cx, |cx, out| {
+            decode_inline_into(v, cx, out);
+        })))
     }
 
     fn schema(defs: &mut Defs) -> Value {
@@ -3355,6 +3370,7 @@ impl Decode for Inline {
                     "field" => Field::schema(defs),
                     "running_heading" => RunningHeading::schema(defs),
                     "page_number" | "page_count" => PageNo::schema(defs),
+                    "quote" => crate::quoting::InlineQuote::schema(defs),
                     "box" => crate::inline_box::InlineBox::schema(defs),
                     "counter" => crate::tally::Counter::schema(defs),
                     "mark" => crate::tally::Mark::schema(defs),
@@ -4224,6 +4240,8 @@ object! {
         pub content: Content,
         /// Who said it.
         pub attribution: Option<Inline>,
+        /// Whether it is set apart, as a quotation between paragraphs is here anyway. With false it is a paragraph between quotation marks.
+        pub block: bool = true,
     }
 }
 
@@ -6130,6 +6148,9 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             }
             Block::Toc(t)
         }
+        "quote" if map.get("block") == Some(&Value::Bool(false)) => {
+            par_of(Inline(vec![crate::quoting::quote(map, cx)?]))
+        }
         "quote" => {
             // Read in the order it is written in: notes and citations are
             // counted.
@@ -7172,6 +7193,8 @@ object! {
         pub template: Option<TemplateRef>,
         /// In place of "content": an existing Word file, by the name it was handed over under, that is changed as "changes" says. Everything else in the file stays as it is.
         pub edit: Option<EditRef>,
+        /// Whether straight quotation marks in texts become those of the language: true, or "alternative" for the other ones some languages have. The marks of code stay as they are.
+        pub smart_quotes: crate::quoting::SmartQuotes,
         /// What to change in the file named by "edit": a list of changes. {"fill": true} fills the placeholders that stand in the text of the file, such as {{ name }} or {{ total | currency:EUR }}, with the "data" of the request; {"replace": {"old": "new"}} exchanges texts.
         pub changes: Option<Changes>,
         /// The content.
@@ -8637,6 +8660,7 @@ const DOCUMENT_KEYS: &[&str] = &[
     "footnotes",
     "endnotes",
     "protect",
+    "smart_quotes",
     "track_changes",
     "template",
     "edit",
@@ -8713,6 +8737,7 @@ impl Document {
         }
         // So does a file that new content is written into.
         let ground = Self::open_ground(map, cx);
+        cx.quoting = crate::quoting::Quoting::of(map);
         // Style names are needed while the content is read.
         if let Some(Value::Object(styles)) = map.get("styles") {
             for (name, style) in styles.iter().take(MAX_STYLES) {
