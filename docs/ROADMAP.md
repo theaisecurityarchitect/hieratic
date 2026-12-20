@@ -135,4 +135,6 @@ Words of Medu
 - [x] `above` and `below` for lists and `terms`, `gap`, `above`, `below` and `outlined` for `figure`, `supplement` for `ref`, `radius` and `outset` for `block`, `alt` for formulas, `within` for figures and formulas, `scaling` for pictures, the paper colour by section
 
 Other programs
+- [x] More signs that count: Greek, Hebrew, Arabic, Chinese, Japanese and Korean, circles, `001`, words between apostrophes; page numbers in a pattern
+- [x] Counters of one's own, with levels, chapters and totals; texts that headers find page by page (`mark`, `running`), such as a sum carried to the next page
 - [ ] What LibreOffice and Pages show otherwise, mended where Word does not suffer from it

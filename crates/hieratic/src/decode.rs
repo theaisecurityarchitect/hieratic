@@ -117,6 +117,12 @@ pub struct Cx {
     pub index_places: Vec<String>,
     /// Whether a term is marked for the index.
     pub indexed: bool,
+    /// The names of the texts that headers look for.
+    pub(crate) mark_names: std::collections::BTreeSet<String>,
+    /// Where headers look for such a text, and its name.
+    pub(crate) running: Vec<(String, String)>,
+    /// Marks that stood between blocks and wait for the next paragraph.
+    pub(crate) marks: Vec<crate::model::Inl>,
     /// The works that are cited: where, and by which key.
     pub cited: Vec<(String, String)>,
     /// The citations, in the order they were read.
@@ -218,6 +224,9 @@ impl Cx {
             figure_lists: Vec::new(),
             index_places: Vec::new(),
             indexed: false,
+            mark_names: std::collections::BTreeSet::new(),
+            running: Vec::new(),
+            marks: Vec::new(),
             cited: Vec::new(),
             cites: Vec::new(),
             cite_shapes: Vec::new(),

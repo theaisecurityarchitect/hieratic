@@ -261,6 +261,7 @@ const ORDERS: &[(&str, &[&str])] = &[
             "w:eastAsianLayout",
             "w:specVanish",
             "w:oMath",
+            "w14:textFill",
             "w:rPrChange",
         ],
     ),
@@ -414,6 +415,7 @@ const ORDERS: &[(&str, &[&str])] = &[
         &[
             "w:start",
             "w:numFmt",
+            "mc:AlternateContent",
             "w:lvlRestart",
             "w:pStyle",
             "w:isLgl",

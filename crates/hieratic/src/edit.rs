@@ -4445,6 +4445,7 @@ pub fn edit(
                 }
             }
             crate::registers::chapters(&mut document, &levels);
+            crate::registers::marks(&mut document, levels.names());
             headings.clone_from(levels.of_headings());
             // Those of the file are written anew, if what they list is
             // another now.

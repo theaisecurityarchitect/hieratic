@@ -31,6 +31,8 @@ pub(crate) struct Levels {
     toc: BTreeMap<usize, String>,
     /// What numbers the headings.
     lists: Lists,
+    /// The names of the styles that mark texts for headers.
+    marks: BTreeMap<String, String>,
 }
 
 impl Levels {
@@ -38,11 +40,16 @@ impl Levels {
         let mut own: BTreeMap<&str, (Option<usize>, Option<&str>)> = BTreeMap::new();
         let mut headings = BTreeMap::new();
         let mut toc = BTreeMap::new();
+        let mut marks = BTreeMap::new();
         for e in styles.into_iter().flat_map(Element::elements) {
             let Some(id) = e.attr("w:styleId").filter(|_| e.name == "w:style") else {
                 continue;
             };
-            let name = val(e, "w:name").unwrap_or_default().to_lowercase();
+            let name = val(e, "w:name").unwrap_or_default();
+            if crate::tally::Role::of(name).is_some() {
+                marks.insert(id.to_owned(), name.to_owned());
+            }
+            let name = name.to_lowercase();
             let numbered = |start: &str| -> Option<usize> {
                 let n = name.strip_prefix(start)?.trim().parse().ok()?;
                 (1..=9).contains(&n).then_some(n)
@@ -77,6 +84,7 @@ impl Levels {
             headings,
             toc,
             lists: Lists::of(numbering, styles),
+            marks,
         }
     }
 }
@@ -87,6 +95,11 @@ impl Levels {
         let style = p.child("w:pPr").and_then(|pr| val(pr, "w:pStyle"))?;
         let known = self.headings.get(style)?;
         Some(*known)
+    }
+
+    /// The names of the styles that mark texts for headers, by identifier.
+    pub fn names(&self) -> &BTreeMap<String, String> {
+        &self.marks
     }
 
     /// The heading styles of Word itself with their levels.
@@ -1020,6 +1033,67 @@ fn holder_lines(
     last.children.push(sign("end"));
     new.push(Node::Element(last));
     holder.children.splice(at..at, new);
+}
+
+/// Settles what the marks remember for the fields of headers: each one holds
+/// the text of the one before it too, and the first one says that it is.
+/// `names` are the styles, by their identifiers.
+pub(crate) fn marks(document: &mut Element, names: &BTreeMap<String, String>) {
+    use crate::tally::Role;
+    /// How far the runs of a name have come.
+    #[derive(Default)]
+    struct At {
+        /// The text of the mark before.
+        before: Option<String>,
+        /// Its own text, once it came by.
+        own: Option<String>,
+    }
+    let styles: BTreeMap<&str, (&str, Role)> = names
+        .iter()
+        .filter_map(|(id, name)| Some((id.as_str(), Role::of(name)?)))
+        .collect();
+    if styles.is_empty() {
+        return;
+    }
+    let mut all: BTreeMap<&str, At> = BTreeMap::new();
+    let mut stack: Vec<&mut Element> = vec![document];
+    while let Some(e) = stack.pop() {
+        let style = (e.name == "w:r")
+            .then(|| e.child("w:rPr").and_then(|p| val(p, "w:rStyle")))
+            .flatten();
+        let Some(&(name, role)) = style.and_then(|s| styles.get(s)) else {
+            stack.extend(e.children.iter_mut().rev().filter_map(|n| match n {
+                Node::Element(c) => Some(c),
+                Node::Text(_) => None,
+            }));
+            continue;
+        };
+        let at = all.entry(name).or_default();
+        let Some(Node::Element(text)) = e
+            .children
+            .iter_mut()
+            .find(|n| matches!(n, Node::Element(t) if t.name == "w:t"))
+        else {
+            continue;
+        };
+        let wanted = match (role, &at.own) {
+            (Role::Text, _) => {
+                at.own = Some(text_of(text));
+                continue;
+            }
+            (Role::Before, None) => at.before.clone().unwrap_or_else(|| " ".to_owned()),
+            (Role::Before, Some(own)) => own.clone(),
+            (Role::On, None) if at.before.is_none() => crate::tally::OFF.to_owned(),
+            (Role::On, None) => crate::tally::ON.to_owned(),
+            (Role::On, Some(_)) => {
+                at.before = at.own.take();
+                crate::tally::ON.to_owned()
+            }
+        };
+        if text_of(text) != wanted {
+            set_text(text, wanted);
+        }
+    }
 }
 
 #[cfg(test)]

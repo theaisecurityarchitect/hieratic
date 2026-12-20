@@ -342,6 +342,18 @@ fn fill(def: &Abstract) -> Vec<Level> {
     out
 }
 
+/// The names that a spelt out number format needs.
+const CUSTOM: &[(&str, &str)] = &[
+    (
+        "xmlns:mc",
+        "http://schemas.openxmlformats.org/markup-compatibility/2006",
+    ),
+    (
+        "xmlns:w14",
+        "http://schemas.microsoft.com/office/word/2010/wordml",
+    ),
+];
+
 /// Writes one level of a definition.
 fn write_level(x: &mut Xml, l: usize, level: &Level, theme: &crate::model::Theme) {
     let ilvl = l.to_string();
@@ -362,8 +374,27 @@ fn write_level(x: &mut Xml, l: usize, level: &Level, theme: &crate::model::Theme
             x.val("w:lvlText", b);
         }
         Marker::Number(pattern, full, start) => {
-            x.val("w:start", start)
-                .val("w:numFmt", pattern.counter(l).fmt());
+            x.val("w:start", start);
+            let counter = pattern.counter(l);
+            match counter.custom() {
+                // Older programs count 1, 2, 3.
+                Some(format) => {
+                    x.open("mc:AlternateContent", CUSTOM)
+                        .open("mc:Choice", &[("Requires", "w14")])
+                        .empty(
+                            "w:numFmt",
+                            &[("w:val", counter.fmt()), ("w:format", format)],
+                        )
+                        .close("mc:Choice")
+                        .open("mc:Fallback", &[])
+                        .val("w:numFmt", "decimal")
+                        .close("mc:Fallback")
+                        .close("mc:AlternateContent");
+                }
+                None => {
+                    x.val("w:numFmt", counter.fmt());
+                }
+            }
             if let Some(style) = &level.style {
                 x.val("w:pStyle", style);
             }

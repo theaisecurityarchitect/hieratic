@@ -26,6 +26,7 @@ mod index;
 pub mod literature;
 mod round;
 mod shapes;
+mod tally;
 
 pub use shapes::{WPC, WPG, WPS};
 
@@ -115,8 +116,8 @@ struct Number {
     seq: String,
     /// As it is shown, without the number of a heading.
     shown: String,
-    /// The name of its format in a field.
-    switch: &'static str,
+    /// The switch for its format in a field, if fields know it.
+    switch: Option<&'static str>,
     /// The number of a heading before it: the code of its field, and what
     /// it shows.
     chapter: Option<(String, String)>,
@@ -124,6 +125,8 @@ struct Number {
     within: u8,
     /// Where Word would count on from another number.
     set: Option<u32>,
+    /// Whether it shows the number again without counting on.
+    repeats: bool,
 }
 
 impl Number {
@@ -190,9 +193,21 @@ impl Chapters {
 
     /// Counts the next number of a sequence.
     fn next(&mut self, seq: &str, counter: crate::numbering::Counter, within: u8) -> Number {
+        self.step(seq, counter, within, &tally::Step::On(1))
+    }
+
+    /// Goes on in a sequence.
+    fn step(
+        &mut self,
+        seq: &str,
+        counter: crate::numbering::Counter,
+        within: u8,
+        step: &tally::Step,
+    ) -> Number {
         let of = self.sequences.entry(seq.to_owned()).or_default();
         let mut set = None;
-        if within > 0 {
+        let repeats = matches!(step, tally::Step::Stay);
+        if within > 0 && !repeats {
             let at = usize::from(within.min(9)) - 1;
             if of.begun[at] != self.begun[at] {
                 of.count = 0;
@@ -201,13 +216,14 @@ impl Chapters {
                 of.word = 0;
             }
         }
-        of.begun = self.begun;
-        of.seen = self.seen;
-        of.count += 1;
-        of.word += 1;
-        if of.word != of.count {
-            of.word = of.count;
-            set = Some(of.count);
+        if step.count(of) {
+            of.begun = self.begun;
+            of.seen = self.seen;
+            of.word += 1;
+            if of.word != of.count {
+                of.word = of.count;
+                set = Some(of.count);
+            }
         }
         let shown = counter.format(of.count);
         let chapter = (1..=usize::from(within.min(9))).rev().find_map(|level| {
@@ -228,6 +244,7 @@ impl Chapters {
             chapter,
             within,
             set,
+            repeats,
         }
     }
 }
@@ -389,6 +406,12 @@ pub struct Body<'a> {
     figure_info: BTreeMap<*const Figure, FigureInfo>,
     /// The numbers of the equations, and how their fields write them.
     equations: BTreeMap<*const Equation, Number>,
+    /// The counters, with their numbers.
+    counters: HashMap<*const crate::tally::Counter, tally::Counted>,
+    /// The bookmarks at the last counters of a name.
+    last_counters: HashMap<*const crate::tally::Counter, String>,
+    /// The text of the last mark of each name.
+    marked_texts: BTreeMap<String, String>,
     figures: Vec<FigureEntry>,
     heading_marks: BTreeMap<*const Heading, String>,
     heading_pattern: Option<Pattern>,
@@ -753,8 +776,18 @@ impl<'a> Body<'a> {
                 .map_or(0, |w| w.0)
         };
         let lang = doc.props.lang.as_ref().map(|l| l.0.as_str());
-        let cite_words = |c: &crate::literature::Cited, out: &mut String| {
-            literature::words(doc, c, out);
+        let counted: std::cell::RefCell<HashMap<*const crate::tally::Counter, tally::Counted>> =
+            std::cell::RefCell::default();
+        // The counters that count, in their order.
+        let mut in_order: Vec<&crate::tally::Counter> = Vec::new();
+        let mut totals: Vec<&crate::tally::Counter> = Vec::new();
+        let cite_words = |aside: crate::model::Aside, out: &mut String| match aside {
+            crate::model::Aside::Cited(c) => literature::words(doc, c, out),
+            crate::model::Aside::Counter(c) => {
+                if let Some(found) = counted.borrow().get(&std::ptr::from_ref(c)) {
+                    out.push_str(&found.shown);
+                }
+            }
         };
         for (label, text) in &doc.derived.marks {
             bookmarks.insert(label.clone(), label.clone());
@@ -779,6 +812,38 @@ impl<'a> Body<'a> {
             if timed_out {
                 return;
             }
+            let mut count = |text: &'a crate::model::Inline| {
+                let mut inside = Vec::new();
+                crate::tally::counters(&text.0, &mut inside);
+                for c in inside {
+                    if c.total {
+                        totals.push(c);
+                        continue;
+                    }
+                    let Some(found) = chapters.tally(c, lang) else {
+                        continue;
+                    };
+                    in_order.push(c);
+                    if let Some(label) = &c.label {
+                        bookmarks.insert(label.0.clone(), names.name(&label.0));
+                        let word = c.supplement.clone().unwrap_or_default();
+                        let number = if c.hidden {
+                            String::new()
+                        } else {
+                            found.shown.clone()
+                        };
+                        targets.insert(label.0.clone(), Target::Equation(word, number));
+                    }
+                    counted.borrow_mut().insert(std::ptr::from_ref(c), found);
+                }
+            };
+            match block {
+                Block::Par(p) => count(&p.text),
+                Block::Heading(h) => count(&h.text),
+                Block::Figure(g) => g.caption.iter().for_each(&mut count),
+                Block::Quote(q) => q.attribution.iter().for_each(&mut count),
+                _ => {}
+            }
             if let Some(label) = label {
                 let name = names.name(&label.0);
                 bookmarks.insert(label.0.clone(), name);
@@ -791,18 +856,9 @@ impl<'a> Body<'a> {
             if let Block::Figure(g) = block {
                 let supplement = g.supplement(lang);
                 let seq = crate::model::sequence_name(g.kind(), lang);
-                let number = g.number_format().map(|format| {
-                    use crate::model::PageNumbering as P;
-                    use crate::numbering::Counter as C;
-                    let counter = match format {
-                        P::Decimal => C::Decimal,
-                        P::LowerRoman => C::LowerRoman,
-                        P::UpperRoman => C::UpperRoman,
-                        P::LowerLetter => C::LowerLetter,
-                        P::UpperLetter => C::UpperLetter,
-                    };
-                    chapters.next(&seq, counter, within(g.within, "figure"))
-                });
+                let number = g
+                    .number_format()
+                    .map(|counter| chapters.next(&seq, counter, within(g.within, "figure")));
                 let name = match &number {
                     Some(n) => format!("{supplement} {}", n.whole()),
                     None => supplement.clone(),
@@ -906,6 +962,24 @@ impl<'a> Body<'a> {
                 }
             }
         });
+        let mut last_counters = HashMap::new();
+        for c in totals {
+            let Some(mut found) = chapters.tally(c, lang) else {
+                continue;
+            };
+            // Word shows it by the last one that looks the same.
+            let last = in_order.iter().rev().find(|o| o.name == c.name);
+            if let Some(last) = last.filter(|o| {
+                !o.hidden && (&o.numbering, o.level, o.within) == (&c.numbering, c.level, c.within)
+            }) {
+                let mark = last_counters
+                    .entry(std::ptr::from_ref(*last))
+                    .or_insert_with(|| names.name(&format!("{}_last", c.name)));
+                found.last = Some(mark.clone());
+            }
+            counted.borrow_mut().insert(std::ptr::from_ref(c), found);
+        }
+        let counters_found = counted.take();
         let numbered_styles = (1..=9)
             .map(|l| format!("Heading{l}"))
             .filter(|style| lists.numbers(style))
@@ -930,6 +1004,9 @@ impl<'a> Body<'a> {
             targets,
             figure_info,
             equations,
+            counters: counters_found,
+            last_counters,
+            marked_texts: BTreeMap::new(),
             figures,
             heading_marks,
             heading_pattern,
@@ -1489,10 +1566,10 @@ impl<'a> Body<'a> {
         x.open("w:sectPr", &[]);
         // A page numbering without a footer gets a footer with the number.
         let auto_footer;
-        let footer = match (&setup.footer, setup.numbering) {
-            (None, Some(_)) => {
+        let footer = match (&setup.footer, &setup.numbering) {
+            (None, Some(numbering)) => {
                 auto_footer = crate::model::Content(vec![Block::Par(Par {
-                    text: Inline(vec![Inl::PageNumber]),
+                    text: numbering.line(),
                     par: ParProps {
                         align: Some(setup.number_align.unwrap_or(HAlign::Center)),
                         ..ParProps::default()
@@ -1712,7 +1789,10 @@ impl<'a> Body<'a> {
         if setup.numbering.is_some()
             || setup.number_start.is_some() && kept("w:pgNumType").is_none()
         {
-            let fmt = setup.numbering.map_or("decimal", |n| n.0.fmt());
+            let fmt = setup
+                .numbering
+                .as_ref()
+                .map_or("decimal", |n| n.counter.fmt());
             match setup.number_start {
                 Some(start) => x.empty(
                     "w:pgNumType",
@@ -2948,8 +3028,13 @@ impl<'a> Body<'a> {
                     );
                     x.close("w:r");
                 }
-                Inl::PageNumber => field(x, "PAGE", "1", false, base, extra, theme),
-                Inl::PageCount => field(x, "NUMPAGES", "1", false, base, extra, theme),
+                Inl::PageNumber(n) => page_number(x, "PAGE", n.as_deref(), base, extra, theme),
+                Inl::PageCount(n) => {
+                    page_number(x, "NUMPAGES", n.as_deref(), base, extra, theme);
+                }
+                Inl::Counter(c) => self.counter(x, c, base, extra),
+                Inl::Mark(m) => self.remembered(x, m),
+                Inl::Running(r) => self.running(x, r, base, extra),
                 Inl::Field(f) => {
                     let props = base.merged(&f.props);
                     let (code, shown, dirty) = field_code(f, self.doc);
@@ -4027,7 +4112,7 @@ impl<'a> Body<'a> {
                     // The label covers the number alone; the reference says
                     // the word before it.
                     let id = mark.as_ref().map(|name| self.bookmark_start(x, name));
-                    self.counted(x, number, true, &text);
+                    self.counted(x, number, true, &text, RunExtra::default());
                     if let Some(id) = id {
                         Self::bookmark_end(x, id);
                     }
@@ -4047,10 +4132,18 @@ impl<'a> Body<'a> {
 
     /// Writes a number that Word counts. One that is not `listed` is found by
     /// no list of figures: Word looks for fields that stand by themselves.
-    fn counted(&self, x: &mut Xml, n: &Number, listed: bool, text: &TextProps) {
+    fn counted(&self, x: &mut Xml, n: &Number, listed: bool, text: &TextProps, extra: RunExtra) {
         let theme = &self.doc.theme;
-        let none = RunExtra::default;
-        let mut code = format!("SEQ {} \\* {}", n.seq, n.switch);
+        let none = || extra;
+        // Where fields have no such format, a hidden one counts and the number
+        // is text.
+        let hidden = n.switch.is_none();
+        let mut code = format!(
+            "SEQ {}{} {}",
+            n.seq,
+            if n.repeats { " \\c" } else { "" },
+            n.switch.unwrap_or("\\h")
+        );
         // In a file that is changed the headings are not known yet.
         let in_file = !self.doc.derived.pieces.is_empty();
         let chapter = if in_file && n.within > 0 {
@@ -4073,11 +4166,18 @@ impl<'a> Body<'a> {
         // Where Word would begin anew, it does not look at the number given.
         match n.set.filter(|_| !in_file) {
             Some(set) => code.push_str(&format!(" \\r {set}")),
-            None if n.within > 0 => code.push_str(&format!(" \\s {}", n.within)),
+            None if n.within > 0 && !n.repeats => {
+                code.push_str(&format!(" \\s {}", n.within));
+            }
             None => {}
         }
-        if listed {
-            field(x, &code, &n.shown, false, text, none(), theme);
+        if listed || hidden {
+            if hidden {
+                tally::unseen_field(x, &code);
+                run_text(x, &n.shown, text, none(), theme);
+            } else {
+                field(x, &code, &n.shown, false, text, none(), theme);
+            }
             return;
         }
         let sign = |x: &mut Xml, kind: &str| {
@@ -4255,7 +4355,7 @@ impl<'a> Body<'a> {
             );
             let mark = info.number_mark.as_deref();
             let alone = mark.map(|name| self.bookmark_start(x, name));
-            self.counted(x, number, g.outlined, &text);
+            self.counted(x, number, g.outlined, &text, RunExtra::default());
             if let Some(id) = alone {
                 Self::bookmark_end(x, id);
             }
@@ -5321,6 +5421,30 @@ pub fn column_widths(t: &Table, ncols: usize, avail: i32) -> (Vec<i32>, Option<i
     (widths, table_width)
 }
 
+/// Writes the number of the page or of all pages.
+fn page_number(
+    x: &mut Xml,
+    name: &str,
+    written: Option<&crate::model::PageNumberingSpec>,
+    props: &TextProps,
+    extra: RunExtra,
+    theme: &crate::model::Theme,
+) {
+    let Some(n) = written else {
+        return field(x, name, "1", false, props, extra, theme);
+    };
+    let (before, after, end) = &n.around;
+    run_text(x, before, props, extra, theme);
+    let code = format!("{name} {}", n.counter.switch().unwrap_or_default());
+    let shown = n.counter.format(1);
+    field(x, &code, &shown, false, props, extra, theme);
+    run_text(x, after, props, extra, theme);
+    if let Some(end) = end {
+        field(x, "NUMPAGES", "1", false, props, extra, theme);
+        run_text(x, end, props, extra, theme);
+    }
+}
+
 /// Writes text as runs. Line breaks and tabs in the text become the
 /// elements Word has for them.
 pub fn run_text(
@@ -5778,7 +5902,7 @@ fn cover_page(doc: &PageSetup, own: &PageSetup) -> PageSetup {
     page.even_footer = own.even_footer.clone().or_else(footer);
     page.columns.clone_from(&own.columns);
     page.valign = own.valign;
-    page.numbering = own.numbering;
+    page.numbering.clone_from(&own.numbering);
     page.line_numbers = own.line_numbers.clone();
     page.stroke = own.stroke.clone();
     page.watermark = own.watermark.clone();
@@ -5879,7 +6003,7 @@ fn only_leader(text: &[Inl]) -> Option<Leader> {
         text.iter().all(|inl| match inl {
             // A tab or a new line can be written into a text as well.
             Inl::Text(t) => !t.contains(['\t', '\n', '\r']),
-            Inl::PageNumber | Inl::PageCount => true,
+            Inl::PageNumber(_) | Inl::PageCount(_) => true,
             Inl::Linebreak => {
                 *free = true;
                 true

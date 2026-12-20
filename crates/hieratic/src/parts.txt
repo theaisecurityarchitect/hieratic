@@ -275,6 +275,16 @@
  "page": {"header": [[{"type": "running_heading", "level": 1}]]},
  "content": [{"type": "heading", "level": 1, "text": "Shown at the top"}, "Text."]}
 
+# counter
+{"hieratic": 1,
+ "content": [["Exhibit ", {"type": "counter", "name": "exhibit", "numbering": "A"}, ": the plan"],
+   ["Exhibit ", {"type": "counter", "name": "exhibit", "numbering": "A"}, ": the offer"]]}
+
+# mark running
+{"hieratic": 1,
+ "page": {"header": [[{"type": "running", "name": "word", "pick": "last", "prefix": "Up to "}]]},
+ "content": [["pear", {"type": "mark", "name": "word", "text": "pear"}, ": a fruit"]]}
+
 # comment
 {"hieratic": 1,
  "content": [["The price is ", {"type": "comment", "author": "Ada", "text": "£800", "comment": "Is this still right?"}, "."]]}

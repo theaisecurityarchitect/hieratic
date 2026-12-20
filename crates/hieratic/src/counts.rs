@@ -60,13 +60,15 @@ fn on(e: &Element, name: &str) -> bool {
 }
 
 fn level(e: &Element) -> Level {
-    let counter = match val(e, "w:numFmt").unwrap_or("decimal") {
-        "decimal" => Some(Counter::Decimal),
-        "lowerLetter" => Some(Counter::LowerLetter),
-        "upperLetter" => Some(Counter::UpperLetter),
-        "lowerRoman" => Some(Counter::LowerRoman),
-        "upperRoman" => Some(Counter::UpperRoman),
-        _ => None,
+    // One that is spelt out has a plain one for older programs beside it.
+    let spelt = e
+        .child("mc:AlternateContent")
+        .and_then(|a| a.child("mc:Choice"))
+        .and_then(|c| c.child("w:numFmt"));
+    let fmt = spelt.or_else(|| e.child("w:numFmt"));
+    let counter = match fmt.and_then(|f| f.attr("w:val")) {
+        Some(name) => Counter::of_word(name, fmt.and_then(|f| f.attr("w:format"))),
+        None => Some(Counter::Decimal),
     };
     Level {
         counter,

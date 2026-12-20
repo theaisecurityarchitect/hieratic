@@ -1820,6 +1820,8 @@ struct Sequence {
     set: Option<u32>,
     /// The level of headings it begins anew with.
     within: usize,
+    /// Whether it shows the last number again.
+    repeats: bool,
     /// Whether it says more than that, which is left to Word.
     odd: bool,
 }
@@ -1835,29 +1837,26 @@ fn sequence(code: &str) -> Option<Sequence> {
         counter: Counter::Decimal,
         set: None,
         within: 0,
+        repeats: false,
         odd: false,
     };
     while let Some(word) = words.next() {
         match word {
             "\\*" => {
                 let format = words.next().unwrap_or_default();
-                let known = [
-                    Counter::Decimal,
-                    Counter::LowerLetter,
-                    Counter::UpperLetter,
-                    Counter::LowerRoman,
-                    Counter::UpperRoman,
-                ]
-                .into_iter()
-                .find(|c| c.switch() == format);
-                match known {
+                match Counter::of_switch(word, format) {
                     Some(counter) => out.counter = counter,
                     None if format.eq_ignore_ascii_case("arabic") => {}
                     None if format.eq_ignore_ascii_case("mergeformat") => {}
                     None => out.odd = true,
                 }
             }
-            "\\n" => {}
+            "\\#" => match Counter::of_switch(word, words.next().unwrap_or_default()) {
+                Some(counter) => out.counter = counter,
+                None => out.odd = true,
+            },
+            "\\n" | "\\h" => {}
+            "\\c" => out.repeats = true,
             _ => match word.strip_prefix("\\r") {
                 Some(n) => {
                     let n = if n.is_empty() {
@@ -1930,6 +1929,9 @@ impl Count<'_> {
             return None;
         }
         let (n, seen) = self.numbers.entry(seq.name.clone()).or_default();
+        if seq.repeats {
+            return Some((seq.name, seq.counter.format(*n)));
+        }
         if seq.within > 0 && seen[1..=seq.within] != self.seen[1..=seq.within] {
             *n = 0;
         }

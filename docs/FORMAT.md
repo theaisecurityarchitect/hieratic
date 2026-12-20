@@ -313,8 +313,8 @@ the outline and the table of contents work. They are numbered when the style
 "styles": {"heading": {"numbering": "1.1"}}
 ```
 
-The pattern is read sign by sign: `1`, `a`, `A`, `i` and `I` count, everything
-else is copied. `"1.1"` gives 1, 1.1, 1.1.1; `"§ 1"` gives § 1, § 2 on the
+The [pattern](#numbering-patterns) is read sign by sign: `1`, `a`, `A`, `i`, `I`
+and some others count, everything else is copied. `"1.1"` gives 1, 1.1, 1.1.1; `"§ 1"` gives § 1, § 2 on the
 first level; `"1.a)"` gives 1. and then 1.a). Word does the counting, so the
 numbers stay right when headings are moved in Word. `"numbered": false` leaves
 one heading out, `"outlined": false` keeps it out of the table of contents.
@@ -332,7 +332,8 @@ is the next level, up to nine levels; bulleted and numbered lists can be mixed.
 ]}
 ```
 
-`numbering` is a pattern as for headings: `"1."`, `"a)"`, `"(i)"`, `"A."`.
+`numbering` is a [pattern](#numbering-patterns) as for headings: `"1."`, `"a)"`,
+`"(i)"`, `"A."`.
 `start` sets the first number. Every `enum` starts counting again, also a
 second one in the same entry; with `full` it goes on showing the numbers of the
 entries around it. `spacing`
@@ -499,7 +500,7 @@ are added or moved in Word, and the lists of figures find it.
 | `caption` | The text of the caption. |
 | `kind` | What is counted together: `"figure"`, `"table"`, or a word of your own such as `"listing"` (small letters, digits and `_`). A figure that holds nothing but a table is a `"table"`. All figures of a kind share one row of numbers, whatever word stands before them. |
 | `supplement` | The word before the number. By default the word for the kind in the language of the document (`lang`); known for English, German, French, Spanish, Italian, Portuguese, Dutch, Polish, Swedish and Danish. A kind of your own is written with a capital: "Listing". |
-| `numbering` | `"1"` (default), `"i"`, `"I"`, `"a"`, `"A"`, or `"none"` for a caption without a number. |
+| `numbering` | A single [counting sign](#numbering-patterns) such as `"1"` (default), `"i"` or `"A"`, or `"none"` for a caption without a number. |
 | `within` | How many levels of heading numbers stand before the number, which then starts anew with each of these headings: with 1 the figures of chapter 2 are 2.1, 2.2 and so on. `"styles": {"figure": {"within": 1}}` sets it for all figures. |
 | `caption_position` | `"bottom"`, or `"top"`, which is the default for tables. |
 | `gap` | The space between content and caption. |
@@ -1016,7 +1017,9 @@ formula in an existing file is not changed.
 | `linebreak` | `br`, `line_break` | |
 | `tab` | | |
 | `repeat` | | Fills the rest of the line with `content`: `"."`, `"·"`, `"-"`, `"_"`, or `" "` for nothing. What follows stands at the end of the line: `["Soup", {"type": "repeat", "content": "."}, "4.50"]`. Word sets the distance between the signs, so there is no `gap`. |
-| `page_number`, `page_count` | `pagenumber`, `pagecount` | Fields that Word fills in. |
+| `page_number`, `page_count` | `pagenumber`, `pagecount` | Fields that Word fills in. `numbering` writes the number in another way, such as `"i"` or `"- 1 -"`; with `"1 / 1"` a `page_number` shows how many pages there are as well. |
+| `counter` | | A number that counts something of your own. See [Counters](#counters). |
+| `mark`, `running` | | A text remembered for headers and footers, and the place there that shows it. See [Running texts](#running-texts). |
 | `footnote`, `endnote` | | `text`, or `content` for a note of several blocks. See [Notes](#notes). |
 | `field` | | `name`, `format`, and text properties. See [Fields](#fields). |
 | `running_heading` | | `level`, `numbered`, and text properties. See [Fields](#fields). |
@@ -1054,7 +1057,7 @@ of contents or page breaks: Word keeps those to the text of the document.
 
 | Property | Meaning |
 | --- | --- |
-| `numbering` | `"1"`, `"i"`, `"I"`, `"a"`, `"A"`, or `"*"` for the signs *, †, ‡, §. |
+| `numbering` | A single [counting sign](#numbering-patterns) such as `"1"`, `"i"` or `"a"`; `"*"` for the signs *, †, ‡, §. |
 | `start` | The number of the first note, 1 to 16383. |
 | `restart` | `"never"`, `"section"`, or for footnotes `"page"`. |
 | `position` | Footnotes: `"page_bottom"` or `"beneath_text"`. Endnotes: `"document_end"` or `"section_end"`. |
@@ -1096,6 +1099,83 @@ is turned into a PDF by a script straight after opening, Word shows the last
 heading on every page and can cut the text of the header short. The same
 happens with a copy that Word itself has saved, so it does not come from the
 file. Documents of four pages and more came out right every time.
+
+### Numbering patterns
+
+A pattern is a text with signs that count; a number of several levels uses one
+sign for each, and the last one again for deeper levels.
+
+| Sign | Counts |
+| --- | --- |
+| `1` | 1, 2, 3; `01` writes at least two digits, up to `00001` |
+| `a` `A` | letters: a … z, aa, bb |
+| `i` `I` | Roman numbers |
+| `*` | `*`, `†`, `‡`, `§` and on |
+| `α` `Α` `א` `أ` | Greek, Hebrew and Arabic letters |
+| `१` | Hindi digits |
+| `一` `壹` | Chinese numbers, and those used on cheques |
+| `ア` `イ` | Japanese katakana in both orders |
+| `ㄱ` `가` | Korean letters |
+| `①` | circled numbers, up to 20 |
+
+Every other character stands as it is. Letters in words would count too, so a
+word stands between two apostrophes: `"'Annex' A.1"`. A pattern has at most 100
+characters.
+
+The numbers are Word's own, so that they stay right when something is moved.
+Two things Word does not know: pages and notes are not counted in Greek letters
+or with three digits and more; and captions, equations and counters have no
+field for `*`, `α`, `Α` and `壹`. There a hidden field counts and the number is
+text, which stays as it is when something is added in Word; in a file that is
+changed these signs are refused. Versions of Word before 2010 and other
+programs may show 1, 2, 3 for Greek letters and for three digits and more.
+
+### Counters
+
+```json
+["Exhibit ", {"type": "counter", "name": "exhibit", "numbering": "A", "label": "plan"},
+ " of ", {"type": "counter", "name": "exhibit", "numbering": "A", "total": true}]
+```
+
+A `counter` counts something of your own in a line of text and is a field that
+Word counts on.
+
+| Property | Meaning |
+| --- | --- |
+| `name` | What is counted. `"figure"`, `"table"` and `"equation"` are the counters of these elements, and the name of a `kind` is that of its figures, so a hidden counter can change what comes next. |
+| `step` | By how much it counts on (1). With 0 it shows the number again. |
+| `set` | The number it gets instead. |
+| `numbering` | A [pattern](#numbering-patterns), `"1"` by default. |
+| `level` | Which level of the number is counted, 1 to 6; deeper levels start anew. |
+| `within` | Counts anew under each heading down to that level, whose number stands before it. |
+| `hidden` | Counts and shows nothing. |
+| `total` | Shows the number at the end of the document and does not count. |
+| `label`, `supplement` | A name for references, and the word in front of the number there. |
+
+Counters stand in the text, not in headers, notes and shapes. A `step` other
+than 1 and deeper levels are numbers that Word is given, so what is added in
+Word before them does not move them. In a file that is changed a counter counts
+on by one, shows the number (`"step": 0`) or is `set`. Headings, notes and pages
+are not counted this way.
+
+### Running texts
+
+```json
+"page": {"header": [[{"type": "running", "name": "sum", "pick": "before", "prefix": "Carried over: "}]]}
+```
+
+A `mark` in the text remembers a `text` under a `name` without showing it, and
+`running` shows it in a header or a footer: with `pick` the `"first"` mark on
+the page or else the last one before it, the `"last"` up to the end of the
+page, or the last one `"before"` the page. `prefix` is shown only if there is a
+mark. This gives the first word of each page as in a dictionary, or the sum
+that is carried to the next page. A mark may hold counters. One that stands
+between two blocks, or in a heading, belongs to the paragraph that follows.
+
+Word finds the text page by page and looks for letters that are printed, so
+those of a mark are clear and as small as Word allows; whoever copies the text
+of the page copies them too. LibreOffice shows the right texts, without the
+`prefix`.
 
 ### Comments and tracked changes
 
@@ -1337,7 +1417,7 @@ first page of the document alone.
 | `first_header`, `first_footer` | For the first page. If only one of the two is given, the other side keeps the usual header or footer; an empty array leaves it empty. |
 | `even_header`, `even_footer` | For even pages. Word switches this on for the whole document; a side that is not given repeats the usual header or footer. |
 | `header_distance`, `footer_distance` | Their distance from the edge of the page. |
-| `numbering`, `number_start`, `number_align` | How pages are numbered (`"1"`, `"i"`, `"I"`, `"a"`, `"A"`) and from which number. Without a footer, the page gets one with the page number. |
+| `numbering`, `number_start`, `number_align` | How pages are numbered (`"1"`, `"i"`, `"I"`, `"a"`, `"A"` and other [counting signs](#numbering-patterns)) and from which number. Without a footer, the page gets one with the page number. A pattern such as `"- 1 -"` sets texts around it there, and `"1 / 1"` adds the number of all pages. |
 | `line_numbers` | `true`, or an object with `every`, `start`, `distance` and `restart` (`"page"`, `"section"`, `"never"`). |
 | `stroke` | A border around the page. |
 | `fill` | The colour of the paper. Word shows that of the document on screen; it prints it, and puts it into a PDF, only when "Print background colors and images" is switched on in Word. A section can have another colour: that one is a sheet drawn behind its pages, which is always printed. |

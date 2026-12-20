@@ -692,7 +692,7 @@ fn custom(key: &str, id: String, style: &Style) -> Def {
         no_proof: false,
         outline: None,
         priority: 1,
-        quick: true,
+        quick: crate::tally::Role::of(key).is_none(),
         default: false,
         numbered_level: None,
         unnumbered: false,

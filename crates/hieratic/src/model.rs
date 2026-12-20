@@ -837,10 +837,16 @@ pub enum Inl {
     /// A sign that fills the rest of the line; what follows stands at its
     /// end.
     Repeat(Leader, Box<TextProps>),
-    /// The number of the current page.
-    PageNumber,
-    /// The number of pages.
-    PageCount,
+    /// The number of the current page, and how it is written.
+    PageNumber(Option<Box<PageNumberingSpec>>),
+    /// The number of pages, and how it is written.
+    PageCount(Option<Box<PageNumberingSpec>>),
+    /// A number that counts something of one's own.
+    Counter(Box<crate::tally::Counter>),
+    /// A text that headers look for.
+    Mark(Box<crate::tally::Mark>),
+    /// The text of a mark.
+    Running(Box<crate::tally::Running>),
     /// A note at the bottom of the page.
     Footnote(Box<Note>),
     /// A note at the end of the document.
@@ -883,23 +889,28 @@ pub enum Inl {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Inline(pub Vec<Inl>);
 
+/// What stands in a line of text whose words are known elsewhere.
+pub(crate) enum Aside<'d> {
+    /// A citation.
+    Cited(&'d crate::literature::Cited),
+    /// A number.
+    Counter(&'d crate::tally::Counter),
+}
+
 impl Inline {
     /// The text without any formatting, for tables of contents and titles.
     pub fn plain(&self) -> String {
         self.plain_with(&|_, _| {})
     }
 
-    /// The same, with what `cite` writes for citations.
-    pub fn plain_with(&self, cite: &dyn Fn(&crate::literature::Cited, &mut String)) -> String {
-        fn walk(
-            items: &[Inl],
-            out: &mut String,
-            cite: &dyn Fn(&crate::literature::Cited, &mut String),
-        ) {
+    /// The same, with what `cite` writes for citations and counters.
+    pub(crate) fn plain_with(&self, cite: &dyn Fn(Aside, &mut String)) -> String {
+        fn walk(items: &[Inl], out: &mut String, cite: &dyn Fn(Aside, &mut String)) {
             for item in items {
                 match item {
                     Inl::Text(t) => out.push_str(t),
-                    Inl::Cite(c) => cite(c, out),
+                    Inl::Cite(c) => cite(Aside::Cited(c), out),
+                    Inl::Counter(c) if !c.hidden => cite(Aside::Counter(c), out),
                     Inl::Span(s) => walk(&s.text.0, out, cite),
                     Inl::Link(l) => walk(&l.text.0, out, cite),
                     Inl::Comment(c) => walk(&c.text.0, out, cite),
@@ -910,8 +921,11 @@ impl Inline {
                     Inl::Math(_, formula) => out.push_str(&formula.words),
                     Inl::IndexEntry(e) => out.push_str(e.text.as_deref().unwrap_or_default()),
                     Inl::Linebreak | Inl::Tab | Inl::Repeat(..) => out.push(' '),
-                    Inl::PageNumber
-                    | Inl::PageCount
+                    Inl::PageNumber(_)
+                    | Inl::PageCount(_)
+                    | Inl::Counter(_)
+                    | Inl::Mark(_)
+                    | Inl::Running(_)
                     | Inl::Footnote(_)
                     | Inl::Endnote(_)
                     | Inl::Field(_)
@@ -2799,6 +2813,9 @@ const INLINE_ONLY: &[(&str, &str)] = &[
     ),
     ("page_number", "The number of the current page."),
     ("page_count", "The number of pages."),
+    ("counter", "A number that counts something of your own."),
+    ("mark", "A text remembered for headers and footers."),
+    ("running", "The text of a mark, in a header or a footer."),
     ("footnote", "A note at the bottom of the page."),
     ("endnote", "A note at the end of the document."),
     (
@@ -2861,6 +2878,10 @@ const BLOCK_ELEMENTS: &[(&str, &str)] = &[
     ("code", "A block of code."),
     ("divider", "A horizontal line."),
     ("space", "Vertical space."),
+    (
+        "mark",
+        "A text remembered for headers and footers, at the paragraph that follows.",
+    ),
     ("figure", "Content with a numbered caption."),
     ("image", "A picture."),
     ("chart", "A chart that stays a chart in Word."),
@@ -3021,12 +3042,12 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
         "repeat" => crate::arrange::repeat(map, cx)
             .map(|(leader, props)| Inl::Repeat(leader, Box::new(props))),
         "page_number" => {
-            decode_map::<Empty>(map, cx, &["type"]);
-            Some(Inl::PageNumber)
+            let n: PageNo = decode_map(map, cx, &["type"]);
+            Some(Inl::PageNumber(n.read(false, cx)))
         }
         "page_count" => {
-            decode_map::<Empty>(map, cx, &["type"]);
-            Some(Inl::PageCount)
+            let n: PageNo = decode_map(map, cx, &["type"]);
+            Some(Inl::PageCount(n.read(true, cx)))
         }
         "field" => {
             if map.get("property").is_some_and(|v| !v.is_string()) {
@@ -3051,6 +3072,9 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
             }
             Some(Inl::RunningHeading(Box::new(h)))
         }
+        "counter" => crate::tally::Counter::read(map, cx).map(|c| Inl::Counter(Box::new(c))),
+        "mark" => crate::tally::Mark::read(map, cx).map(|m| Inl::Mark(Box::new(m))),
+        "running" => crate::tally::Running::read(map, cx).map(|r| Inl::Running(Box::new(r))),
         "cite" => {
             if in_margin(cx) {
                 cx.error(
@@ -3324,6 +3348,10 @@ impl Decode for Inline {
                     "footnote" | "endnote" => Note::schema(defs),
                     "field" => Field::schema(defs),
                     "running_heading" => RunningHeading::schema(defs),
+                    "page_number" | "page_count" => PageNo::schema(defs),
+                    "counter" => crate::tally::Counter::schema(defs),
+                    "mark" => crate::tally::Mark::schema(defs),
+                    "running" => crate::tally::Running::schema(defs),
                     "ref" => Ref::schema(defs),
                     "index_entry" => crate::index::IndexEntry::schema(defs),
                     "cite" => crate::literature::Cite::schema(defs),
@@ -3898,7 +3926,10 @@ impl Equation {
                 Ok(p) if p.signs() != 1 => {
                     Some("the number of an equation has one counting sign".to_owned())
                 }
-                Ok(_) => None,
+                Ok(p) => {
+                    cx.key("numbering", |cx| fixed_number(p.counter(0), cx));
+                    None
+                }
             };
             if let Some(problem) = problem {
                 cx.key("numbering", |cx| {
@@ -3964,21 +3995,31 @@ impl Decode for FigureNumbering {
         {
             return Some(Self(None));
         }
-        let mut quiet = Cx::new(4, 16);
-        match PageNumberingSpec::decode(v, &mut quiet) {
-            Some(n) => Some(Self(Some(n.0))),
-            None => {
-                cx.error_hint(
-                    "this is not a numbering for figures",
-                    "write \"1\", \"i\", \"I\", \"a\", \"A\", or \"none\" for no number",
-                );
-                None
-            }
-        }
+        let Some(n) = counter(v) else {
+            cx.error_hint(
+                "this is not a numbering for figures",
+                "write \"1\", \"i\", \"I\", \"a\", \"A\", or \"none\" for no number",
+            );
+            return None;
+        };
+        fixed_number(n, cx);
+        Some(Self(Some(n)))
     }
 
     fn schema(_: &mut Defs) -> Value {
-        json!({ "description": "How figures are numbered: \"1\", \"i\", \"I\", \"a\", \"A\", or \"none\".", "enum": ["1", "i", "I", "a", "A", "none"] })
+        json!({ "type": ["string", "integer"], "description": format!("How figures are numbered: \"none\", \"001\", \"α\", \"Α\", {COUNTERS}.") })
+    }
+}
+
+/// Word counts with a hidden field where it has no format for the number, and
+/// the number itself is text. In a file that is changed it would have to be
+/// known how many stand before it.
+pub(crate) fn fixed_number(n: PageNumbering, cx: &mut Cx) {
+    if cx.in_change && n.switch().is_none() {
+        cx.error_hint(
+            "Word has no field that counts this way",
+            "in a file that is changed, count with \"1\", \"01\", \"a\", \"A\", \"i\" or \"I\"",
+        );
     }
 }
 
@@ -4833,72 +4874,111 @@ impl Decode for Paper {
     }
 }
 
-keyword! {
-    /// How pages are numbered.
-    pub enum PageNumbering {
-        /// 1, 2, 3.
-        Decimal = "1" | "decimal" | "arabic",
-        /// i, ii, iii.
-        LowerRoman = "i" | "lower_roman" | "roman",
-        /// I, II, III.
-        UpperRoman = "I" | "upper_roman",
-        /// a, b, c.
-        LowerLetter = "a" | "lower_letter",
-        /// A, B, C.
-        UpperLetter = "A" | "upper_letter",
-    }
-}
+/// How pages, figures and notes are numbered.
+pub use crate::numbering::Counter as PageNumbering;
 
-impl PageNumbering {
-    /// The Word name of the format.
-    pub fn fmt(self) -> &'static str {
-        match self {
-            Self::Decimal => "decimal",
-            Self::LowerRoman => "lowerRoman",
-            Self::UpperRoman => "upperRoman",
-            Self::LowerLetter => "lowerLetter",
-            Self::UpperLetter => "upperLetter",
-        }
-    }
-}
+/// The signs for a number that stands alone, for the schema.
+const COUNTERS: &str = "\"1\", \"01\", \"i\", \"I\", \"a\", \"A\", \"*\" for *, †, ‡, §, \"א\", \"أ\", \"१\", \"一\", \"壹\", \"ア\", \"イ\", \"ㄱ\", \"가\" or \"①\"";
 
 /// A page numbering written in JSON. Unlike other words it keeps its case:
 /// "i" and "I" differ.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PageNumberingSpec(pub PageNumbering);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageNumberingSpec {
+    /// How the pages are counted.
+    pub counter: PageNumbering,
+    /// The texts before the number and behind it, and, if the number of all
+    /// pages follows, the text behind that.
+    pub around: (String, String, Option<String>),
+}
+
+impl PageNumberingSpec {
+    /// What stands in the footer that is made for it.
+    pub(crate) fn line(&self) -> Inline {
+        let (before, after, end) = &self.around;
+        let text = |s: &String| (!s.is_empty()).then(|| Inl::Text(s.clone()));
+        let mut line = vec![text(before), Some(Inl::PageNumber(None)), text(after)];
+        if let Some(end) = end {
+            line.extend([Some(Inl::PageCount(None)), text(end)]);
+        }
+        Inline(line.into_iter().flatten().collect())
+    }
+}
+
+object! {
+    /// The number of the page, or how many there are.
+    pub struct PageNo {
+        /// How it is written: "1", "i", "I", "a", "A", or a pattern such as "- 1 -"; for the number of the page also "1 / 1" with that of all pages. Without it the number is written as the page setup says.
+        pub numbering: Option<String>,
+    }
+}
+
+impl PageNo {
+    /// The pattern it is written in.
+    fn read(&self, all: bool, cx: &mut Cx) -> Option<Box<PageNumberingSpec>> {
+        let text = self.numbering.as_ref()?;
+        let read = crate::numbering::Pattern::parse(text).and_then(|p| p.of_pages());
+        let problem = match read {
+            Ok((_, (.., Some(_)))) if all => "the number of all pages is one number".to_owned(),
+            Ok((counter, _)) if counter.switch().is_none() => {
+                "Word has no field that writes the number of a page this way".to_owned()
+            }
+            Ok((counter, around)) => return Some(Box::new(PageNumberingSpec { counter, around })),
+            Err(problem) => problem,
+        };
+        cx.key("numbering", |cx| {
+            cx.error_hint(
+                problem,
+                "write \"1\", \"01\", \"i\", \"I\", \"a\", \"A\", or a pattern such as \"- 1 -\"",
+            );
+        });
+        None
+    }
+}
+
+/// A counter that stands alone.
+fn counter(v: &Value) -> Option<PageNumbering> {
+    match v {
+        Value::String(s) => PageNumbering::parse(s.trim()),
+        Value::Number(n) => PageNumbering::parse(&n.to_string()),
+        _ => None,
+    }
+}
 
 impl Decode for PageNumberingSpec {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
-        let s = match v {
-            Value::String(s) => s.trim().to_owned(),
-            Value::Number(n) => n.to_string(),
-            _ => {
-                cx.expected("a page numbering", v);
-                return None;
+        if !matches!(v, Value::String(_) | Value::Number(_)) {
+            cx.expected("a page numbering", v);
+            return None;
+        }
+        let text = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+        let around = match counter(v) {
+            Some(n) => Ok((n, Default::default())),
+            None => crate::numbering::Pattern::parse(&text).and_then(|p| p.of_pages()),
+        };
+        match around {
+            Ok((counter, around)) if counter.custom().is_none() => Some(Self { counter, around }),
+            Ok(_) => {
+                cx.error_hint(
+                    "Word numbers no pages this way",
+                    "Greek letters and three digits or more exist for headings, lists and captions; write \"1\", \"01\", \"i\", \"I\", \"a\" or \"A\"",
+                );
+                None
             }
-        };
-        let n = match s.as_str() {
-            "1" => PageNumbering::Decimal,
-            "i" => PageNumbering::LowerRoman,
-            "I" => PageNumbering::UpperRoman,
-            "a" => PageNumbering::LowerLetter,
-            "A" => PageNumbering::UpperLetter,
-            other => match PageNumbering::from_word(other) {
-                Some(n) => n,
-                None => {
-                    cx.error_hint(
-                        format!("\"{}\" is not a page numbering", shorten(other)),
-                        "write \"1\", \"i\", \"I\", \"a\" or \"A\"",
-                    );
-                    return None;
-                }
-            },
-        };
-        Some(Self(n))
+            Err(message) => {
+                cx.error_hint(
+                    format!(
+                        "\"{}\" is not a page numbering: {message}",
+                        shorten(&text)
+                    ),
+                    "write \"1\", \"i\", \"I\", \"a\" or \"A\", or a pattern such as \"- 1 -\" or \"1 / 1\", where the second number is that of all pages",
+                );
+                None
+            }
+        }
     }
 
     fn schema(_: &mut Defs) -> Value {
-        json!({ "description": "How pages are numbered: \"1\", \"i\", \"I\", \"a\" or \"A\".", "enum": ["1", "i", "I", "a", "A"] })
+        json!({ "type": ["string", "integer"], "description": format!("How pages are numbered: {COUNTERS}. Texts may stand around the number, as in \"- 1 -\"; a second number is that of all pages: \"1 / 1\".") })
     }
 }
 
@@ -5388,7 +5468,7 @@ object! {
         pub even_header: Option<Content>,
         /// A different footer for even pages.
         pub even_footer: Option<Content>,
-        /// How pages are numbered: "1", "i", "I", "a" or "A". Without a footer of its own, the page gets a footer with the page number.
+        /// How pages are numbered: "1", "i", "I", "a", "A", "- 1 -" or "1 / 1". Without a footer of its own, the page gets a footer with the page number.
         pub numbering: Option<PageNumberingSpec>,
         /// The number of the first page.
         pub number_start: Option<u32>,
@@ -5676,6 +5756,17 @@ object! {
 // Decoding blocks
 // ---------------------------------------------------------------------------
 
+/// Puts marks that stood before it into a paragraph.
+fn take_marks(text: &mut Inline, cx: &mut Cx) {
+    if cx.marks.is_empty() || cx.in_shape || cx.in_note || cx.in_tracked.is_some() || in_margin(cx)
+    {
+        return;
+    }
+    let mut all = std::mem::take(&mut cx.marks);
+    all.append(&mut text.0);
+    text.0 = all;
+}
+
 fn par_of(text: Inline) -> Block {
     Block::Par(Par {
         text,
@@ -5791,7 +5882,13 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             {
                 cx.key("text", own_reference);
             }
+            take_marks(&mut p.text, cx);
             Block::Par(p)
+        }
+        "mark" => {
+            let m = crate::tally::Mark::read(map, cx)?;
+            cx.marks.push(Inl::Mark(Box::new(m)));
+            return None;
         }
         "heading" => {
             let mut h: Heading = decode_map(map, cx, skip);
@@ -5808,6 +5905,16 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             {
                 cx.key("text", own_reference);
             }
+            // A table of contents and a header repeat the text with all that
+            // is in it. The paragraph that follows is on the same page.
+            let mut kept = Vec::new();
+            for item in std::mem::take(&mut h.text.0) {
+                match item {
+                    Inl::Mark(_) => cx.marks.push(item),
+                    other => kept.push(other),
+                }
+            }
+            h.text.0 = kept;
             Block::Heading(h)
         }
         "list" => {
@@ -6214,7 +6321,10 @@ fn decode_block(v: &Value, cx: &mut Cx) -> Option<Block> {
             if v.is_array() && !cx.count_element() {
                 return None;
             }
-            Inline::decode(v, cx).map(par_of)
+            Inline::decode(v, cx).map(|mut text| {
+                take_marks(&mut text, cx);
+                par_of(text)
+            })
         }
         Value::Object(map) => cx.nested(|cx| decode_block_object(map, cx)),
         _ => {
@@ -6292,6 +6402,7 @@ fn block_schema(defs: &mut Defs) -> Value {
                 "code" => Code::schema(defs),
                 "divider" => Divider::schema(defs),
                 "space" => Space::schema(defs),
+                "mark" => crate::tally::Mark::schema(defs),
                 "figure" => Figure::schema(defs),
                 "image" => Image::schema(defs),
                 "equation" => Equation::schema(defs),
@@ -6922,17 +7033,8 @@ pub struct NoteNumbering(pub &'static str);
 
 impl Decode for NoteNumbering {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
-        if let Value::String(s) = v
-            && matches!(
-                s.trim().to_ascii_lowercase().as_str(),
-                "*" | "symbols" | "chicago"
-            )
-        {
-            return Some(Self("chicago"));
-        }
-        let mut quiet = Cx::new(4, 16);
-        match PageNumberingSpec::decode(v, &mut quiet) {
-            Some(n) => Some(Self(n.0.fmt())),
+        match counter(v).filter(|n| n.custom().is_none()) {
+            Some(n) => Some(Self(n.fmt())),
             None => {
                 cx.error_hint(
                     "this is not a numbering for notes",
@@ -6944,7 +7046,7 @@ impl Decode for NoteNumbering {
     }
 
     fn schema(_: &mut Defs) -> Value {
-        json!({ "description": "How notes are numbered: \"1\", \"i\", \"I\", \"a\", \"A\", or \"*\" for the signs *, †, ‡, §.", "enum": ["1", "i", "I", "a", "A", "*"] })
+        json!({ "type": ["string", "integer"], "description": format!("How notes are numbered: {COUNTERS}.") })
     }
 }
 
@@ -8734,6 +8836,13 @@ impl Document {
                 Some("mark terms in the text with {\"type\": \"index_entry\", \"text\": \"…\"}, or remove the index".into()),
             );
         }
+        // Marks at the end stand in a paragraph of their own.
+        let mut rest = Inline::default();
+        take_marks(&mut rest, cx);
+        if !rest.0.is_empty() {
+            doc.content.0.push(par_of(rest));
+        }
+        doc.mark_styles(cx);
         doc.read_literature(cx);
         doc.derived.number_refs = std::mem::take(&mut cx.number_refs);
         doc.derived.store = crate::control::settle(cx, None).map(std::sync::Arc::new);
@@ -8928,6 +9037,13 @@ impl Document {
             let end = new.content.0.len();
             new.derived.pieces.push((end, ground.room(step)));
         }
+        // Marks at the end stand in a paragraph of their own.
+        let mut rest = Inline::default();
+        take_marks(&mut rest, cx);
+        if !rest.0.is_empty() {
+            new.content.0.push(par_of(rest));
+        }
+        new.mark_styles(cx);
         new.read_literature(cx);
         new.derived.number_refs = std::mem::take(&mut cx.number_refs);
         new.derived.store =

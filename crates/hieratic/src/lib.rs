@@ -65,6 +65,7 @@ pub mod shape;
 mod sites;
 mod spread;
 mod strict;
+mod tally;
 pub mod template;
 pub mod track;
 mod tree;
