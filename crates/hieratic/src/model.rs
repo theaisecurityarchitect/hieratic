@@ -4812,6 +4812,77 @@ impl Decode for LineNumbersSpec {
     }
 }
 
+/// The most text columns a page has in Word.
+const MAX_PAGE_COLUMNS: u8 = 45;
+
+/// The width of one text column.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ColumnWidth {
+    /// A length.
+    Fixed(Size),
+    /// A share of what the lengths leave over.
+    Share(f64),
+}
+
+/// The text columns of a page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageColumns {
+    /// How many there are.
+    pub count: u8,
+    /// How wide each is, if they are not all alike.
+    pub widths: Vec<ColumnWidth>,
+    /// The space behind each in twips, if a template has different ones.
+    pub gaps: Vec<i32>,
+}
+
+impl PageColumns {
+    /// Columns that are all alike.
+    pub fn alike(count: u8) -> Self {
+        Self {
+            count,
+            widths: Vec::new(),
+            gaps: Vec::new(),
+        }
+    }
+}
+
+impl Decode for PageColumns {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let Value::Array(list) = v else {
+            return u8::decode(v, cx).map(Self::alike);
+        };
+        if list.is_empty() || list.len() > usize::from(MAX_PAGE_COLUMNS) {
+            cx.error("a page has 1 to 45 columns", None);
+            return None;
+        }
+        let mut widths = Vec::with_capacity(list.len());
+        for (i, item) in list.iter().enumerate() {
+            let share = item
+                .as_str()
+                .and_then(|s| s.trim().strip_suffix("fr"))
+                .and_then(|n| n.trim().parse::<f64>().ok())
+                .filter(|n| n.is_finite() && *n > 0.0 && *n <= 1000.0);
+            widths.push(match share {
+                Some(n) => ColumnWidth::Share(n),
+                None => ColumnWidth::Fixed(cx.index(i, |cx| Size::decode(item, cx))?),
+            });
+        }
+        Some(Self {
+            count: list.len() as u8,
+            widths,
+            gaps: Vec::new(),
+        })
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        let size = Size::schema(defs);
+        json!({ "description": "The text columns: how many there are, or the width of each, as a length or a share such as \"1fr\".", "anyOf": [
+            { "type": "integer", "minimum": 1, "maximum": MAX_PAGE_COLUMNS },
+            { "type": "array", "minItems": 1, "maxItems": MAX_PAGE_COLUMNS, "items": { "anyOf": [size, { "type": "string", "pattern": "^\\s*[0-9.]+\\s*fr\\s*$" }] } }
+        ] })
+    }
+}
+
 object! {
     /// A text that lies behind the text of every page.
     pub struct WatermarkText {
@@ -5125,8 +5196,8 @@ object! {
         pub gutter: Option<Size>,
         /// Whether left and right pages mirror each other: the left margin is the inner one.
         pub two_sided: Option<bool>,
-        /// The number of text columns.
-        pub columns: Option<u8>,
+        /// The text columns: how many there are, or the width of each, such as ["5cm", "1fr"].
+        pub columns: Option<PageColumns>,
         /// The space between columns.
         pub column_gutter: Option<Size>,
         /// Whether a line is drawn between columns.
@@ -5277,13 +5348,58 @@ impl PageSetup {
         (self.size().1 - m.top - m.bottom).max(720)
     }
 
-    /// The width of one text column in twips.
+    /// How many text columns the page has.
+    pub fn column_count(&self) -> u8 {
+        self.columns.as_ref().map_or(1, |c| c.count.max(1))
+    }
+
+    /// The space between text columns in twips.
+    pub fn column_gap(&self) -> i32 {
+        self.column_gutter
+            .map_or(Length::mm(12.5).twips(), |g| g.0.twips())
+    }
+
+    /// The width of each text column in twips and the space behind it, if
+    /// they are not all alike.
+    pub fn uneven_columns(&self) -> Vec<(i32, i32)> {
+        let Some(columns) = self.columns.as_ref().filter(|c| !c.widths.is_empty()) else {
+            return Vec::new();
+        };
+        let last = columns.widths.len() - 1;
+        let gaps: Vec<i32> = (0..=last)
+            .map(|i| match columns.gaps.get(i) {
+                _ if i == last => 0,
+                Some(gap) => *gap,
+                None => self.column_gap(),
+            })
+            .collect();
+        let (mut fixed, mut shares) = (gaps.iter().copied().map(i64::from).sum::<i64>(), 0.0);
+        for width in &columns.widths {
+            match width {
+                ColumnWidth::Fixed(size) => fixed += i64::from(size.0.twips()),
+                ColumnWidth::Share(n) => shares += n,
+            }
+        }
+        let rest = (i64::from(self.text_width()) - fixed).max(0) as f64;
+        columns
+            .widths
+            .iter()
+            .zip(gaps)
+            .map(|(width, gap)| match width {
+                ColumnWidth::Fixed(size) => (size.0.twips(), gap),
+                ColumnWidth::Share(n) => ((rest * n / shares) as i32, gap),
+            })
+            .collect()
+    }
+
+    /// The width of one text column in twips; of columns that differ, that
+    /// of the narrowest, so that what is measured by it fits into all.
     pub fn column_width(&self) -> i32 {
-        let n = i32::from(self.columns.unwrap_or(1).max(1));
-        let gap = self
-            .column_gutter
-            .map_or(Length::mm(12.5).twips(), |g| g.0.twips());
-        ((self.text_width() - gap * (n - 1)) / n).max(720)
+        if let Some(least) = self.uneven_columns().iter().map(|c| c.0).min() {
+            return least.max(720);
+        }
+        let n = i32::from(self.column_count());
+        ((self.text_width() - self.column_gap() * (n - 1)) / n).max(720)
     }
 
     /// Whether the page, as far as a template gives it, has room for
@@ -5292,8 +5408,13 @@ impl PageSetup {
         let (w, h) = self.size();
         let m = self.margins();
         let gutter = self.gutter.map_or(0, |g| g.0.twips());
-        let n = i32::from(self.columns.unwrap_or(1).max(1));
-        let gap = self.column_gutter.map_or(0, |g| g.0.twips());
+        let n = i32::from(self.column_count());
+        // Columns of a template that differ are as wide as it says.
+        let gap = if self.uneven_columns().is_empty() {
+            self.column_gutter.map_or(0, |g| g.0.twips())
+        } else {
+            0
+        };
         (144..=31680).contains(&w)
             && (144..=31680).contains(&h)
             && m.left + m.right + gutter + 720 <= w
@@ -5322,8 +5443,21 @@ impl PageSetup {
                 );
             });
         }
-        if let Some(n) = self.columns {
-            if !(1..=45).contains(&n) {
+        let uneven = self.uneven_columns();
+        if !uneven.is_empty() {
+            let wide: i64 = uneven.iter().map(|c| i64::from(c.0) + i64::from(c.1)).sum();
+            cx.key("columns", |cx| {
+                if uneven.iter().any(|c| c.0 < 720) {
+                    cx.error("a column would be narrower than half an inch", None);
+                } else if wide > i64::from(self.text_width()) + 20 {
+                    cx.error_hint(
+                        "the columns and the space between them are wider than the text",
+                        "make one of them \"1fr\": it takes what is left over",
+                    );
+                }
+            });
+        } else if let Some(n) = self.columns.as_ref().map(|c| c.count) {
+            if !(1..=MAX_PAGE_COLUMNS).contains(&n) {
                 cx.key("columns", |cx| cx.error("a page has 1 to 45 columns", None));
             } else if self.text_width() < i32::from(n) * 720 {
                 cx.key("columns", |cx| {
@@ -5816,7 +5950,7 @@ impl PageSetup {
                 );
             });
         }
-        if let Some(n) = self.columns
+        if let Some(n) = self.columns.as_ref().map(|c| c.count)
             && !(1..=45).contains(&n)
         {
             cx.key("columns", |cx| cx.error("a page has 1 to 45 columns", None));

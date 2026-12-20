@@ -1263,6 +1263,19 @@ impl<'a> Body<'a> {
                 ),
             ],
         );
+        // What else the section of the template says, unless the document
+        // says something of its own.
+        let kept = |name: &str| model.and_then(|s| s.kept.iter().find(|e| e.name == name));
+        let keep = |x: &mut Xml, name: &str| {
+            if let Some(e) = kept(name) {
+                let mut xml = String::new();
+                e.write(&mut xml);
+                x.raw(&xml);
+            }
+        };
+        if setup.stroke.is_none() {
+            keep(&mut x, "w:pgBorders");
+        }
         if let Some(stroke) = &setup.stroke {
             let mut inner = Xml::fragment();
             border(&mut inner, "w:top", &stroke.top, 24, theme);
@@ -1273,6 +1286,9 @@ impl<'a> Body<'a> {
                 x.open("w:pgBorders", &[("w:offsetFrom", "page")]);
                 x.raw(&inner.finish()).close("w:pgBorders");
             }
+        }
+        if setup.line_numbers.is_none() {
+            keep(&mut x, "w:lnNumType");
         }
         if let Some(crate::model::LineNumbersSpec(Some(n))) = &setup.line_numbers {
             let every = n.every.to_string();
@@ -1294,7 +1310,8 @@ impl<'a> Body<'a> {
                 ],
             );
         }
-        if setup.numbering.is_some() || setup.number_start.is_some() {
+        if setup.numbering.is_some() || setup.number_start.is_some() && kept("w:pgNumType").is_none()
+        {
             let fmt = setup.numbering.map_or("decimal", |n| n.0.fmt());
             match setup.number_start {
                 Some(start) => x.empty(
@@ -1303,27 +1320,56 @@ impl<'a> Body<'a> {
                 ),
                 None => x.empty("w:pgNumType", &[("w:fmt", fmt)]),
             };
-        }
-        let cols = setup.columns.unwrap_or(1).max(1);
-        let gap = setup
-            .column_gutter
-            .map_or(Length::mm(12.5).twips(), |g| g.0.twips())
-            .to_string();
-        if cols > 1 {
-            let mut attrs = vec![("w:num", cols.to_string()), ("w:space", gap)];
-            if setup.column_rule == Some(true) {
-                attrs.push(("w:sep", "1".into()));
+        } else if let Some(own) = kept("w:pgNumType") {
+            // Only where the section begins do its pages count anew.
+            let mut own = own.clone();
+            own.attrs.retain(|(key, _)| first || key != "w:start");
+            if let Some(start) = setup.number_start {
+                own.attrs.retain(|(key, _)| key != "w:start");
+                own.attrs.push(("w:start".into(), start.to_string()));
             }
-            let attrs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            x.empty("w:cols", &attrs);
+            let mut xml = String::new();
+            own.write(&mut xml);
+            x.raw(&xml);
+        }
+        let cols = setup.column_count();
+        if cols > 1 {
+            let (num, gap) = (cols.to_string(), setup.column_gap().to_string());
+            let mut attrs = vec![("w:num", num.as_str())];
+            if setup.column_rule == Some(true) {
+                attrs.push(("w:sep", "1"));
+            }
+            let uneven = setup.uneven_columns();
+            if uneven.is_empty() {
+                attrs.push(("w:space", &gap));
+                x.empty("w:cols", &attrs);
+            } else {
+                attrs.push(("w:equalWidth", "0"));
+                x.open("w:cols", &attrs);
+                for (width, space) in uneven {
+                    x.empty(
+                        "w:col",
+                        &[
+                            ("w:w", &width.to_string()),
+                            ("w:space", &space.to_string()),
+                        ],
+                    );
+                }
+                x.close("w:cols");
+            }
         } else {
             x.empty("w:cols", &[("w:space", "708")]);
         }
         if let Some(v) = setup.valign {
             x.val("w:vAlign", v.valign());
+        } else {
+            keep(&mut x, "w:vAlign");
         }
         if title || title_brought {
             x.empty("w:titlePg", &[]);
+        }
+        for name in ["w:textDirection", "w:bidi", "w:rtlGutter", "w:docGrid"] {
+            keep(&mut x, name);
         }
         x.close("w:sectPr");
         x.finish()
@@ -4928,7 +4974,7 @@ fn cover_page(doc: &PageSetup, own: &PageSetup) -> PageSetup {
     page.footer = own.footer.clone().or_else(footer);
     page.even_header = own.even_header.clone().or_else(empty);
     page.even_footer = own.even_footer.clone().or_else(footer);
-    page.columns = own.columns;
+    page.columns.clone_from(&own.columns);
     page.valign = own.valign;
     page.numbering = own.numbering;
     page.line_numbers = own.line_numbers.clone();

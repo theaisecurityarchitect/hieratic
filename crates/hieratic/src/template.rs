@@ -10,7 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::model::{BUILTIN_STYLES, FontName, PageSetup, StyleKind, Theme};
+use crate::model::{
+    BUILTIN_STYLES, ColumnWidth, FontName, PageColumns, PageSetup, StyleKind, Theme,
+};
 use crate::picture::{self, Format};
 use crate::values::{Color, Length, Sides, Size};
 use crate::xml::{self, Element, Node, XmlLimits};
@@ -558,6 +560,8 @@ impl Eq for Template {}
 pub struct TemplateSection {
     /// The page setup.
     pub page: PageSetup,
+    /// What else it says about its pages, as Word writes it: see [`KEPT`].
+    pub kept: Vec<Element>,
     /// Whether its first page has a header and footer of its own.
     pub title_page: bool,
     /// Its headers (`true`) and footers, by the pages they are for: their
@@ -2130,16 +2134,126 @@ fn page_setup(sect: &Element) -> PageSetup {
         page.gutter = side("w:gutter").filter(|g| g.0.0 > 0.0);
     }
     if let Some(cols) = sect.child("w:cols") {
+        let own: Vec<&Element> = cols.elements().filter(|c| c.name == "w:col").collect();
+        let alike = cols.attr("w:equalWidth").is_none_or(|v| !off(v));
         let n = cols
             .attr("w:num")
             .and_then(|n| n.parse::<u8>().ok())
             .filter(|n| (2..=45).contains(n));
-        if n.is_some() {
-            page.columns = n;
+        if !alike && (2..=45).contains(&own.len()) {
+            let widths: Option<Vec<ColumnWidth>> = own
+                .iter()
+                .map(|c| {
+                    size(c, "w:w")
+                        .filter(|s| s.0.0 >= 36.0)
+                        .map(ColumnWidth::Fixed)
+                })
+                .collect();
+            page.columns = widths.map(|widths| PageColumns {
+                count: widths.len() as u8,
+                widths,
+                gaps: own
+                    .iter()
+                    .map(|c| twips(c, "w:space").unwrap_or(0).max(0))
+                    .collect(),
+            });
+        } else if let Some(n) = n {
+            page.columns = Some(PageColumns::alike(n));
             page.column_gutter = size(cols, "w:space").filter(|s| s.0.0 >= 0.0);
+        }
+        if page.columns.is_some() && cols.attr("w:sep").is_some_and(|v| !off(v)) {
+            page.column_rule = Some(true);
         }
     }
     page
+}
+
+/// Whether a value says no.
+fn off(value: &str) -> bool {
+    matches!(value, "0" | "false" | "off")
+}
+
+/// What a section says about its pages besides their size and columns, with
+/// the attributes that are taken over. None of them names another part.
+const KEPT: &[(&str, &[&str])] = &[
+    (
+        "w:pgBorders",
+        &["w:zOrder", "w:display", "w:offsetFrom"],
+    ),
+    (
+        "w:lnNumType",
+        &["w:countBy", "w:start", "w:distance", "w:restart"],
+    ),
+    (
+        "w:pgNumType",
+        &["w:fmt", "w:start", "w:chapStyle", "w:chapSep"],
+    ),
+    ("w:vAlign", &["w:val"]),
+    ("w:textDirection", &["w:val"]),
+    ("w:bidi", &["w:val"]),
+    ("w:rtlGutter", &["w:val"]),
+    ("w:docGrid", &["w:type", "w:linePitch", "w:charSpace"]),
+];
+
+/// A copy of an element with no more than these attributes, and of these
+/// only values made of letters, digits and `-`. `None` if one is something
+/// else.
+fn plain_copy(e: &Element, allowed: &[&str]) -> Option<Element> {
+    let mut out = Element {
+        name: e.name.clone(),
+        ..Element::default()
+    };
+    for (key, value) in &e.attrs {
+        if allowed.contains(&key.as_str()) {
+            let plain = !value.is_empty()
+                && value.len() <= 40
+                && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+            if !plain {
+                return None;
+            }
+            out.attrs.push((key.clone(), value.clone()));
+        }
+    }
+    Some(out)
+}
+
+/// What [`KEPT`] names, out of a `w:sectPr`.
+fn kept_setup(sect: &Element) -> Vec<Element> {
+    KEPT.iter()
+        .filter_map(|(name, allowed)| {
+            let found = sect.child(name)?;
+            let mut copy = plain_copy(found, allowed)?;
+            if *name == "w:pgBorders" {
+                for side in ["w:top", "w:left", "w:bottom", "w:right"] {
+                    let line = found.child(side).and_then(|line| {
+                        plain_copy(
+                            line,
+                            &[
+                                "w:val",
+                                "w:sz",
+                                "w:space",
+                                "w:color",
+                                "w:themeColor",
+                                "w:themeTint",
+                                "w:themeShade",
+                                "w:shadow",
+                                "w:frame",
+                            ],
+                        )
+                    });
+                    // Word's own border of pictures has a name; one drawn
+                    // from a picture of the file is named "custom".
+                    if let Some(line) = line.filter(|l| l.attr("w:val") != Some("custom")) {
+                        copy.children.push(Node::Element(line));
+                    }
+                }
+                if copy.children.is_empty() {
+                    return None;
+                }
+            }
+            Some(copy)
+        })
+        .collect()
 }
 
 impl Template {
@@ -2602,6 +2716,7 @@ impl Template {
             if i < MAX_TEMPLATE_SECTIONS || i + 1 == count {
                 let section = TemplateSection {
                     page: page_setup(sect),
+                    kept: kept_setup(sect),
                     title_page: sect.child("w:titlePg").is_some_and(on),
                     ..TemplateSection::default()
                 };

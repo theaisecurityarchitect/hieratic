@@ -100,3 +100,38 @@ exported to PDF by Word, and the pages looked at.
 - [x] Accessibility: headings, repeated table headers, alternative text and language are written; `accessibility` reports what is missing in any Word file: title, language, headings, descriptions, table headers, names of links, contrast
 - [x] Encryption with a password, writing and reading (`--password-file`; AES-256 through the crate `office-lock` of Heseb)
 - [x] A picture test: the pages of the examples and templates, made by Word for Mac, compared with the pictures kept in `tools/pages` (`tools/picture-check.sh`, run by hand; it needs Word)
+
+## 8. No gaps
+What the stages above left out, refused or did by halves, although it can be done. An entry is ticked when it runs and was seen in Word.
+
+Templates
+- [ ] Columns of unequal width, borders around the page, line numbers and the way pages are numbered are taken over
+- [ ] Templates and files written as "Strict Open XML", or with other short names for Word's XML languages
+- [ ] Charts and SmartArt in headers and footers of a template; headers and footers with tracked changes, comments or notes
+
+Fonts and pictures
+- [ ] Collections, fonts for web pages (WOFF, WOFF2), PostScript outlines, variable fonts, long names of families
+- [ ] WebP; the bitmap for an SVG drawn by Hieratic itself; SVG with a document type, links or `@` rules cleaned instead of refused
+
+Charts and diagrams
+- [ ] Waterfall, funnel, histogram, box plot, treemap and sunburst
+- [ ] New numbers for charts with error bars, labels from cells, dots mixed with other forms, for charts in headers and footers, and for the newer kinds
+- [ ] Lines of a diagram that hold on to their boxes
+
+Literature
+- [ ] CSL: styles that refer to another one, `line-spacing`, `entry-spacing`, ordinals by gender; formulas in titles; a message for every value that is left out
+
+Fields, controls and notes
+- [ ] Dates with the names of months and days; cells over several rows in rows that repeat; sections and the bibliography in a control
+
+Changing a file
+- [ ] New content with a table of contents, an index, sections, citations, bound controls, fields of properties, and references to bookmarks of the file
+- [ ] Notes and comments in parts that repeat; placeholders in comments; charts of their own in repeated parts; bookmarks in text boxes
+- [ ] Mail merge: address blocks, greeting lines, fields inside `IF`, the looks of numbers and dates
+- [ ] Fields over several paragraphs taken out as a tracked change
+
+Words of Medu
+- [ ] `above` and `below` for `terms`, `gap`, `above`, `below` and `outlined` for `figure`, `supplement` for `ref`, `radius` and `outset` for `block`, `alt` and `within` for formulas, `scaling` for pictures, the paper colour by section
+
+Other programs
+- [ ] What LibreOffice and Pages show otherwise, mended where Word does not suffer from it

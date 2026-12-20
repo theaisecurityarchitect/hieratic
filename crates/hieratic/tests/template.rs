@@ -1004,3 +1004,43 @@ fn lists_in_lists_keep_their_pictures_in_a_changed_file() {
     let used = numbering.descendants("w:lvlPicBulletId");
     assert!(used.iter().any(|e| e.attr("w:val") == Some("4")));
 }
+
+#[test]
+fn the_pages_of_a_template_keep_their_borders_numbers_and_columns() {
+    let change = |name: &str, text: &str| {
+        let more = "<w:pgBorders w:offsetFrom=\"page\"><w:top w:val=\"single\" w:sz=\"8\" w:space=\"24\" w:color=\"FF0000\" r:id=\"rId1\"/><w:left w:val=\"custom\" w:sz=\"8\"/></w:pgBorders>\
+            <w:lnNumType w:countBy=\"5\" w:restart=\"continuous\"/><w:pgNumType w:fmt=\"upperRoman\" w:start=\"7\"/>\
+            <w:cols w:num=\"2\" w:sep=\"1\" w:equalWidth=\"0\"><w:col w:w=\"2000\" w:space=\"300\"/><w:col w:w=\"5000\"/></w:cols>\
+            <w:vAlign w:val=\"center\"/><w:docGrid w:type=\"lines\" w:linePitch=\"360\"/></w:sectPr>";
+        if name != "word/document.xml" {
+            return Some(text.to_owned());
+        }
+        let at = text.rfind("<w:cols").unwrap();
+        Some(format!("{}{more}{}", &text[..at], &text[text.rfind("</w:sectPr>").unwrap() + 11..]))
+    };
+    let p = render_on(three_sections(change), CONTENT);
+    let document = p.document();
+    let sect = document.descendants("w:sectPr")[0].clone();
+    let mut xml = String::new();
+    sect.write(&mut xml);
+    for part in [
+        r#"<w:pgBorders w:offsetFrom="page"><w:top w:val="single" w:sz="8" w:space="24" w:color="FF0000"/></w:pgBorders>"#,
+        r#"<w:lnNumType w:countBy="5" w:restart="continuous"/>"#,
+        r#"<w:pgNumType w:fmt="upperRoman" w:start="7"/>"#,
+        r#"<w:col w:w="2000" w:space="300"/><w:col w:w="5000" w:space="0"/>"#,
+        r#"<w:vAlign w:val="center"/>"#,
+        r#"<w:docGrid w:type="lines" w:linePitch="360"/>"#,
+    ] {
+        assert!(xml.contains(part), "{part}\n{xml}");
+    }
+    // What the document says goes before it.
+    let own = r#""page": {"line_numbers": false, "stroke": "1pt", "number_start": 3, "valign": "top", "columns": 1},
+        "content": ["a", {"type": "section", "content": "b"}]"#;
+    let p = render_on(three_sections(change), own);
+    let mut xml = String::new();
+    p.document().write(&mut xml);
+    assert!(!xml.contains("lnNumType") && !xml.contains("<w:col "), "{xml}");
+    assert!(!xml.contains("FF0000"), "{xml}");
+    assert_eq!(xml.matches(r#"w:start="3""#).count(), 1, "{xml}");
+    assert_eq!(xml.matches(r#"w:fmt="upperRoman""#).count(), 2, "{xml}");
+}

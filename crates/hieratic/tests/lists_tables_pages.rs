@@ -513,3 +513,27 @@ fn tables_in_lists_and_quotations_stay_apart() {
             {"type": "quote", "content": [{"type": "table", "rows": [["5"]]}]}]"#,
     );
 }
+
+#[test]
+fn columns_of_a_page_can_have_widths_of_their_own() {
+    let p = common::render(
+        r#"{"hieratic": 1, "page": {"columns": ["5cm", "2fr", "1fr"], "column_gutter": "0.5cm"}, "content": ["a"]}"#,
+    );
+    let document = p.document();
+    let cols = document.descendants("w:col");
+    let width = |i: usize| cols[i].attr("w:w").unwrap().parse::<i32>().unwrap();
+    assert_eq!(cols.len(), 3);
+    assert_eq!(width(0), 2835);
+    assert!((width(1) - 2 * width(2)).abs() <= 2);
+    for (columns, said) in [
+        (r#"["20cm", "1cm"]"#, "narrower"),
+        (r#"["20cm", "3cm"]"#, "wider than the text"),
+        ("[]", "1 to 45"),
+        (r#"["x"]"#, ""),
+    ] {
+        let json =
+            format!(r#"{{"hieratic": 1, "page": {{"columns": {columns}}}, "content": ["a"]}}"#);
+        let error = hieratic::render(json.as_bytes(), &hieratic::Options::default()).unwrap_err();
+        assert!(error.to_string().contains(said), "{error}");
+    }
+}
