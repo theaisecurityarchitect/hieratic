@@ -98,7 +98,70 @@ fn profile(data: Option<Vec<u8>>, colours: &[u8; 4]) -> Option<Vec<u8>> {
     })
 }
 
+/// The first picture of a moving WebP as a still one of the whole size: the
+/// picture, where it begins, and the size. `None` if nothing moves.
+#[allow(clippy::type_complexity)]
+fn first_still(data: &[u8]) -> Option<(Vec<u8>, (usize, usize), (u32, u32))> {
+    let three = |at: usize| {
+        let b = data.get(at..at.checked_add(3)?)?;
+        Some(u32::from_le_bytes([b[0], b[1], b[2], 0]))
+    };
+    // The second bit of the header says that the picture moves.
+    if data.get(12..16)? != b"VP8X" || data.get(20)? & 2 == 0 {
+        return None;
+    }
+    let size = (three(24)? + 1, three(27)? + 1);
+    let mut at = 12usize;
+    loop {
+        let kind = data.get(at..at.checked_add(4)?)?;
+        let len = data.get(at + 4..at.checked_add(8)?)?;
+        let len = u32::from_le_bytes([len[0], len[1], len[2], len[3]]) as usize;
+        let body = at + 8;
+        if kind == b"ANMF" {
+            let inner = data.get(body.checked_add(16)?..body.checked_add(len)?)?;
+            let place = (three(body)? as usize * 2, three(body + 3)? as usize * 2);
+            let mut head = [0u8; 10];
+            head[0] = if inner.starts_with(b"VP8 ") { 0 } else { 0x10 };
+            head[4..10].copy_from_slice(data.get(body + 6..body + 12)?);
+            let mut out = b"RIFF\0\0\0\0WEBPVP8X\x0A\0\0\0".to_vec();
+            out.extend(head);
+            out.extend(inner);
+            let all = (out.len() as u32 - 8).to_le_bytes();
+            out[4..8].copy_from_slice(&all);
+            return Some((out, place, size));
+        }
+        at = body.checked_add(len)?.checked_add(len % 2)?;
+    }
+}
+
 fn webp(data: &[u8], max_side: u32, left: &mut u64) -> Result<(Dots, bool), String> {
+    if let Some((still, (x, y), (width, height))) = first_still(data) {
+        spend(width, height, max_side, left)?;
+        let (part, lossy) = webp(&still, max_side, left)?;
+        let (w, h) = (width as usize, height as usize);
+        if (x, y, part.width, part.height) == (0, 0, w, h) {
+            return Ok((part, lossy));
+        }
+        // What the first picture leaves free is clear.
+        let mut canvas = vec![0; w * h * 4];
+        for (row, line) in part.data.chunks_exact(part.width * part.size).enumerate() {
+            for (column, dot) in line.chunks_exact(part.size).enumerate() {
+                if x + column < w && y + row < h {
+                    let at = ((y + row) * w + x + column) * 4;
+                    canvas[at + 3] = 255;
+                    canvas[at..at + part.size].copy_from_slice(dot);
+                }
+            }
+        }
+        let dots = Dots {
+            width: w,
+            height: h,
+            size: 4,
+            data: canvas,
+            ..part
+        };
+        return Ok((dots.without_cover(), lossy));
+    }
     let damaged = |_| "the WebP picture is damaged or cut off".to_owned();
     let mut reader = image_webp::WebPDecoder::new(Cursor::new(data)).map_err(damaged)?;
     let (width, height) = reader.dimensions();
@@ -820,6 +883,44 @@ mod tests {
             assert_eq!((up.width, up.height), (3, 2), "{way}");
             assert_eq!(up.data, b"abcdef", "{way}");
         }
+    }
+
+    /// Of a WebP that moves the first picture is taken, at its place.
+    #[test]
+    fn a_moving_webp_stands_still() {
+        let dots = slope(4, 2, 3);
+        let mut still = Vec::new();
+        image_webp::WebPEncoder::new(&mut still)
+            .encode(&dots.data, 4, 2, image_webp::ColorType::Rgb8)
+            .unwrap();
+        let three = |n: u32| n.to_le_bytes()[..3].to_vec();
+        let moving = |x: u32, y: u32, width: u32, height: u32| {
+            let mut frame = [three(x / 2), three(y / 2), three(3), three(1)].concat();
+            frame.extend([100, 0, 0, 0]);
+            // The picture itself follows the twelve bytes of the file.
+            frame.extend(&still[12..]);
+            let mut out = b"RIFF\0\0\0\0WEBPVP8X\x0A\0\0\0\x12\0\0\0".to_vec();
+            out.extend([three(width - 1), three(height - 1)].concat());
+            out.extend(b"ANIM\x06\0\0\0\0\0\0\0\0\0ANMF");
+            out.extend((frame.len() as u32).to_le_bytes());
+            out.extend(&frame);
+            out.extend(b"ANMF\xFF\xFF\xFF\xFF");
+            out
+        };
+        let mut left = ALL_DOTS;
+        let (whole, _) = webp(&moving(0, 0, 4, 2), 100, &mut left).unwrap();
+        assert_eq!((whole.width, whole.height), (4, 2));
+        for (a, b) in whole.data.chunks(whole.size).zip(dots.data.chunks(3)) {
+            assert_eq!(a[..3], *b);
+        }
+        let (part, _) = webp(&moving(2, 2, 8, 6), 100, &mut left).unwrap();
+        assert_eq!((part.width, part.height, part.size), (8, 6, 4));
+        assert_eq!(part.data[..4], [0; 4]);
+        assert_eq!(part.data[(2 * 8 + 2) * 4..][..4], [0, 0, 90, 255]);
+        // What does not fit is cut off, and what is torn is told.
+        assert!(webp(&moving(6, 0, 8, 1), 100, &mut left).is_ok());
+        let torn = &moving(0, 0, 4, 2)[..70];
+        assert!(webp(torn, 100, &mut left).is_err());
     }
 
     /// What is written as JPEG is nearly what it was.

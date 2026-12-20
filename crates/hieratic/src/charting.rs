@@ -11,9 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
+use crate::chart::ChartKind;
 use crate::edit::{Filler, Kind, Trouble, find_tags, shorten};
 use crate::graft::Graft;
 use crate::imagery::Which;
+use crate::newer;
 use crate::places::{at, at_mut, child_mut, cut, el, el_mut, listed, set_attr};
 use crate::template::{each_mut, resolve};
 use crate::xml::{self, Element, Node};
@@ -37,6 +39,10 @@ pub struct New {
     pub labels: Option<Vec<String>>,
     /// The numbers, all series of them.
     pub series: Option<Vec<Series>>,
+    /// The parts of a sunburst or a treemap.
+    pub tree: Option<Vec<crate::tree::TreeNode>>,
+    /// The labels of a waterfall that are sums.
+    pub totals: Option<Vec<String>>,
     /// The title in the chart; empty takes it out.
     pub title: Option<String>,
     /// What is said for those who cannot see it.
@@ -54,7 +60,18 @@ pub struct Series {
     pub x: Vec<Option<f64>>,
     /// For circles their sizes.
     pub sizes: Vec<Option<f64>>,
+    /// How far the error bars reach; an empty pair takes them out.
+    pub errors: Option<Reach>,
+    /// The same for those that lie.
+    pub x_errors: Option<Reach>,
+    /// The texts of the labels, where they stand in cells.
+    pub label_texts: Option<Vec<Option<String>>>,
+    /// For a box plot in place of `values`: a list for each label.
+    pub samples: Option<Vec<Vec<Option<f64>>>>,
 }
+
+/// How far error bars reach upwards and downwards from each value.
+pub type Reach = (Vec<Option<f64>>, Vec<Option<f64>>);
 
 /// Where a chart stands.
 struct Site {
@@ -170,7 +187,7 @@ fn count(e: &Element, key: &str) -> Result<usize, Trouble> {
         .ok_or_else(too_much)
 }
 
-fn too_much() -> Trouble {
+pub(crate) fn too_much() -> Trouble {
     Trouble::hint("the chart holds more than can be read", "change it in Word")
 }
 
@@ -205,13 +222,18 @@ fn levels(cat: &Element) -> Result<Option<Labels>, Trouble> {
     Ok((!out.is_empty()).then_some(Labels::Levels(out)))
 }
 
+/// A number as it is written in a file.
+pub(crate) fn number_of(text: &str) -> Option<f64> {
+    text.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 fn numbers(list: &[Option<String>]) -> Vec<Option<f64>> {
-    list.iter()
-        .map(|v| {
-            let v = v.as_deref()?.trim().parse::<f64>().ok()?;
-            v.is_finite().then_some(v)
-        })
-        .collect()
+    list.iter().map(|v| number_of(v.as_deref()?)).collect()
+}
+
+/// What stands at the end of a way of names.
+pub(crate) fn child<'a>(root: &'a Element, way: &[&str]) -> Option<&'a Element> {
+    way.iter().try_fold(root, |e, name| e.child(name))
 }
 
 /// One series with the group it stands in.
@@ -224,6 +246,10 @@ struct Line {
     formats: [Option<String>; 3],
     /// For dots that have texts in the place of their first numbers.
     words: Option<Vec<Option<String>>>,
+    /// Whether its marks are placed by two numbers, and whether these are
+    /// circles.
+    dots: bool,
+    circles: bool,
 }
 
 fn val_of(e: &Element, child: &str) -> Option<usize> {
@@ -246,38 +272,300 @@ fn known(root: &Element) -> Result<(), Trouble> {
     Ok(())
 }
 
-/// A chart whose numbers can be changed, or why they cannot.
-fn sound(root: &Element) -> Result<(), Trouble> {
-    known(root)?;
-    let mut stack = vec![root];
-    while let Some(e) = stack.pop() {
-        let what = match e.name.as_str() {
-            "c:pivotSource" => "takes its numbers from a pivot table",
-            "c15:datalabelsRange" | "c15:dlblFieldTable"
-                if e.name.ends_with("Range") || e.elements().next().is_some() =>
-            {
-                "has labels that stand in cells of its workbook"
-            }
-            "c:dLbl"
-                if e.child("c:tx")
-                    .is_some_and(|t| t.child("c:strRef").is_some()) =>
-            {
-                "has labels that stand in cells of its workbook"
-            }
-            "c:errBars" if e.child("c:plus").is_some() || e.child("c:minus").is_some() => {
-                "has error bars with numbers of their own"
-            }
-            _ => {
-                stack.extend(e.elements());
-                continue;
-            }
-        };
-        return Err(Trouble::hint(
-            format!("the chart {what}, which would not fit new numbers"),
-            "change it in Word",
-        ));
+/// What Hieratic made of columns and bars that are calculated.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Made {
+    pub kind: ChartKind,
+    pub labels: Vec<String>,
+    /// What was given; nothing for a box plot, which does not keep it.
+    pub values: Option<Vec<Option<f64>>>,
+    pub totals: Vec<String>,
+    /// Whether the numbers stand at the bars.
+    pub labelled: bool,
+}
+
+/// Reads a waterfall, a funnel or a box plot that Hieratic made.
+pub(crate) fn calculated(root: &Element) -> Option<Made> {
+    let lines = held(root);
+    let of = |name: &str| -> Option<&Vec<Option<f64>>> {
+        let line = lines.iter().find(|l| l.1.name.as_deref() == Some(name))?;
+        Some(&line.1.values)
+    };
+    if lines.first()?.1.name.as_deref() != Some("Base") {
+        return None;
     }
-    Ok(())
+    let labels = match lines.first()?.0.clone()? {
+        Labels::Text(labels) => labels,
+        _ => return None,
+    };
+    let at = |list: Option<&Vec<Option<f64>>>, i: usize| -> f64 {
+        list.and_then(|l| *l.get(i)?).unwrap_or(0.0)
+    };
+    let mut out = Made {
+        kind: ChartKind::Waterfall,
+        values: None,
+        totals: Vec::new(),
+        labelled: of("Labels").is_some(),
+        labels,
+    };
+    match lines.get(1)?.1.name.as_deref()? {
+        "Increase" => {
+            let sums = of("Total");
+            let mut values = Vec::new();
+            for (i, name) in out.labels.iter().enumerate() {
+                let parts = ["Increase", "Increase below zero"];
+                let up: f64 = parts.iter().map(|n| at(of(n), i).abs()).sum();
+                let parts = ["Decrease", "Decrease below zero"];
+                let down: f64 = parts.iter().map(|n| at(of(n), i).abs()).sum();
+                let sum = at(sums, i);
+                if sum != 0.0 {
+                    out.totals.push(name.clone());
+                }
+                // Without the dust that calculating leaves behind.
+                let value = format!("{:.11e}", up - down + sum).parse().ok();
+                values.push(value);
+            }
+            out.values = Some(values);
+        }
+        "Bar" => {
+            out.kind = ChartKind::Funnel;
+            out.labelled = !root.descendants("c:dLbls").is_empty();
+            out.values = of("Bar").cloned();
+        }
+        "To the median" => out.kind = ChartKind::BoxPlot,
+        _ => return None,
+    }
+    Some(out)
+}
+
+/// Cuts a chart loose from a pivot table. Says whether there was one.
+fn no_pivot(root: &mut Element) -> bool {
+    let before = root.children.len();
+    root.children
+        .retain(|n| el(n).is_none_or(|e| e.name != "c:pivotSource"));
+    if root.children.len() == before {
+        return false;
+    }
+    each_mut(root, &mut |e| {
+        e.children.retain(|n| {
+            el(n).is_none_or(|c| {
+                c.name != "c:pivotFmts"
+                    && (c.name != "c:ext" || !speaks_of(c, &|name| name.contains(":pivot")))
+            })
+        });
+    });
+    true
+}
+
+/// Writes texts that labels took from single cells of the old workbook into
+/// the chart.
+fn typed_labels(root: &mut Element) {
+    each_mut(root, &mut |e| {
+        if e.name == "a:fld" && matches!(e.attr("type"), Some("TXLINK" | "CELLREF")) {
+            e.name = "a:r".into();
+            e.attrs.clear();
+            e.children
+                .retain(|n| el(n).is_none_or(|c| matches!(c.name.as_str(), "a:rPr" | "a:t")));
+        }
+        if e.name == "c15:dlblFieldTable" {
+            e.children.clear();
+        }
+        let linked = (e.name == "c:dLbl")
+            .then(|| e.child("c:tx")?.child("c:strRef"))
+            .flatten()
+            .map(|r| {
+                r.descendants("c:v")
+                    .into_iter()
+                    .map(Element::text)
+                    .collect()
+            });
+        if let Some(text) = linked
+            && let Some(tx) = child_mut(e, "c:tx")
+        {
+            let text: String = text;
+            let p = node(
+                "a:p",
+                &[],
+                vec![node("a:r", &[], vec![words_in("a:t", &text)])],
+            );
+            let rich = vec![
+                node("a:bodyPr", &[], Vec::new()),
+                node("a:lstStyle", &[], Vec::new()),
+                p,
+            ];
+            tx.children = vec![node("c:rich", &[], rich)];
+        }
+    });
+}
+
+/// The texts in cells that the labels of a series show.
+fn cell_texts(ser: &Element) -> Result<Option<Vec<Option<String>>>, Trouble> {
+    let Some(held) = ser
+        .descendants("c15:datalabelsRange")
+        .first()
+        .and_then(|r| r.child("c15:dlblRangeCache"))
+    else {
+        return Ok(None);
+    };
+    let len = held.child("c:ptCount").map_or(Ok(0), |c| count(c, "val"))?;
+    listed_points(held, len).map(Some)
+}
+
+/// Says which cells hold the texts of the labels now, or takes the labels out
+/// that show them.
+fn put_cell_texts(ser: &mut Element, cells: Option<(String, &[Option<String>])>) {
+    if let Some((place, texts)) = cells {
+        // A mark that had no label is given one like the others.
+        let model = child_mut(ser, "c:dLbls").and_then(|l| {
+            let labels = || l.elements().filter(|e| e.name == "c:dLbl");
+            let model = labels().find(|e| speaks_of_cells(e))?.clone();
+            let there: BTreeSet<usize> = labels().filter_map(|e| val_of(e, "c:idx")).collect();
+            let model = (model, there);
+            Some((l, model))
+        });
+        if let Some((labels, (model, there))) = model {
+            let mut more: Vec<Element> = Vec::new();
+            for i in (0..texts.len()).filter(|i| !there.contains(i)) {
+                let mut own = model.clone();
+                if let Some(idx) = child_mut(&mut own, "c:idx") {
+                    set_attr(idx, "val", i.to_string());
+                }
+                each_mut(&mut own, &mut |e| {
+                    e.children
+                        .retain(|n| el(n).is_none_or(|c| !c.name.ends_with(":uniqueId")));
+                });
+                more.push(own);
+            }
+            let mut all: Vec<Element> = Vec::new();
+            labels.children.retain_mut(|n| match el_mut(n) {
+                Some(e) if e.name == "c:dLbl" => {
+                    all.push(std::mem::take(e));
+                    false
+                }
+                _ => true,
+            });
+            all.extend(more);
+            all.sort_by_key(|e| val_of(e, "c:idx").unwrap_or(usize::MAX));
+            labels
+                .children
+                .splice(0..0, all.into_iter().map(Node::Element));
+        }
+        each_mut(ser, &mut |e| {
+            if e.name == "c15:datalabelsRange" {
+                e.children = vec![
+                    words_in("c15:f", &place),
+                    node("c15:dlblRangeCache", &[], points(texts.iter().cloned())),
+                ];
+            }
+        });
+        return;
+    }
+    each_mut(ser, &mut |e| {
+        e.children.retain(|n| {
+            el(n).is_none_or(|c| {
+                !(c.name == "c:dLbl" && speaks_of_cells(c)
+                    || c.name == "c:ext" && speaks_of(c, &|n| n == "c15:datalabelsRange"))
+            })
+        });
+        if e.name == "c15:showDataLabelsRange" {
+            set_attr(e, "val", "0".into());
+        }
+    });
+}
+
+fn speaks_of_cells(label: &Element) -> bool {
+    label
+        .descendants("a:fld")
+        .iter()
+        .any(|f| f.attr("type") == Some("CELLRANGE"))
+}
+
+/// Which way error bars go, and how far in numbers of their own.
+fn reach_of(bars: &Element) -> Result<Option<Reach>, Trouble> {
+    let side = |name: &str| -> Result<Option<Vec<Option<f64>>>, Trouble> {
+        let found = bars.child(name).map(cached).transpose()?.flatten();
+        Ok(found.map(|(v, _)| numbers(&v)))
+    };
+    let (plus, minus) = (side("c:plus")?, side("c:minus")?);
+    Ok((plus.is_some() || minus.is_some())
+        .then(|| (plus.unwrap_or_default(), minus.unwrap_or_default())))
+}
+
+fn lies(bars: &Element) -> bool {
+    bars.child("c:errDir").and_then(|d| d.attr("val")) == Some("x")
+}
+
+/// The error bars of a series that have numbers of their own: those that
+/// stand, then those that lie.
+fn reaches(ser: &Element) -> Result<[Option<Reach>; 2], Trouble> {
+    let mut out = [None, None];
+    for bars in ser.elements().filter(|e| e.name == "c:errBars") {
+        out[usize::from(lies(bars))] = reach_of(bars)?;
+    }
+    Ok(out)
+}
+
+/// Writes how far the error bars of a series reach, or takes them out.
+fn put_errors(ser: &mut Element, x: bool, reach: &Reach, columns: &mut Vec<Column>, dots: bool) {
+    let here = |n: &Node| el(n).is_some_and(|e| e.name == "c:errBars" && lies(e) == x);
+    if reach.0.is_empty() && reach.1.is_empty() {
+        ser.children.retain(|n| !here(n));
+        return;
+    }
+    if !ser.children.iter().any(here) {
+        let mut new = Vec::new();
+        if dots {
+            new.push(node(
+                "c:errDir",
+                &[("val", if x { "x" } else { "y" })],
+                Vec::new(),
+            ));
+        }
+        new.push(node("c:errBarType", &[("val", "both")], Vec::new()));
+        new.push(node("c:errValType", &[("val", "cust")], Vec::new()));
+        new.push(node("c:noEndCap", &[("val", "0")], Vec::new()));
+        let others: Vec<Node> = ser
+            .children
+            .extract_if(.., |n| el(n).is_some_and(|e| e.name == "c:errBars"))
+            .collect();
+        put(ser, "c:errBars", Node::Text(String::new()));
+        if let Some(at) = ser
+            .children
+            .iter()
+            .position(|n| el(n).is_some_and(|e| e.name == "c:errBars"))
+        {
+            ser.children[at] = node("c:errBars", &[], new);
+            ser.children.splice(at..at, others);
+        }
+    }
+    let Some(bars) = ser.children.iter_mut().find(|n| here(n)).and_then(el_mut) else {
+        return;
+    };
+    let both = !reach.0.is_empty() && !reach.1.is_empty();
+    for (name, value) in [
+        ("c:errValType", Some("cust")),
+        ("c:errBarType", both.then_some("both")),
+    ] {
+        if let (Some(e), Some(value)) = (child_mut(bars, name), value) {
+            set_attr(e, "val", value.into());
+        }
+    }
+    bars.children.retain(|n| {
+        el(n).is_none_or(|e| !matches!(e.name.as_str(), "c:plus" | "c:minus" | "c:val"))
+    });
+    let at = bars
+        .children
+        .iter()
+        .position(|n| el(n).is_some_and(|e| matches!(e.name.as_str(), "c:spPr" | "c:extLst")))
+        .unwrap_or(bars.children.len());
+    let mut sides = Vec::new();
+    for (name, head, list) in [("c:plus", "+", &reach.0), ("c:minus", "-", &reach.1)] {
+        if !list.is_empty() {
+            let there = number_reference(columns, head, list, None);
+            sides.push(node(name, &[], vec![there]));
+        }
+    }
+    bars.children.splice(at..at, sides);
 }
 
 fn plot(root: &mut Element) -> Option<&mut Element> {
@@ -301,6 +589,7 @@ fn take_lines(plot: &mut Element) -> Result<Vec<Line>, Trouble> {
     for (group, g) in plot.children.iter_mut().enumerate() {
         let Some(g) = el_mut(g) else { continue };
         let dots = by_points(&g.name);
+        let circles = g.name == "c:bubbleChart";
         for node in &mut g.children {
             let Some(e) = el_mut(node).filter(|e| e.name == "c:ser") else {
                 continue;
@@ -330,6 +619,8 @@ fn take_lines(plot: &mut Element) -> Result<Vec<Line>, Trouble> {
                 None => None,
             };
             out.push(Line {
+                dots,
+                circles,
                 group,
                 order: val_of(e, "c:order").unwrap_or(usize::MAX),
                 new: Series {
@@ -337,6 +628,7 @@ fn take_lines(plot: &mut Element) -> Result<Vec<Line>, Trouble> {
                     values: values.0,
                     x: x.0,
                     sizes: sizes.0,
+                    ..Series::default()
                 },
                 formats: [x.1, values.1, sizes.1],
                 words,
@@ -386,11 +678,11 @@ fn elem(name: &str, attrs: &[(&str, &str)], children: Vec<Node>) -> Element {
     }
 }
 
-fn node(name: &str, attrs: &[(&str, &str)], children: Vec<Node>) -> Node {
+pub(crate) fn node(name: &str, attrs: &[(&str, &str)], children: Vec<Node>) -> Node {
     Node::Element(elem(name, attrs, children))
 }
 
-fn words_in(name: &str, text: &str) -> Node {
+pub(crate) fn words_in(name: &str, text: &str) -> Node {
     node(name, &[], vec![Node::Text(text.to_owned())])
 }
 
@@ -413,13 +705,13 @@ fn points(values: impl ExactSizeIterator<Item = Option<String>>) -> Vec<Node> {
 }
 
 /// A column of the workbook.
-struct Column {
-    head: String,
-    cells: Vec<Cell>,
-    format: Option<String>,
+pub(crate) struct Column {
+    pub head: String,
+    pub cells: Vec<Cell>,
+    pub format: Option<String>,
 }
 
-enum Cell {
+pub(crate) enum Cell {
     Empty,
     Number(f64),
     Text(String),
@@ -592,44 +884,62 @@ fn recolor(ser: &mut Element, number: usize) {
 
 /// Writes other names, numbers and another title into a chart, and gives its
 /// new workbook if the old one does not fit any more.
-fn renewed(root: &mut Element, new: &New) -> Result<Option<Vec<u8>>, Trouble> {
+fn renewed(
+    root: &mut Element,
+    new: &New,
+    said: &mut Vec<Trouble>,
+) -> Result<Option<Vec<u8>>, Trouble> {
     known(root)?;
+    for (key, given) in [
+        ("tree", new.tree.is_some()),
+        ("totals", new.totals.is_some()),
+    ] {
+        if given {
+            return Err(Trouble::hint(
+                format!("the chart has no \"{key}\""),
+                "give it \"labels\" and \"series\"",
+            ));
+        }
+    }
+    if new.series.iter().flatten().any(|s| s.samples.is_some()) {
+        return Err(Trouble::hint(
+            "only a box plot of Word takes \"samples\"",
+            "write {\"values\": [1, 2, 3]}",
+        ));
+    }
     if let Some(title) = &new.title {
         set_title(root, title)?;
     }
     if new.labels.is_none() && new.series.is_none() {
         return Ok(None);
     }
-    rewrite(root, new).map(Some)
+    rewrite(root, new, said).map(Some)
 }
 
 /// Writes other names and numbers into a chart and gives its new workbook.
-fn rewrite(root: &mut Element, new: &New) -> Result<Vec<u8>, Trouble> {
-    sound(root)?;
+fn rewrite(root: &mut Element, new: &New, said: &mut Vec<Trouble>) -> Result<Vec<u8>, Trouble> {
+    known(root)?;
+    if no_pivot(root) {
+        said.push(Trouble::new(
+            "the chart took its numbers from a pivot table; now it has numbers of its own",
+        ));
+    }
+    typed_labels(root);
     let days = first_day(root);
     let lost = || Trouble::new("the chart holds nothing that can be changed");
     let area = plot(root).ok_or_else(lost)?;
     let mut lines = take_lines(area)?;
-    let first = lines.first().ok_or_else(lost)?;
-    let group_name = |area: &Element, at: usize| -> String {
-        el(&area.children[at]).map_or_else(String::new, |g| g.name.clone())
-    };
-    let dots = by_points(&group_name(area, first.group));
-    let circles = group_name(area, first.group) == "c:bubbleChart";
-    for line in &lines {
-        let name = group_name(area, line.group);
-        if by_points(&name) != dots || (name == "c:bubbleChart") != circles {
-            return Err(Trouble::hint(
-                "the chart mixes dots and labels, which Hieratic does not change",
-                "change it in Word",
-            ));
-        }
+    if lines.is_empty() {
+        return Err(lost());
     }
+    // Without new numbers everything stays as it is.
+    let kept = new.series.is_none();
+    let all_dots = lines.iter().all(|l| l.dots);
 
     // The labels.
     let old_labels = labels_of(&lines)?;
     let labels = match (&new.labels, old_labels) {
-        (Some(_), _) if dots => {
+        (Some(_), _) if all_dots => {
             return Err(Trouble::hint(
                 "a chart of dots has no labels: each dot has two numbers",
                 "give \"points\" as [[x, y], …] in \"series\"",
@@ -712,7 +1022,10 @@ fn rewrite(root: &mut Element, new: &New) -> Result<Vec<u8>, Trouble> {
                 }
             }
             let (group, formats) = (last.group, last.formats.clone());
+            let (dots, circles) = (last.dots, last.circles);
             lines.push(Line {
+                dots,
+                circles,
                 group,
                 order,
                 e,
@@ -737,7 +1050,16 @@ fn rewrite(root: &mut Element, new: &New) -> Result<Vec<u8>, Trouble> {
     let each = labels.as_ref().map_or(0, Labels::len);
     let in_all: usize = lines
         .iter()
-        .map(|l| each + l.new.values.len() + l.new.x.len() + l.new.sizes.len())
+        .map(|l| {
+            let s = &l.new;
+            let reach = |r: &Option<Reach>| r.as_ref().map_or(0, |r| r.0.len() + r.1.len());
+            each + s.values.len()
+                + s.x.len()
+                + s.sizes.len()
+                + s.label_texts.as_ref().map_or(0, Vec::len)
+                + reach(&s.errors)
+                + reach(&s.x_errors)
+        })
         .sum();
     if in_all > MOST_IN_ALL {
         return Err(Trouble::hint(
@@ -751,6 +1073,7 @@ fn rewrite(root: &mut Element, new: &New) -> Result<Vec<u8>, Trouble> {
     // All lists of numbers are as long as they have to be.
     for (i, line) in lines.iter().enumerate() {
         let s = &line.new;
+        let (dots, circles) = (line.dots, line.circles);
         let called = match &s.name {
             Some(name) => format!("the series \"{}\"", shorten(name)),
             None => format!("series {}", i + 1),
@@ -803,12 +1126,48 @@ fn rewrite(root: &mut Element, new: &New) -> Result<Vec<u8>, Trouble> {
                 ));
             }
         }
+        let reach = |r: &Option<Reach>| {
+            r.as_ref()
+                .map_or([0; 2], |r| [r.0.len(), r.1.len()])
+                .into_iter()
+                .find(|n| *n != 0 && *n != s.values.len())
+        };
+        for (word, count) in [
+            ("errors", reach(&s.errors)),
+            ("x_errors", reach(&s.x_errors)),
+            (
+                "label_texts",
+                s.label_texts
+                    .as_ref()
+                    .map(Vec::len)
+                    .filter(|n| *n != s.values.len()),
+            ),
+        ] {
+            if let Some(n) = count {
+                return Err(Trouble::hint(
+                    format!("{called} has {} values and {n} \"{word}\"", s.values.len()),
+                    "give one for each value, null where there is none",
+                ));
+            }
+        }
+        if s.x_errors.is_some() && !dots {
+            return Err(Trouble::hint(
+                format!("{called} has \"x_errors\", and its marks stand at labels"),
+                "give \"errors\"",
+            ));
+        }
+        if s.label_texts.is_some() && cell_texts(&line.e)?.is_none() {
+            return Err(Trouble::hint(
+                format!("{called} has \"label_texts\", and its labels show no texts from cells"),
+                "leave \"label_texts\" out: the labels show the new values by themselves",
+            ));
+        }
     }
 
     // The columns of the workbook, and where each list stands in it.
     let mut columns: Vec<Column> = Vec::new();
     let mut cat = None;
-    if !dots {
+    if !all_dots {
         match &labels {
             Some(Labels::Numbers(list, format)) => {
                 cat = Some(number_reference(&mut columns, "", list, format.as_ref()));
@@ -863,6 +1222,9 @@ fn rewrite(root: &mut Element, new: &New) -> Result<Vec<u8>, Trouble> {
         }
     }
     for line in &mut lines {
+        let (dots, circles) = (line.dots, line.circles);
+        let old_reach = reaches(&line.e)?;
+        let old_texts = cell_texts(&line.e)?;
         let s = &line.new;
         let name = s.name.clone().unwrap_or_default();
         if let Some(words) = line.words.as_ref().filter(|_| dots) {
@@ -898,8 +1260,50 @@ fn rewrite(root: &mut Element, new: &New) -> Result<Vec<u8>, Trouble> {
             let sizes = number_reference(&mut columns, "size", &s.sizes, line.formats[2].as_ref());
             put(&mut line.e, "c:bubbleSize", sizes);
         }
-        if let Some(cat) = &cat {
+        if let Some(cat) = cat.as_ref().filter(|_| !dots) {
             put(&mut line.e, "c:cat", cat.clone());
+        }
+        let called = shorten(&name);
+        let wanted = [&s.errors, &s.x_errors];
+        for ((x, old), given) in [false, true].into_iter().zip(old_reach).zip(wanted) {
+            match (given, old) {
+                (Some(given), _) => put_errors(&mut line.e, x, given, &mut columns, dots),
+                (None, Some(old)) if kept => put_errors(&mut line.e, x, &old, &mut columns, dots),
+                (None, Some(_)) => {
+                    put_errors(&mut line.e, x, &Reach::default(), &mut columns, dots);
+                    let word = if x { "x_errors" } else { "errors" };
+                    said.push(Trouble::hint(
+                        format!("the error bars of the series \"{called}\" belonged to the old numbers and are gone"),
+                        format!("give the series \"{word}\", one for each value"),
+                    ));
+                }
+                (None, None) => {}
+            }
+        }
+        let texts = match (&s.label_texts, old_texts) {
+            (Some(new), _) => Some(new.clone()),
+            (None, Some(old)) if kept => Some(old),
+            (None, Some(_)) => {
+                put_cell_texts(&mut line.e, None);
+                said.push(Trouble::hint(
+                    format!("the labels of the series \"{called}\" showed texts that belonged to the old numbers and are gone"),
+                    "give the series \"label_texts\", one for each value",
+                ));
+                None
+            }
+            (None, None) => None,
+        };
+        if let Some(texts) = texts {
+            let at = place(columns.len(), 2, texts.len().max(1) + 1);
+            put_cell_texts(&mut line.e, Some((at, &texts)));
+            columns.push(Column {
+                head: "Labels".into(),
+                cells: texts
+                    .into_iter()
+                    .map(|t| t.map_or(Cell::Empty, Cell::Text))
+                    .collect(),
+                format: None,
+            });
         }
         // Marks and labels of points that are no longer there.
         let count = s.values.len();
@@ -912,7 +1316,7 @@ fn rewrite(root: &mut Element, new: &New) -> Result<Vec<u8>, Trouble> {
             });
         });
     }
-    widen_axes(area, &lines, dots);
+    widen_axes(area, &lines);
     // An axis that was cut off on purpose stays so while the days do.
     if new.labels.is_some()
         && let Some(Labels::Numbers(list, _)) = &labels
@@ -962,7 +1366,7 @@ fn rewrite(root: &mut Element, new: &New) -> Result<Vec<u8>, Trouble> {
             .flatten()
             .map(|v| v.into_iter().map(Element::text).collect::<String>());
         if let Some(text) = text {
-            write_title(e, &text);
+            write_title(e, &text, "c");
             linked = true;
         }
     });
@@ -978,7 +1382,7 @@ fn speaks_of(e: &Element, is: &dyn Fn(&str) -> bool) -> bool {
 
 /// Takes the ends off the axes that the new numbers go beyond, so that
 /// nothing is cut off.
-fn widen_axes(area: &mut Element, lines: &[Line], dots: bool) {
+fn widen_axes(area: &mut Element, lines: &[Line]) {
     // The lowest and the highest number on each axis.
     let mut ends: BTreeMap<String, (f64, f64)> = BTreeMap::new();
     for (at, group) in area.children.iter().enumerate() {
@@ -992,6 +1396,7 @@ fn widen_axes(area: &mut Element, lines: &[Line], dots: bool) {
         if axes.is_empty() || stacking == Some("percentStacked") {
             continue;
         }
+        let dots = by_points(&group.name);
         let own: Vec<&Line> = lines.iter().filter(|l| l.group == at).collect();
         let mut add = |axis: &str, v: f64| {
             let e = ends.entry(axis.to_owned()).or_insert((v, v));
@@ -1053,12 +1458,13 @@ fn widen_axes(area: &mut Element, lines: &[Line], dots: bool) {
             .child("c:axPos")
             .and_then(|p| p.attr("val"))
             .is_some_and(|p| matches!(p, "b" | "t"));
-        let key = match (dots, lies) {
-            (false, _) => id,
-            (true, true) => format!("x{id}"),
-            (true, false) => format!("y{id}"),
-        };
-        let Some((low, high)) = ends.get(&key).copied() else {
+        // Dots and columns can share an axis.
+        let both = [id.clone(), format!("{}{id}", if lies { "x" } else { "y" })];
+        let found = both
+            .iter()
+            .filter_map(|key| ends.get(key).copied())
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        let Some((low, high)) = found else {
             continue;
         };
         if widen(axis, low, high) {
@@ -1136,7 +1542,7 @@ fn set_title(root: &mut Element, text: &str) -> Result<(), Trouble> {
         );
     }
     deleted(chart, "0");
-    write_title(child_mut(chart, "c:title").ok_or_else(lost)?, text);
+    write_title(child_mut(chart, "c:title").ok_or_else(lost)?, text, "c");
     name_drawing(root);
     Ok(())
 }
@@ -1153,12 +1559,15 @@ fn name_drawing(root: &mut Element) {
 }
 
 /// Writes the words of a title with the look of those there are.
-fn write_title(title: &mut Element, text: &str) {
+///
+/// `short` is the short name of the language the chart is written in.
+pub(crate) fn write_title(title: &mut Element, text: &str, short: &str) {
+    let [tx, rich, all] = ["tx", "rich", "txPr"].map(|n| format!("{short}:{n}"));
     // The look of the words: of the first ones, or that of the title.
     let old = title
-        .child("c:tx")
-        .and_then(|t| t.child("c:rich"))
-        .or(title.child("c:txPr"));
+        .child(&tx)
+        .and_then(|t| t.child(&rich))
+        .or(title.child(&all));
     let piece = |name: &str| old.and_then(|o| o.child(name)).cloned();
     let p = old.and_then(|o| o.child("a:p"));
     let props = p.and_then(|p| p.child("a:pPr")).cloned();
@@ -1171,24 +1580,29 @@ fn write_title(title: &mut Element, text: &str) {
             look.name = "a:rPr".into();
             Some(look)
         });
+    // Word gives titles of the newer kinds no look of their own.
+    let look = look.or_else(|| {
+        let font = node("a:latin", &[("typeface", "+mn-lt")], Vec::new());
+        (short == "cx").then(|| elem("a:rPr", &[("sz", "1400"), ("b", "0")], vec![font]))
+    });
     let mut run: Vec<Node> = look.into_iter().map(Node::Element).collect();
     run.push(words_in("a:t", text));
     let mut p: Vec<Node> = props.into_iter().map(Node::Element).collect();
     p.push(node("a:r", &[], run));
-    let rich = vec![
+    let words = vec![
         Node::Element(piece("a:bodyPr").unwrap_or_else(|| elem("a:bodyPr", &[], Vec::new()))),
         Node::Element(piece("a:lstStyle").unwrap_or_else(|| elem("a:lstStyle", &[], Vec::new()))),
         node("a:p", &[], p),
     ];
-    let tx = node("c:tx", &[], vec![node("c:rich", &[], rich)]);
     title
         .children
-        .retain(|n| el(n).is_none_or(|e| !matches!(e.name.as_str(), "c:tx" | "c:txPr")));
-    title.children.insert(0, tx);
+        .retain(|n| el(n).is_none_or(|e| e.name != tx && e.name != all));
+    let words = vec![node(&rich, &[], words)];
+    title.children.insert(0, node(&tx, &[], words));
 }
 
 /// The workbook with the numbers of a chart.
-fn workbook(columns: &[Column]) -> Result<Vec<u8>, Trouble> {
+pub(crate) fn workbook(columns: &[Column]) -> Result<Vec<u8>, Trouble> {
     const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     const RELS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006";
@@ -1428,11 +1842,17 @@ fn workbook(columns: &[Column]) -> Result<Vec<u8>, Trouble> {
 
 /// The relationship by which a chart names its workbook.
 fn data_id(root: &Element) -> Option<&str> {
+    if newer::is_newer(root) {
+        return newer::data_id(root);
+    }
     root.child("c:externalData")?.attr("r:id")
 }
 
 /// The title a chart shows, if somebody wrote one.
-fn title_of(root: &Element) -> Option<String> {
+pub(crate) fn title_of(root: &Element) -> Option<String> {
+    if newer::is_newer(root) {
+        return newer::title_of(root);
+    }
     let title = root.child("c:chart")?.child("c:title")?.child("c:tx")?;
     let text: String = title
         .descendants("a:t")
@@ -1444,27 +1864,44 @@ fn title_of(root: &Element) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Gives a chart of the text other names, numbers or another title.
-pub(crate) fn exchange(graft: &mut Graft, which: &Which, new: &New) -> Result<(), Trouble> {
-    let all = sites(&graft.stories[0].root);
+/// Gives a chart other names, numbers or another title: in one part, or
+/// wherever it stands if it is called by a name.
+pub(crate) fn exchange(
+    graft: &mut Graft,
+    which: &Which,
+    part: Option<usize>,
+    new: &New,
+) -> Result<(), Trouble> {
+    let live = *graft.live;
+    let parts: Vec<usize> = match (part, which) {
+        (Some(part), _) => vec![part],
+        (None, Which::Number(_)) => vec![0],
+        (None, Which::Name(_)) => (0..live).collect(),
+    };
+    let all: Vec<(usize, Site)> = parts
+        .into_iter()
+        .flat_map(|p| {
+            sites(&graft.stories[p].root)
+                .into_iter()
+                .map(move |s| (p, s))
+        })
+        .collect();
     let total = all.len();
     if total == 0 {
+        let names = crate::places::story_names(&graft.stories[..live]);
         let elsewhere = graft
             .stories
             .iter()
-            .skip(1)
-            .find(|s| !sites(&s.root).is_empty());
-        if let Some(story) = elsewhere {
-            let place = match crate::places::story_kind(&story.root) {
-                "header" => "a header",
-                "footer" => "a footer",
-                _ => "a note",
-            };
+            .zip(&names)
+            .find(|(s, _)| !sites(&s.root).is_empty());
+        if let Some((_, name)) = elsewhere {
             return Err(Trouble::hint(
-                format!(
-                    "the text of the file has no chart; there is one in {place}, where charts are not changed"
-                ),
-                "change it in Word, or write placeholders into it and use \"fill\"",
+                format!("there is no chart here; there is one in \"{name}\""),
+                if name.ends_with("notes") {
+                    "call it by its title, its alternative text or its name".to_owned()
+                } else {
+                    format!("say where it stands: \"in\": \"{name}\"")
+                },
             ));
         }
         return Err(Trouble::hint(
@@ -1472,11 +1909,14 @@ pub(crate) fn exchange(graft: &mut Graft, which: &Which, new: &New) -> Result<()
             "put one in as new content: {\"after\": 1, \"content\": {\"type\": \"chart\", …}}",
         ));
     }
-    let read = |graft: &mut Graft, site: &Site| -> Result<Option<(String, Element)>, Trouble> {
-        let Some(id) = id_of(&graft.stories[0].root, site).map(str::to_owned) else {
+    let read = |graft: &mut Graft,
+                story: usize,
+                site: &Site|
+     -> Result<Option<(String, Element)>, Trouble> {
+        let Some(id) = id_of(&graft.stories[story].root, site).map(str::to_owned) else {
             return Ok(None);
         };
-        let Some(part) = graft.leads_to(0, &id)? else {
+        let Some(part) = graft.leads_to(story, &id)? else {
             return Ok(None);
         };
         let root = graft
@@ -1484,17 +1924,18 @@ pub(crate) fn exchange(graft: &mut Graft, which: &Which, new: &New) -> Result<()
             .and_then(|data| xml::parse_bytes(data, crate::edit::limits()).ok());
         Ok(root.map(|root| (part, root)))
     };
-    let site = match which {
+    let (story, site) = match which {
         Which::Number(number) => {
             let shown = number.to_string();
-            let root = &graft.stories[0].root;
-            let mut there = all.into_iter().filter(|site| {
-                at(root, &site.path).and_then(|e| e.attr(CHART)) == Some(shown.as_str())
+            let stories = &graft.stories;
+            let mut there = all.into_iter().filter(|(story, site)| {
+                at(&stories[*story].root, &site.path).and_then(|e| e.attr(CHART))
+                    == Some(shown.as_str())
             });
             let Some(site) = there.next() else {
                 return Err(Trouble::hint(
                     format!("there is no chart {number}: {total} stand there"),
-                    "\"hieratic inspect\" lists the charts; they count from 1 in the file as it was handed over",
+                    "\"hieratic inspect\" lists the charts; they count from 1 in the file as it was handed over, in each header and footer on their own",
                 ));
             };
             if there.next().is_some() {
@@ -1508,9 +1949,9 @@ pub(crate) fn exchange(graft: &mut Graft, which: &Which, new: &New) -> Result<()
         Which::Name(name) => {
             let mut found = Vec::new();
             let mut names: Vec<String> = Vec::new();
-            for site in all {
-                let title = read(graft, &site)?.and_then(|(_, root)| title_of(&root));
-                let [alt, said, own] = words(&graft.stories[0].root, &site);
+            for (story, site) in all {
+                let title = read(graft, story, &site)?.and_then(|(_, root)| title_of(&root));
+                let [alt, said, own] = words(&graft.stories[story].root, &site);
                 let all = [title.as_deref(), alt, said, own];
                 let fits = all
                     .iter()
@@ -1519,19 +1960,19 @@ pub(crate) fn exchange(graft: &mut Graft, which: &Which, new: &New) -> Result<()
                     names.push(word.to_owned());
                 }
                 if let Some(how) = fits {
-                    found.push((how, site));
+                    found.push((how, story, site));
                 }
             }
             // What is written in a chart counts before what only Word
             // knows.
-            found.sort_by_key(|(how, _)| *how);
+            found.sort_by_key(|(how, ..)| *how);
             if found.len() > 1 && found[0].0 == found[1].0 {
                 return Err(Trouble::hint(
                     format!("several charts are called \"{}\"", shorten(name)),
-                    "name it by its number: \"hieratic inspect\" lists the charts",
+                    "name it by its number, and with \"in\" if it stands in a header or a footer: \"hieratic inspect\" lists the charts",
                 ));
             }
-            let Some((_, site)) = found.into_iter().next() else {
+            let Some((_, story, site)) = found.into_iter().next() else {
                 return Err(Trouble::hint(
                     format!("the file has no chart \"{}\"", shorten(name)),
                     format!(
@@ -1540,20 +1981,40 @@ pub(crate) fn exchange(graft: &mut Graft, which: &Which, new: &New) -> Result<()
                     ),
                 ));
             };
-            site
+            (story, site)
         }
     };
-    if site.newer {
-        return Err(Trouble::hint(
-            "the chart is of one of the newer kinds (such as a waterfall or a map), which Hieratic does not change",
-            "change it in Word",
-        ));
-    }
-    crate::imagery::unlocked(&mut graft.stories[0].root, &site.path, true, "chart")?;
+    crate::imagery::unlocked(&mut graft.stories[story].root, &site.path, true, "chart")?;
     let (part, mut root) =
-        read(graft, &site)?.ok_or_else(|| Trouble::new("the chart cannot be read"))?;
+        read(graft, story, &site)?.ok_or_else(|| Trouble::new("the chart cannot be read"))?;
     let before = root.clone();
-    let workbook = renewed(&mut root, new)?;
+    let mut said = Vec::new();
+    let text = &graft.stories[story].root;
+    let frame = site.frame.and_then(|n| at(text, &site.path[..n]));
+    let size = frame.map_or((450.0, 200.0), newer::size_of);
+    let old = about(text, &site).and_then(|a| a.attr("descr"));
+    let old = old.map(str::to_owned);
+    let mut new = new.clone();
+    let data = new.labels.is_some() || new.series.is_some() || new.totals.is_some();
+    let workbook = if site.newer {
+        newer::renew(graft, &mut root, &new, size)?
+    } else if let Some(made) = calculated(&root).filter(|_| data && new.tree.is_none()) {
+        let (fresh, workbook, told) = newer::remade(graft, &root, &made, &new, size)?;
+        root = fresh;
+        if let Some(title) = &new.title {
+            set_title(&mut root, title)?;
+        }
+        // A description that told the numbers tells the new ones.
+        let tells = |alt: &String| newer::tells_names(alt, &made.labels);
+        if new.alt.is_none() && old.as_ref().is_some_and(tells) {
+            new.alt = Some(told);
+        }
+        Some(workbook)
+    } else {
+        renewed(&mut root, &new, &mut said)?
+    };
+    let new = &new;
+    graft.work.said.extend(said);
     // One that these changes brought is written over: nobody has seen it.
     let own = !graft.files.contains_key(&part);
 
@@ -1569,10 +2030,20 @@ pub(crate) fn exchange(graft: &mut Graft, which: &Which, new: &New) -> Result<()
             graft.store(&book, workbook);
         }
         graft.store(&part, crate::graft::written(&root));
-        renew_words(graft, &site, new, &before, &root);
+        renew_words(graft, story, &site, new, &before, &root);
+        redraw(graft, story, &site, &root);
         return Ok(());
     }
-    let name = graft.fresh("charts/chart", "xml")?;
+    let (stem, kind, leads) = if site.newer {
+        ("charts/chartEx", newer::PART, newer::RELATIONSHIP)
+    } else {
+        (
+            "charts/chart",
+            CHART_TYPE,
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart",
+        )
+    };
+    let name = graft.fresh(stem, "xml")?;
     let mut ids: BTreeMap<String, String> = BTreeMap::new();
     for rel in graft.leads(&part)? {
         let fresh = workbook.as_ref().filter(|_| Some(&rel.id) == data.as_ref());
@@ -1612,28 +2083,68 @@ pub(crate) fn exchange(graft: &mut Graft, which: &Which, new: &New) -> Result<()
             }
         }
     });
-    graft.declare(&name, CHART_TYPE)?;
+    if site.newer
+        && let Some(workbook) = workbook.filter(|_| data.is_none())
+    {
+        let to = graft.add_part(
+            "embeddings/Workbook",
+            "xlsx",
+            crate::docx::WORKBOOK,
+            workbook,
+        )?;
+        let to = crate::graft::target(&name, &to);
+        let id = graft.relate(&name, PACKAGE_KIND, &to, false)?;
+        newer::set_data_id(&mut root, id);
+    }
+    graft.declare(&name, kind)?;
     graft.store(&name, crate::graft::written(&root));
-    let main = graft.stories[0].name.clone();
+    let main = graft.stories[story].name.clone();
     let to = crate::graft::target(&main, &name);
-    let id = graft.relate(
-        &main,
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart",
-        &to,
-        false,
-    )?;
+    let id = graft.relate(&main, leads, &to, false)?;
 
-    let old = id_of(&graft.stories[0].root, &site).map(str::to_owned);
-    for site in copies(&graft.stories[0].root, &site, old.as_deref())
+    let old = id_of(&graft.stories[story].root, &site).map(str::to_owned);
+    for site in copies(&graft.stories[story].root, &site, old.as_deref())
         .iter()
         .chain([&site])
     {
-        if let Some(e) = at_mut(&mut graft.stories[0].root, &site.path) {
+        if let Some(e) = at_mut(&mut graft.stories[story].root, &site.path) {
             set_attr(e, "r:id", id.clone());
         }
-        renew_words(graft, site, new, &before, &root);
+        renew_words(graft, story, site, new, &before, &root);
+        redraw(graft, story, site, &root);
     }
     Ok(())
+}
+
+/// Draws the picture beside a chart of the newer kinds anew, which other
+/// programs show in its place.
+fn redraw(graft: &mut Graft, story: usize, site: &Site, root: &Element) {
+    let Some(frame) = site.frame.filter(|n| site.newer && *n > 3) else {
+        return;
+    };
+    let both = &site.path[..frame - 3];
+    let text = &graft.stories[story].root;
+    if at(text, both).is_none_or(|e| e.name != "mc:AlternateContent") {
+        return;
+    }
+    let Some(drawing) = at(text, &site.path[..frame]).cloned() else {
+        return;
+    };
+    let new = newer::picture(graft, story, root, &drawing).unwrap_or_else(|_| {
+        graft.work.said.push(Trouble::new(
+            "programs that do not know this kind of chart show nothing in its place",
+        ));
+        Vec::new()
+    });
+    let Some(both) = at_mut(&mut graft.stories[story].root, both) else {
+        return;
+    };
+    let others = both.children.iter_mut().filter_map(el_mut);
+    if let Some(other) = others.into_iter().find(|e| e.name == "mc:Fallback") {
+        other.children = new;
+    } else {
+        both.children.push(node("mc:Fallback", &[], new));
+    }
 }
 
 /// The copies of a chart for older programs, in the other version of the
@@ -1667,15 +2178,22 @@ fn copies(root: &Element, site: &Site, id: Option<&str>) -> Vec<Site> {
 
 /// Writes the alternative text of a changed chart: the one that is given, or
 /// its numbers where it told them before.
-fn renew_words(graft: &mut Graft, site: &Site, new: &New, before: &Element, after: &Element) {
+fn renew_words(
+    graft: &mut Graft,
+    story: usize,
+    site: &Site,
+    new: &New,
+    before: &Element,
+    after: &Element,
+) {
     let alt = match &new.alt {
         Some(alt) => Some(alt.clone()),
-        None => about(&graft.stories[0].root, site)
+        None => about(&graft.stories[story].root, site)
             .and_then(|a| a.attr("descr"))
             .filter(|old| tells(old, before))
             .map(|_| tell(after, graft.language().as_deref())),
     };
-    let story = &mut graft.stories[0];
+    let story = &mut graft.stories[story];
     story.touched = true;
     if let Some(alt) = alt
         && let Some(frame) = site.frame
@@ -1696,7 +2214,11 @@ fn held(root: &Element) -> Vec<(Option<Labels>, Series, [Option<String>; 3])> {
         .map(|l| {
             let labels = labels_of(std::slice::from_ref(&l));
             let labels = labels.ok().flatten();
-            (labels, l.new, l.formats)
+            let mut new = l.new;
+            let [errors, x_errors] = reaches(&l.e).unwrap_or_default();
+            (new.errors, new.x_errors) = (errors, x_errors);
+            new.label_texts = cell_texts(&l.e).ok().flatten();
+            (labels, new, l.formats)
         })
         .collect()
 }
@@ -1704,6 +2226,9 @@ fn held(root: &Element) -> Vec<(Option<Labels>, Series, [Option<String>; 3])> {
 /// Whether a description tells the numbers of a chart, as the one does that
 /// Hieratic writes where nobody gave one.
 fn tells(alt: &str, root: &Element) -> bool {
+    if newer::is_newer(root) {
+        return newer::tells(alt, root);
+    }
     let lines = held(root);
     let Some((labels, first, _)) = lines.first() else {
         return false;
@@ -1731,6 +2256,9 @@ fn tells(alt: &str, root: &Element) -> bool {
 
 /// The title and all numbers of a chart as a description.
 fn tell(root: &Element, lang: Option<&str>) -> String {
+    if newer::is_newer(root) {
+        return newer::tell(root, lang).unwrap_or_default();
+    }
     let locale = crate::data::locale_of_lang(lang.unwrap_or("en"));
     let first = first_day(root);
     let mut out = String::new();
@@ -1784,6 +2312,7 @@ fn tell(root: &Element, lang: Option<&str>) -> String {
 /// the text leads to.
 pub(crate) fn describe(
     root: &Element,
+    story: &str,
     part: &dyn Fn(&str) -> Option<Element>,
     block_of: &dyn Fn(&[usize]) -> Option<usize>,
     most: usize,
@@ -1795,7 +2324,13 @@ pub(crate) fn describe(
             return None;
         }
         let mut entry = serde_json::Map::new();
-        entry.insert("chart".into(), json!(i + 1));
+        // Those in notes are named by their texts only.
+        if !story.ends_with("notes") {
+            entry.insert("chart".into(), json!(i + 1));
+        }
+        if story != "document" {
+            entry.insert("in".into(), json!(story));
+        }
         if let Some(block) = block_of(&site.path) {
             entry.insert("block".into(), json!(block));
         }
@@ -1809,11 +2344,21 @@ pub(crate) fn describe(
                 entry.insert(key.into(), json!(cut(value)));
             }
         }
-        let Some(mut chart) = chart.filter(|_| !site.newer) else {
-            entry.insert("kind".into(), json!("newer"));
+        let Some(mut chart) = chart else {
+            entry.insert("kind".into(), json!("other"));
             out.push(Value::Object(entry));
             continue;
         };
+        if site.newer {
+            newer::describe(&chart, &mut entry);
+            out.push(Value::Object(entry));
+            continue;
+        }
+        if let Some(made) = calculated(&chart) {
+            newer::describe_made(&made, &mut entry);
+            out.push(Value::Object(entry));
+            continue;
+        }
         let kinds: BTreeSet<&str> = plot(&mut chart)
             .iter()
             .flat_map(|p| p.elements())
@@ -1872,6 +2417,28 @@ pub(crate) fn describe(
                         .collect();
                     one.insert("points".into(), Value::Array(points));
                 }
+                for (key, reach) in [("errors", &s.errors), ("x_errors", &s.x_errors)] {
+                    if let Some((plus, minus)) = reach {
+                        let side = |list: &[Option<f64>]| {
+                            Value::Array(list.iter().take(n).copied().map(shown).collect())
+                        };
+                        let value = if plus == minus {
+                            side(plus)
+                        } else {
+                            json!({"plus": side(plus), "minus": side(minus)})
+                        };
+                        one.insert(key.into(), value);
+                    }
+                }
+                if let Some(texts) = &s.label_texts {
+                    let texts = texts.iter().take(n);
+                    one.insert(
+                        "label_texts".into(),
+                        texts
+                            .map(|t| t.as_ref().map_or(Value::Null, |t| json!(cut(t))))
+                            .collect(),
+                    );
+                }
                 if s.values.len() > n {
                     one.insert("values_in_all".into(), json!(s.values.len()));
                 }
@@ -1888,7 +2455,7 @@ pub(crate) fn describe(
 }
 
 /// A number as it would be written by hand: whole ones without a point.
-fn shown(v: Option<f64>) -> Value {
+pub(crate) fn shown(v: Option<f64>) -> Value {
     match v {
         Some(v) if v.fract() == 0.0 && v.abs() < 1e15 => json!(v as i64),
         v => json!(v),
@@ -1918,6 +2485,11 @@ fn kind_of(group: &Element) -> &'static str {
 // Placeholders in charts and diagrams
 // ---------------------------------------------------------------------------
 
+/// Whether an element holds one name or number of a chart.
+fn is_cell(e: &Element) -> bool {
+    e.name.ends_with(":v") || e.name == "cx:pt"
+}
+
 /// Runs `f` with the texts that belong together: those of a paragraph of a
 /// drawing, or one name a chart holds. `f` says whether it changed any.
 fn each_text(e: &mut Element, f: &mut dyn FnMut(&mut [&mut Element]) -> bool) -> bool {
@@ -1935,7 +2507,7 @@ fn each_text(e: &mut Element, f: &mut dyn FnMut(&mut [&mut Element]) -> bool) ->
         gather(e, &mut texts);
         return f(&mut texts);
     }
-    if e.name.ends_with(":v") {
+    if is_cell(e) {
         return f(&mut [e]);
     }
     let mut any = false;
@@ -1979,7 +2551,8 @@ pub(crate) fn fill(
     else {
         return Err(Trouble::new("a chart or a diagram cannot be read"));
     };
-    let chart = root.name == "c:chartSpace";
+    let newer = newer::is_newer(&root);
+    let chart = newer || root.name == "c:chartSpace";
     let diagram = matches!(
         root.name.as_str(),
         "dgm:dataModel" | "dsp:drawing" | "c:userShapes"
@@ -1988,7 +2561,7 @@ pub(crate) fn fill(
         let shown = placeholders(&root).into_iter().next().unwrap_or_default();
         return Err(Trouble::hint(
             format!("the file has the placeholder {shown} where it is not filled"),
-            "write it into the text, a chart or a diagram; the newer kinds of charts (such as a waterfall) are left as they are",
+            "write it into the text, a chart or a diagram",
         ));
     }
     filler.place = if chart {
@@ -2004,7 +2577,7 @@ pub(crate) fn fill(
         if !whole.contains("{{") {
             return false;
         }
-        in_numbers |= texts.iter().any(|t| t.name.ends_with(":v"));
+        in_numbers |= texts.iter().any(|t| is_cell(t));
         // From the last to the first, so that the places stay.
         for (range, tag) in find_tags(&whole).into_iter().rev() {
             let Some(tag) = tag else { continue };
@@ -2036,7 +2609,7 @@ pub(crate) fn fill(
             }
         }
         if let ([only], [text]) = (&*texts, &own[..])
-            && only.name.ends_with(":v")
+            && is_cell(only)
         {
             written.push((whole, text.clone()));
         }
@@ -2061,7 +2634,13 @@ pub(crate) fn fill(
     }
     if chart && in_numbers {
         // The workbook says the same as the chart.
-        let workbook = rewrite(&mut root, &New::default())?;
+        let mut said = Vec::new();
+        let workbook = if newer {
+            newer::settle(&mut root)?
+        } else {
+            rewrite(&mut root, &New::default(), &mut said)?
+        };
+        graft.work.said.extend(said);
         if let Some(id) = data_id(&root) {
             let data = graft.leads(part)?.into_iter().find(|r| r.id == id);
             let to = data.and_then(|r| resolve(part, &r.target));
@@ -2076,7 +2655,9 @@ pub(crate) fn fill(
                     )?;
                     let to = crate::graft::target(part, &own);
                     let id = graft.relate(part, PACKAGE_KIND, &to, false)?;
-                    if let Some(data) = child_mut(&mut root, "c:externalData") {
+                    if newer {
+                        newer::set_data_id(&mut root, id);
+                    } else if let Some(data) = child_mut(&mut root, "c:externalData") {
                         set_attr(data, "r:id", id);
                     }
                 }
@@ -2086,6 +2667,20 @@ pub(crate) fn fill(
         }
     }
     graft.store(part, crate::graft::written(&root));
+    if newer {
+        for story in 0..*graft.live {
+            for site in sites(&graft.stories[story].root) {
+                let id = id_of(&graft.stories[story].root, &site).map(str::to_owned);
+                let Some(id) = id.filter(|_| site.newer) else {
+                    continue;
+                };
+                if graft.leads_to(story, &id)?.as_deref() == Some(part) {
+                    graft.stories[story].touched = true;
+                    redraw(graft, story, &site, &root);
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -2101,10 +2696,11 @@ fn no_number(root: &Element, written: &[(String, String)]) -> Option<(String, St
     if wrong.is_empty() {
         return None;
     }
-    for name in ["c:numCache", "c:numLit"] {
+    for name in ["c:numCache", "c:numLit", "cx:numDim"] {
         for list in root.descendants(name) {
-            for pt in list.elements().filter(|p| p.name == "c:pt") {
-                let text = pt.child("c:v").map(Element::text).unwrap_or_default();
+            let pts = list.descendants("c:pt").into_iter();
+            for pt in pts.chain(list.descendants("cx:pt")) {
+                let text = pt.child("c:v").unwrap_or(pt).text();
                 if let Some(tag) = wrong.get(text.as_str()) {
                     return Some(((*tag).to_owned(), text));
                 }

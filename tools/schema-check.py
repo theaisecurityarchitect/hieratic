@@ -68,7 +68,11 @@ def plain(e):
                 plain(way)
                 out.extend(list(way))
         elif known(child.tag):
+            full = len(child)
             plain(child)
+            # An extension that held only newer names says nothing any more.
+            if full and not len(child) and child.tag.endswith("}ext"):
+                continue
             out.append(child)
     for child in list(e):
         e.remove(child)

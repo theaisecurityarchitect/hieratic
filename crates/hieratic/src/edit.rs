@@ -3808,15 +3808,19 @@ pub fn inspect(archive: &[u8], bounds: &EditLimits) -> Result<Value, Vec<Trouble
     }
     // What is only looked at and never changed is not described: a change
     // could not name it.
-    let main = &opened.stories[0].name;
-    let leads: BTreeMap<String, String> = rels_of(&opened.files, main)
-        .map_err(|e| vec![Trouble::new(e)])?
-        .into_iter()
-        .filter(|r| !r.external)
-        .filter_map(|r| Some((r.id, resolve(main, &r.target)?)))
-        .collect();
-    let part = |id: &str| {
-        let data = opened.files.get(leads.get(id)?)?;
+    let mut leads: BTreeMap<(String, String), String> = BTreeMap::new();
+    for story in &opened.stories[..opened.live] {
+        let rels = rels_of(&opened.files, &story.name).map_err(|e| vec![Trouble::new(e)])?;
+        for rel in rels.into_iter().filter(|r| !r.external) {
+            if let Some(to) = resolve(&story.name, &rel.target) {
+                leads.insert((story.name.clone(), rel.id), to);
+            }
+        }
+    }
+    let part = |story: &str, id: &str| {
+        let data = opened
+            .files
+            .get(leads.get(&(story.to_owned(), id.to_owned()))?)?;
         xml::parse_bytes(data, limits()).ok()
     };
     let drawn = opened.drawn.iter().flat_map(|(_, tags)| tags);
@@ -3866,7 +3870,7 @@ pub fn edit(
     job: &Job,
     bounds: &EditLimits,
     finder: &mut Finder,
-) -> Result<Vec<u8>, Vec<Trouble>> {
+) -> Result<(Vec<u8>, Vec<Trouble>), Vec<Trouble>> {
     let one = |trouble: Trouble| vec![trouble];
     let mut filled_images = Vec::new();
     let Opened {
@@ -4134,12 +4138,21 @@ pub fn edit(
                 }
                 work = std::mem::take(&mut graft.work);
             }
-            Step::Chart { which, new } => {
+            other if other.chart().is_some() => {
                 let mut graft = graft!();
-                let done = crate::charting::exchange(&mut graft, which, new);
+                let told = graft.work.said.len();
+                if let Some((part, which, new)) = other.chart() {
+                    let done = part
+                        .map(|p| p.find(&graft.stories[..*graft.live]))
+                        .transpose()
+                        .and_then(|at| crate::charting::exchange(&mut graft, which, at, new));
+                    if let Err(trouble) = done {
+                        troubles.push(trouble.at(path));
+                    }
+                }
                 work = std::mem::take(&mut graft.work);
-                if let Err(trouble) = done {
-                    troubles.push(trouble.at(path));
+                for said in &mut work.said[told..] {
+                    said.path.clone_from(path);
                 }
             }
             other => {
@@ -4155,9 +4168,11 @@ pub fn edit(
         troubles.truncate(MAX_TROUBLES);
         return Err(troubles);
     }
+    let said;
     {
         let mut graft = graft!();
         graft.finish();
+        said = std::mem::take(&mut graft.work.said);
     }
     if counts {
         places.tidy(&mut stories[..live]);
@@ -4263,7 +4278,7 @@ pub fn edit(
             zip.add(name, data).map_err(large)?;
         }
     }
-    zip.finish().map_err(large)
+    Ok((zip.finish().map_err(large)?, said))
 }
 
 /// The signs of notes and comments in the text, with their numbers.

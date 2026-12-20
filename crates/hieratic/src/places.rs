@@ -259,6 +259,21 @@ impl Step {
         )
     }
 
+    /// What a step says about a chart: the part it names, which chart, and
+    /// what it is to show.
+    pub(crate) fn chart(
+        &self,
+    ) -> Option<(Option<Part>, &crate::imagery::Which, &crate::charting::New)> {
+        match self {
+            Self::In(part, step) => {
+                let (_, which, new) = step.chart()?;
+                Some((Some(*part), which, new))
+            }
+            Self::Chart { which, new } => Some((None, which, new)),
+            _ => None,
+        }
+    }
+
     /// What a step says about another file for a picture: the part it
     /// names, which picture, which file, and how it is shown.
     #[allow(clippy::type_complexity)]
@@ -3695,7 +3710,7 @@ fn bookmark_ends(list: &[Node]) -> std::collections::BTreeMap<usize, usize> {
 /// too long.
 pub(crate) fn describe<'t>(
     stories: &[Story],
-    part: &dyn Fn(&str) -> Option<Element>,
+    part: &dyn Fn(&str, &str) -> Option<Element>,
     drawn: impl Iterator<Item = &'t String>,
     styles: &std::collections::BTreeMap<String, String>,
     pages: &std::collections::BTreeMap<String, Vec<String>>,
@@ -3783,11 +3798,20 @@ pub(crate) fn describe<'t>(
                 |path: &[usize]| (1..=path.len()).find_map(|n| ways.get(&path[..n]).copied());
             crate::imagery::describe(&story.root, name_of_part, &block_of, &mut images, LISTED);
         }
-        if kind == "document" && !story.root.descendants("a:graphicData").is_empty() {
+        if !story.root.descendants("a:graphicData").is_empty() {
             let ways = block_ways(&story.root);
             let block_of =
                 |path: &[usize]| (1..=path.len()).find_map(|n| ways.get(&path[..n]).copied());
-            charts = crate::charting::describe(&story.root, part, &block_of, 200, deadline)?;
+            let part = |id: &str| part(&story.name, id);
+            let most = 200usize.saturating_sub(charts.len());
+            charts.extend(crate::charting::describe(
+                &story.root,
+                name_of_part,
+                &part,
+                &block_of,
+                most,
+                deadline,
+            )?);
         }
         let mut stack = vec![(&story.root, false)];
         while let Some((e, inside)) = stack.pop() {

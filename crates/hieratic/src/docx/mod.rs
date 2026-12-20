@@ -414,7 +414,7 @@ pub fn write(
                 .map(|m| (m.extension, m.content_type)),
         );
     }
-    if !body.charts.is_empty() {
+    if !body.charts.is_empty() || !body.trees.is_empty() {
         formats.insert(("xlsx", WORKBOOK));
     }
     if !fonts.is_empty() {
@@ -481,6 +481,9 @@ pub fn write(
             format!("/word/charts/chart{n}.xml"),
             "application/vnd.openxmlformats-officedocument.drawingml.chart+xml".into(),
         ));
+    }
+    for (name, part) in body.trees.parts().filter(|(n, _)| !n.ends_with(".xlsx")) {
+        overrides.push((name.to_owned(), part.content_type.clone()));
     }
     for (kind, _) in &note_parts {
         overrides.push((
@@ -648,6 +651,19 @@ pub fn write(
             rels.write().as_bytes(),
         )?;
         zip.add(&format!("word/{data}"), workbook)?;
+    }
+    for (name, part) in body.trees.parts() {
+        zip.add(name.trim_start_matches('/'), &part.data)?;
+        let mut rels = Rels::default();
+        let of = body.trees.rels(name).into_iter().flat_map(|r| r.iter());
+        for rel in of {
+            rels.add(&rel.rel_type, &rel.target, rel.external);
+        }
+        if !rels.is_empty() {
+            let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+            let name = format!("{}/_rels/{file}.rels", folder.trim_start_matches('/'));
+            zip.add(&name, rels.write().as_bytes())?;
+        }
     }
     for media in &body.media {
         zip.add(&format!("word/{}", media.name), &media.data)?;

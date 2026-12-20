@@ -46,6 +46,7 @@ pub mod math;
 mod mend;
 mod merge;
 pub mod model;
+mod newer;
 mod notes;
 pub mod numbering;
 mod parts;
@@ -54,9 +55,11 @@ pub mod places;
 mod reshape;
 pub mod revision;
 pub mod shape;
+mod spread;
 mod strict;
 pub mod template;
 pub mod track;
+mod tree;
 mod usual;
 pub mod values;
 mod warnings;
@@ -296,12 +299,13 @@ fn parse_until(
             limits.max_millis
         )));
     }
-    let mended = std::mem::take(&mut cx.pictures.mended);
+    let mut told = std::mem::take(&mut cx.pictures.mended);
+    told.append(&mut cx.told);
     let problems = cx.finish();
     match doc {
         Some(mut doc) if problems.is_empty() => {
             doc.derived.warnings = warnings::of(&doc, &value);
-            doc.derived.warnings.extend(mended);
+            doc.derived.warnings.extend(told);
             Ok(doc)
         }
         _ => Err(invalid(problems)),

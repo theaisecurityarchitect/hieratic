@@ -43,6 +43,8 @@ pub(crate) struct Graft<'a> {
 /// Parts that grow piece by piece, and the names that are taken.
 #[derive(Default)]
 pub(crate) struct Work {
+    /// What the person who asked for the changes should know of them.
+    pub said: Vec<Trouble>,
     /// Relationships and the list of kinds, read once and written at the
     /// end.
     open: BTreeMap<String, Open>,
@@ -485,6 +487,59 @@ impl Graft<'_> {
             pieces: pieces.into_iter().map(|p| p.children).collect(),
             captions,
         })
+    }
+
+    /// The first run of a document that was written for it, taken over into
+    /// one of the parts with text.
+    pub fn take_run(&mut self, package: &[u8], story: usize) -> Result<Element, Trouble> {
+        let missing = || Trouble::new("the new content cannot be found");
+        let entries = zip::read(
+            package,
+            ZipLimits {
+                max_entries: 1000,
+                max_entry_bytes: 64 << 20,
+                max_total_bytes: 128 << 20,
+            },
+        )
+        .map_err(Trouble::new)?;
+        let source = Source::of(entries.into_iter().map(|e| (e.name, e.data)).collect())?;
+        let document = source.part(DOCUMENT)?.ok_or_else(missing)?;
+        let runs = document.descendants("w:r");
+        let mut run = (*runs.first().ok_or_else(missing)?).clone();
+        // What stands there for programs that know the kind is there
+        // already.
+        for both in run.children.iter_mut() {
+            if let Node::Element(e) = both
+                && e.name == "mc:AlternateContent"
+                && e.child("mc:Choice").and_then(|c| c.attr("Requires")) == Some("cx1")
+            {
+                e.children
+                    .retain(|n| !matches!(n, Node::Element(c) if c.name == "mc:Choice"));
+            }
+        }
+        self.renumber(&mut [&mut run])?;
+        let found = rels_of(&source.files, DOCUMENT).map_err(Trouble::new)?;
+        let to = self.stories.get(story).ok_or_else(missing)?.name.clone();
+        self.relations(
+            &source,
+            (DOCUMENT, &found),
+            &to,
+            &mut run,
+            &mut BTreeMap::new(),
+        )?;
+        if let Some(story) = self.stories.get_mut(story) {
+            declare_names(&mut story.root);
+            story.touched = true;
+        }
+        Ok(run)
+    }
+
+    /// The colours and fonts of the file.
+    pub fn theme(&self) -> crate::model::Theme {
+        let name = self.related("theme").ok().flatten();
+        name.and_then(|n| read(self.bytes(&n)?).ok())
+            .map(|root| crate::template::theme_model(&root))
+            .unwrap_or_default()
     }
 
     /// Writes the parts that grew.
@@ -1285,25 +1340,29 @@ impl Graft<'_> {
         let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
         let name = self.add_part(stem, extension, kind, data)?;
         carried.insert(part.to_owned(), name.clone());
-        // A chart names its workbook by the first identifier, and has no
-        // other relationship.
+        // A chart leads to its workbook, and one of the newer kinds to its
+        // style and colours as well.
+        let mut leads = Vec::new();
         for inner in rels_of(&source.files, part).map_err(Trouble::new)? {
-            let workbook = resolve(part, &inner.target).ok_or_else(missing)?;
-            let copy = self.carry(source, &workbook, carried)?;
+            let beside = resolve(part, &inner.target).ok_or_else(missing)?;
+            let copy = self.carry(source, &beside, carried)?;
             // Both lie in folders next to the document.
             let main = self.main();
             let beside = copy.strip_prefix(folder(&main)).unwrap_or(&copy);
+            leads.push(node(
+                "Relationship",
+                &[
+                    ("Id", &inner.id),
+                    ("Type", &inner.kind),
+                    ("Target", &format!("../{beside}")),
+                ],
+            ));
+        }
+        if !leads.is_empty() {
             let root = Element {
                 name: "Relationships".into(),
                 attrs: vec![("xmlns".into(), RELATIONSHIPS.into())],
-                children: vec![node(
-                    "Relationship",
-                    &[
-                        ("Id", &inner.id),
-                        ("Type", &inner.kind),
-                        ("Target", &format!("../{beside}")),
-                    ],
-                )],
+                children: leads,
             };
             self.store(&rels_name(&name), written(&root));
         }

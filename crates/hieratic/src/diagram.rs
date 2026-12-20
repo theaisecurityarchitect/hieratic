@@ -878,7 +878,7 @@ impl Frame {
 }
 
 /// How wide the letters of a font are, next to those Iteru measures with.
-fn breadth(font: &str) -> f64 {
+pub(crate) fn breadth(font: &str) -> f64 {
     match font.trim().to_lowercase().as_str() {
         "arial" | "helvetica" | "helvetica neue" | "liberation sans" | "arimo" | "segoe ui"
         | "roboto" | "trebuchet ms" | "aptos" => 1.0,
@@ -1815,6 +1815,47 @@ fn together(parts: Vec<Part>, name: Option<String>) -> Part {
         },
         area: (Point::new(frame.x, frame.y), (frame.w, frame.h)),
     }))
+}
+
+/// A drawing as a group of shapes, in points as it is. `letters` are the
+/// colours of text that stay whatever they stand on.
+pub(crate) fn drawn(
+    scene: &Scene,
+    theme: &Theme,
+    letters: &BTreeSet<Rgb>,
+    spec: GroupSpec,
+) -> Group {
+    let mut drawing = Drawing {
+        theme,
+        named: letters,
+        grounds: Vec::new(),
+        steps: 5_000_000,
+        zoom: 1.0,
+        // It was measured for this font.
+        squeeze: 1.0,
+        colors: &Palette::default(),
+    };
+    // What keeps the size of the whole where the drawing does not fill it.
+    let whole = Frame {
+        x: 0.0,
+        y: 0.0,
+        w: scene.width,
+        h: scene.height,
+    };
+    let clear = ShapeSpec {
+        fill: Some(Fill::None),
+        stroke: Stroke::None,
+        ..empty_spec()
+    };
+    let mut parts = vec![boxed("rect", clear, whole).part()];
+    drawing.members(&scene.items, None, &mut parts);
+    Group {
+        spec: GroupSpec {
+            elements: Parts(parts),
+            ..spec
+        },
+        area: (Point::ZERO, (scene.width, scene.height)),
+    }
 }
 
 impl Diagram {

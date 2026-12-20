@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::decode::{Cx, Decode, Defs, decode_map, shorten, suggest};
 use crate::format::{Decimal, Locale};
 use crate::model::{Floating, FontName, ParProps, Theme, storable};
+use crate::tree::TreeNode;
 use crate::values::{Color, HAlign, Length, Size, Width};
 use crate::{keyword, object};
 
@@ -19,7 +20,7 @@ pub const MAX_VALUES: usize = 20_000;
 /// The most characters of a title or of the name of a series or a label.
 const MAX_NAME: usize = 255;
 /// Larger numbers are no longer exact.
-const LARGEST: f64 = 1e15;
+pub(crate) const LARGEST: f64 = 1e15;
 /// The most characters of a description made from the numbers.
 pub(crate) const MAX_ALT: usize = 2000;
 
@@ -44,12 +45,44 @@ keyword! {
         Bubble = "bubble",
         /// A net with one corner for each label.
         Radar = "radar" | "spider",
+        /// Steps that lead from one total to the next.
+        Waterfall = "waterfall",
+        /// Stages that become fewer, the first at the top.
+        Funnel = "funnel",
+        /// How many of the values fall into each range.
+        Histogram = "histogram",
+        /// How the values of each label spread: the middle half as a box, and the ends.
+        BoxPlot = "box_plot" | "boxplot" | "box",
+        /// Columns from the largest to the smallest, with a line that adds them up.
+        Pareto = "pareto",
+        /// Parts that are made of parts, as rings: the first level inside.
+        Sunburst = "sunburst",
+        /// Parts that are made of parts, as rectangles.
+        Treemap = "treemap",
     }
 }
 
 impl ChartKind {
     fn round(self) -> bool {
         matches!(self, Self::Pie | Self::Donut)
+    }
+
+    /// Whether it is made of other forms: see [`crate::spread`].
+    pub(crate) fn is_made(self) -> bool {
+        matches!(
+            self,
+            Self::Waterfall | Self::Funnel | Self::Histogram | Self::BoxPlot | Self::Pareto
+        )
+    }
+
+    /// Whether it shows parts that are made of parts: see [`crate::tree`].
+    pub(crate) fn is_tree(self) -> bool {
+        matches!(self, Self::Sunburst | Self::Treemap)
+    }
+
+    /// Whether its bars lie, so that the labels stand at the side.
+    fn lies(self) -> bool {
+        matches!(self, Self::Bar | Self::Funnel)
     }
 
     fn by_points(self) -> bool {
@@ -231,7 +264,7 @@ impl ValueFormat {
 
     /// The number format of Word and Excel. `places` is used where none
     /// are given; without it numbers are written as they are.
-    fn code(&self, locale: &Locale, places: Option<u32>) -> String {
+    pub(crate) fn code(&self, locale: &Locale, places: Option<u32>) -> String {
         let digits = |n: u32| {
             if n == 0 {
                 String::from("#,##0")
@@ -288,7 +321,7 @@ impl ValueFormat {
     }
 
     /// A value as text, for the description.
-    fn shown(&self, v: f64, locale: &Locale) -> String {
+    pub(crate) fn shown(&self, v: f64, locale: &Locale) -> String {
         let Ok(d) = Decimal::from_f64(v) else {
             return v.to_string();
         };
@@ -563,6 +596,8 @@ object! {
         pub name: String,
         /// The numbers, one for each label; `null` where there is none. For dots and circles the second number of each.
         pub values: Vec<Option<f64>>,
+        /// For "box_plot", in place of `values`: one list of measured numbers for each label.
+        pub samples: Vec<Vec<Option<f64>>>,
         /// For "scatter" and "bubble": the dots, each as [x, y] or, for a bubble, [x, y, size].
         pub points: Vec<Vec<f64>>,
         /// For "scatter" and "bubble", in place of `points`: the first number of each dot, next to `values`.
@@ -615,7 +650,7 @@ object! {
 object! {
     /// A chart. It stays a chart in Word, with its numbers in it.
     pub struct Chart {
-        /// The form: "column", "bar", "line", "area", "pie", "donut", "scatter", "bubble" or "radar".
+        /// The form: "column", "bar", "line", "area", "pie", "donut", "scatter", "bubble", "radar", "waterfall", "funnel", "histogram", "box_plot", "pareto", "sunburst" or "treemap".
         pub kind: ChartKind,
         /// A title inside the chart. A caption is better given by a figure around it.
         pub title: Option<String>,
@@ -623,8 +658,10 @@ object! {
         pub labels: Labels,
         /// The same as `labels` as an array.
         pub categories: Option<Names>,
-        /// The numbers.
+        /// The numbers. All forms but "sunburst" and "treemap" have them.
         pub series: Vec<ChartSeries>,
+        /// For "sunburst" and "treemap": the parts, each with a `name` and a `value`, or with `children`.
+        pub tree: Vec<TreeNode>,
         /// Whether columns, bars, lines or areas of several series stand on each other.
         pub stacked: bool,
         /// The same in more words: "none", "stacked" or "percent" for shares of 100 percent.
@@ -645,7 +682,13 @@ object! {
         pub show_values: bool,
         /// How numbers are written: "number:1", "percent", "currency:EUR", or a number format of Excel.
         pub format: Option<ValueFormat>,
-        /// Colours for the series or slices, in their order.
+        /// For "waterfall": the labels that are totals. Their value can be `null`: it is worked out.
+        pub totals: Vec<String>,
+        /// For "histogram": how many ranges there are, 1 to 100.
+        pub bins: Option<u32>,
+        /// For "histogram": how wide each range is, in place of `bins`.
+        pub bin_width: Option<f64>,
+        /// Colours for the series or slices, in their order. In a waterfall those of what is added, what is taken away, and totals.
         pub colors: Vec<Color>,
         /// Whether lines are curved.
         pub smooth: bool,
@@ -679,7 +722,7 @@ object! {
         pub below: Option<Size>,
     }
     flatten(place: Floating)
-    required(series)
+    required()
 }
 
 /// Reads a `chart` element. As a block it also gives the properties of
@@ -701,6 +744,7 @@ pub(crate) fn decode_chart(
         return None;
     }
     let marks: usize = chart.series.iter().map(ChartSeries::len).sum();
+    let marks = marks.saturating_add(crate::tree::count(&chart.tree));
     if !cx.count_elements(marks.saturating_add(20)) {
         return None;
     }
@@ -709,7 +753,9 @@ pub(crate) fn decode_chart(
         return None;
     }
     // What the shared layer still finds wrong.
-    if let Err(e) = chart.build(&Theme::default(), None).check() {
+    if !chart.kind.is_tree()
+        && let Err(e) = chart.build(&Theme::default(), None).check()
+    {
         cx.error(format!("the chart cannot be drawn: {e}"), None);
         return None;
     }
@@ -718,12 +764,12 @@ pub(crate) fn decode_chart(
 }
 
 /// Reports a problem with a property.
-fn wrong(cx: &mut Cx, key: &str, message: impl Into<String>, hint: Option<&str>) {
+pub(crate) fn wrong(cx: &mut Cx, key: &str, message: impl Into<String>, hint: Option<&str>) {
     cx.key(key, |cx| cx.error(message, hint.map(str::to_owned)));
 }
 
 /// Checks a title or a name.
-fn check_name(cx: &mut Cx, text: &str) {
+pub(crate) fn check_name(cx: &mut Cx, text: &str) {
     if text.chars().count() > MAX_NAME || text.chars().any(char::is_control) || !storable(text) {
         cx.error(
             format!("this has at most {MAX_NAME} characters, on one line"),
@@ -749,6 +795,8 @@ impl ChartSeries {
             .max(self.x.len())
             .max(self.sizes.len())
             .max(self.colors.len())
+            .max(self.samples.iter().map(Vec::len).sum())
+            .max(self.samples.len())
     }
 }
 
@@ -786,7 +834,7 @@ impl MarkLabels {
                     ChartKind::Line | ChartKind::Scatter | ChartKind::Bubble => {
                         "use \"above\", \"below\", \"left\", \"right\" or \"center\""
                     }
-                    ChartKind::Area | ChartKind::Donut | ChartKind::Radar => "remove \"position\"",
+                    _ => "remove \"position\"",
                 }),
             );
         }
@@ -795,7 +843,7 @@ impl MarkLabels {
 
 impl ChartAxis {
     /// Checks an axis. `numbers` tells whether it has numbers on it.
-    fn check(&self, numbers: bool, lowest: Option<f64>, cx: &mut Cx) {
+    pub(crate) fn check(&self, numbers: bool, lowest: Option<f64>, cx: &mut Cx) {
         if let Some(t) = &self.title {
             cx.key("title", |cx| check_name(cx, t));
         }
@@ -879,7 +927,7 @@ fn ends(values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
 
 impl Chart {
     /// The names of the labels, if the chart has some.
-    fn names(&self) -> &[String] {
+    pub(crate) fn names(&self) -> &[String] {
         match (&self.categories, &self.labels) {
             (Some(Names(names)), _) | (None, Labels::Names(names)) => names,
             _ => &[],
@@ -895,8 +943,8 @@ impl Chart {
     }
 
     /// The axis of the values and the key it was given under.
-    fn values_on(&self) -> (Option<&ChartAxis>, &'static str) {
-        let (other, key) = if self.kind == ChartKind::Bar {
+    pub(crate) fn values_on(&self) -> (Option<&ChartAxis>, &'static str) {
+        let (other, key) = if self.kind.lies() {
             (&self.x_axis, "x_axis")
         } else {
             (&self.y_axis, "y_axis")
@@ -908,8 +956,8 @@ impl Chart {
     }
 
     /// The axis of the labels and the key it was given under.
-    fn labels_on(&self) -> (Option<&ChartAxis>, &'static str) {
-        let (other, key) = if self.kind == ChartKind::Bar {
+    pub(crate) fn labels_on(&self) -> (Option<&ChartAxis>, &'static str) {
+        let (other, key) = if self.kind.lies() {
             (&self.y_axis, "y_axis")
         } else {
             (&self.x_axis, "x_axis")
@@ -952,6 +1000,14 @@ impl Chart {
         let lines = matches!(kind, ChartKind::Line | ChartKind::Scatter)
             || self.series.iter().any(|s| s.kind == Some(ChartKind::Line));
         for (key, given, fits, whose) in [
+            ("totals", !self.totals.is_empty(), false, "a \"waterfall\""),
+            ("bins", self.bins.is_some(), false, "a \"histogram\""),
+            (
+                "bin_width",
+                self.bin_width.is_some(),
+                false,
+                "a \"histogram\"",
+            ),
             ("gap", self.gap.is_some(), column, "columns and bars"),
             (
                 "hole",
@@ -981,7 +1037,7 @@ impl Chart {
                 "lines",
             ),
         ] {
-            if given && !fits {
+            if given && !fits && !kind.is_made() && !kind.is_tree() {
                 wrong(
                     cx,
                     key,
@@ -1005,6 +1061,24 @@ impl Chart {
                 "a hole is a number of percent from 10 to 90",
                 None,
             );
+        }
+        if kind.is_tree() {
+            self.check_looks(cx);
+            self.check_tree(cx);
+            return;
+        }
+        if !self.tree.is_empty() {
+            wrong(
+                cx,
+                "tree",
+                "this belongs to a \"sunburst\" or a \"treemap\"",
+                Some("give the numbers in \"series\""),
+            );
+        }
+        if kind.is_made() {
+            self.check_looks(cx);
+            self.check_made(cx);
+            return;
         }
         if self.stacked && self.stacking == Some(Stacking::None) {
             wrong(
@@ -1032,6 +1106,71 @@ impl Chart {
                 Some("remove it"),
             );
         }
+        self.check_looks(cx);
+        self.check_series(cx);
+        self.check_axes(cx);
+        for (marks, kind, path) in [(&self.labels, kind, None)]
+            .into_iter()
+            .chain(
+                self.series
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| (&s.labels.0, self.kind_of(s), Some(i))),
+            )
+            .collect::<Vec<_>>()
+        {
+            if let Labels::Marks(m) = marks {
+                let stacked = self.stacks(kind);
+                let look = |cx: &mut Cx| cx.key("labels", |cx| m.check(kind, stacked, cx));
+                match path {
+                    None => look(cx),
+                    Some(i) => cx.key("series", |cx| cx.index(i, look)),
+                }
+            }
+        }
+    }
+
+    /// Checks one of the forms that are made of others.
+    fn check_made(&self, cx: &mut Cx) {
+        if self.too_many(cx) {
+            return;
+        }
+        if self.categories.is_some() && matches!(self.labels, Labels::Names(_)) {
+            wrong(
+                cx,
+                "categories",
+                "this is the same as \"labels\"",
+                Some("remove one of them"),
+            );
+            return;
+        }
+        let key = if self.categories.is_some() {
+            "categories"
+        } else {
+            "labels"
+        };
+        for (i, name) in self.names().iter().enumerate() {
+            cx.key(key, |cx| cx.index(i, |cx| check_name(cx, name)));
+        }
+        for (i, s) in self.series.iter().enumerate() {
+            cx.key("series", |cx| {
+                cx.index(i, |cx| {
+                    cx.key("name", |cx| check_name(cx, &s.name));
+                    let lists = s.samples.iter().flatten();
+                    for v in s.values.iter().chain(lists).flatten() {
+                        if v.abs() > LARGEST {
+                            check_number(cx, *v);
+                            return;
+                        }
+                    }
+                });
+            });
+        }
+        self.check_spread(cx);
+    }
+
+    /// Checks the size, the title and the description.
+    fn check_looks(&self, cx: &mut Cx) {
         if let Some(t) = &self.title {
             cx.key("title", |cx| check_name(cx, t));
         }
@@ -1075,31 +1214,10 @@ impl Chart {
                 );
             }
         }
-        self.check_series(cx);
-        self.check_axes(cx);
-        for (marks, kind, path) in [(&self.labels, kind, None)]
-            .into_iter()
-            .chain(
-                self.series
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| (&s.labels.0, self.kind_of(s), Some(i))),
-            )
-            .collect::<Vec<_>>()
-        {
-            if let Labels::Marks(m) = marks {
-                let stacked = self.stacks(kind);
-                let look = |cx: &mut Cx| cx.key("labels", |cx| m.check(kind, stacked, cx));
-                match path {
-                    None => look(cx),
-                    Some(i) => cx.key("series", |cx| cx.index(i, look)),
-                }
-            }
-        }
     }
 
-    fn check_series(&mut self, cx: &mut Cx) {
-        let kind = self.kind;
+    /// Reports a chart without series, or with more than fits.
+    fn too_many(&self, cx: &mut Cx) -> bool {
         let total: usize = self.series.iter().map(ChartSeries::len).sum();
         if self.series.is_empty() {
             wrong(
@@ -1108,7 +1226,7 @@ impl Chart {
                 "a chart needs at least one series of numbers",
                 None,
             );
-            return;
+            return true;
         }
         if self.series.len() > drawn::MAX_SERIES
             || total > MAX_VALUES
@@ -1125,6 +1243,14 @@ impl Chart {
                 ),
                 Some("show less at once, or put the numbers into a table"),
             );
+            return true;
+        }
+        false
+    }
+
+    fn check_series(&mut self, cx: &mut Cx) {
+        let kind = self.kind;
+        if self.too_many(cx) {
             return;
         }
         if self.categories.is_some() && matches!(self.labels, Labels::Names(_)) {
@@ -1255,6 +1381,7 @@ impl Chart {
                         s.take_points(kind, cx);
                     } else {
                         for (key, given) in [
+                            ("samples", !s.samples.is_empty()),
                             ("points", !s.points.is_empty()),
                             ("x", !s.x.is_empty()),
                             ("sizes", !s.sizes.is_empty()),
@@ -1317,29 +1444,22 @@ impl Chart {
         }
     }
 
-    fn check_axes(&self, cx: &mut Cx) {
+    /// Reports an axis that is given twice.
+    pub(crate) fn check_twice(&self, cx: &mut Cx) {
         for (key, one, other) in [
             (
-                if self.kind == ChartKind::Bar {
-                    "x_axis"
-                } else {
-                    "y_axis"
-                },
+                if self.kind.lies() { "x_axis" } else { "y_axis" },
                 &self.value_axis,
-                if self.kind == ChartKind::Bar {
+                if self.kind.lies() {
                     &self.x_axis
                 } else {
                     &self.y_axis
                 },
             ),
             (
-                if self.kind == ChartKind::Bar {
-                    "y_axis"
-                } else {
-                    "x_axis"
-                },
+                if self.kind.lies() { "y_axis" } else { "x_axis" },
                 &self.label_axis,
-                if self.kind == ChartKind::Bar {
+                if self.kind.lies() {
                     &self.y_axis
                 } else {
                     &self.x_axis
@@ -1355,6 +1475,10 @@ impl Chart {
                 );
             }
         }
+    }
+
+    fn check_axes(&self, cx: &mut Cx) {
+        self.check_twice(cx);
         if self.kind.round() {
             for (key, axis) in [
                 ("value_axis", &self.value_axis),
@@ -1399,7 +1523,7 @@ impl Chart {
     }
 
     /// An axis for the file.
-    fn axis(
+    pub(crate) fn axis(
         given: Option<&ChartAxis>,
         grid: bool,
         line: bool,
@@ -1454,7 +1578,7 @@ impl Chart {
     ) -> Result<(String, Vec<u8>), String> {
         let chart = self.build(theme, lang);
         let (mut xml, workbook) = chart.to_parts(data).map_err(|e| e.to_string())?;
-        if self.kind == ChartKind::Bar && chart.category_axis.reversed {
+        if self.kind.lies() && chart.category_axis.reversed {
             // The names run from top to bottom. The axis of the values
             // stays below: at the last name, not at the first.
             const FIRST: &str = "<c:crosses val=\"autoZero\"/>";
@@ -1472,6 +1596,9 @@ impl Chart {
     /// `lang`.
     pub(crate) fn build(&self, theme: &Theme, lang: Option<&str>) -> drawn::Chart {
         let locale = crate::data::locale_of_lang(lang.unwrap_or("en"));
+        if self.kind.is_made() {
+            return self.build_spread(theme, lang, &locale);
+        }
         let plain = ValueFormat::Number(None);
         let kind = self.kind;
         let stacking = self.stacking();
@@ -1489,7 +1616,16 @@ impl Chart {
             .unwrap_or(0);
         let markers = self.markers.unwrap_or(longest <= 12);
         let form = |k: ChartKind| match k {
-            ChartKind::Column | ChartKind::Bar => drawn::PlotKind::Bar {
+            // Those that are made of others do not come here.
+            ChartKind::Sunburst
+            | ChartKind::Treemap
+            | ChartKind::Waterfall
+            | ChartKind::Funnel
+            | ChartKind::Histogram
+            | ChartKind::BoxPlot
+            | ChartKind::Pareto
+            | ChartKind::Column
+            | ChartKind::Bar => drawn::PlotKind::Bar {
                 horizontal: k == ChartKind::Bar,
                 grouping: grouping(k),
                 gap_width: self.gap.unwrap_or(60.0).clamp(0.0, 500.0).round() as u16,
@@ -1528,22 +1664,7 @@ impl Chart {
             let whole = s.color.filter(|_| !kind.round());
             match own.or(whole).filter(|c| *c != Color::Auto) {
                 Some(c) => rgb(c, theme),
-                None => {
-                    let c = &style.palette[at % style.palette.len()];
-                    c.resolve(|slot| {
-                        use ink::SchemeColor as S;
-                        let place = match slot {
-                            S::Accent(n) => 3 + n.clamp(1, 6),
-                            S::Lt1 | S::Bg1 => 1,
-                            S::Dk2 | S::Tx2 => 2,
-                            S::Lt2 | S::Bg2 => 3,
-                            S::Hlink => 10,
-                            S::FolHlink => 11,
-                            _ => 0,
-                        };
-                        rgb(Color::Theme(place), theme)
-                    })
-                }
+                None => crate::tree::on_paper(&style.palette[at % style.palette.len()], theme),
             }
         };
 
@@ -1772,7 +1893,7 @@ impl Chart {
     }
 
     /// The look of the text, the lines and the marks.
-    fn style(&self, lang: Option<&str>) -> drawn::ChartStyle {
+    pub(crate) fn style(&self, lang: Option<&str>) -> drawn::ChartStyle {
         let mut style = drawn::ChartStyle::default();
         let size = (self.size.map_or(9.0, |s| s.0.0) * 100.0).round() as i32;
         style.text.size = Some(size);
@@ -1809,7 +1930,12 @@ impl Chart {
             _ => default,
         };
         let w = side(self.width, avail).clamp(36.0, 1584.0);
-        let h = side(self.height, Length::mm(60.0).0).clamp(36.0, most.clamp(36.0, 1584.0));
+        // Rings need the height; their names stand along the rays.
+        let usual = match self.kind {
+            ChartKind::Sunburst => 100.0,
+            _ => 60.0,
+        };
+        let h = side(self.height, Length::mm(usual).0).clamp(36.0, most.clamp(36.0, 1584.0));
         (w, h)
     }
 
@@ -1821,10 +1947,21 @@ impl Chart {
         }
         let locale = crate::data::locale_of_lang(lang.unwrap_or("en"));
         let plain = ValueFormat::Number(None);
+        if let Some(told) = self.told(&locale) {
+            return told.description(lang);
+        }
         let mut out = String::new();
         if let Some(t) = self.title.as_ref().filter(|t| !t.trim().is_empty()) {
             out.push_str(t.trim());
             out.push_str(". ");
+        }
+        if self.kind.is_tree() {
+            out.push_str(&self.told_tree(&locale));
+            return out.chars().take(MAX_ALT).collect();
+        }
+        if self.kind == ChartKind::BoxPlot {
+            out.push_str(&self.told_boxes(&locale));
+            return out.chars().take(MAX_ALT).collect();
         }
         for s in &self.series {
             let format = match s.axis {
@@ -1962,7 +2099,7 @@ fn places_of(v: f64) -> u32 {
 
 /// The decimal places that show all of some numbers: two at most, or where
 /// all are below one four, and more if the smallest would look like zero.
-fn places_for(values: impl Iterator<Item = f64> + Clone) -> u32 {
+pub(crate) fn places_for(values: impl Iterator<Item = f64> + Clone) -> u32 {
     let most = if values.clone().any(|v| v.abs() >= 1.0) {
         2
     } else {

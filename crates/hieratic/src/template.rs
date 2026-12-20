@@ -903,7 +903,7 @@ fn declare(root: &mut Element, what: &str) -> Result<(), String> {
 }
 
 /// Reads the colours and fonts of a theme.
-fn theme_model(theme: &Element) -> Theme {
+pub(crate) fn theme_model(theme: &Element) -> Theme {
     let mut out = Theme::default();
     let Some(elements) = theme.child("a:themeElements") else {
         return out;

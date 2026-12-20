@@ -761,7 +761,7 @@ workbook.
 
 | Property | Meaning |
 | --- | --- |
-| `kind` | `"column"`, `"bar"` (lying, good for long names; the first stands at the top), `"line"`, `"area"`, `"pie"`, `"donut"`, `"scatter"`, `"bubble"` or `"radar"`. |
+| `kind` | `"column"`, `"bar"` (lying, good for long names; the first stands at the top), `"line"`, `"area"`, `"pie"`, `"donut"`, `"scatter"`, `"bubble"` or `"radar"`; and `"waterfall"`, `"funnel"`, `"histogram"`, `"box_plot"` and `"pareto"`, see [below](#waterfalls-funnels-histograms-box-plots-and-pareto-charts), and `"sunburst"` and `"treemap"`, see [further below](#sunbursts-and-treemaps). |
 | `labels` | What the numbers belong to. `categories` says the same. |
 | `series` | The numbers: each with a `name` and `values`, one for each label, `null` where there is none. See below. |
 | `stacked`, `stacking` | `"stacked": true` puts columns, bars, areas or lines on each other; `"stacking": "percent"` shows them as shares of 100 percent. |
@@ -774,7 +774,7 @@ workbook.
 | `font`, `size`, `color` | The look of the text; by default the font of the theme at 9pt. |
 | `smooth`, `markers`, `lines` | Curved lines; marks at the points; for `"scatter"` a line that joins the dots. |
 | `gap`, `hole`, `filled` | The gap between columns or bars (0 to 500 percent of their width); the hole of a ring (10 to 90 percent); a filled radar chart. |
-| `width`, `height` | All the width there is and 6cm by default. A share such as `"50%"` is one of the width. |
+| `width`, `height` | All the width there is and 6cm (a sunburst: 10cm) by default. A share such as `"50%"` is one of the width. |
 | `alt` | A description for those who cannot see the chart. Without one, its title and numbers are the description, up to 2000 characters. |
 | `align`, `above`, `below` | As for a picture that is a block. |
 | `wrap`, `x`, `y` and so on | A chart can float like a [picture](#pictures). |
@@ -802,6 +802,69 @@ percent sign are placed as the language of the document has them.
 
 A chart can also stand in a header, a footer, a note, a cell and a text box. A chart holds up to 255 series, 4000 labels and 20 000
 values; each value counts as an element of the document.
+
+#### Waterfalls, funnels, histograms, box plots and Pareto charts
+
+These show one series. They are made of columns, bars and lines, some of them
+without a colour, so that every program shows them, and "Edit data" opens the
+numbers as you gave them: formulas work out the rest, and the chart follows
+when a number is changed.
+
+```json
+{
+  "type": "chart",
+  "kind": "waterfall",
+  "labels": ["Revenue", "Material", "Wages", "Profit"],
+  "series": [{ "name": "Million €", "values": [48.6, -20.9, -14.6, null] }],
+  "totals": ["Revenue", "Profit"]
+}
+```
+
+| `kind` | What it shows |
+| --- | --- |
+| `"waterfall"` | Steps from one sum to the next: what is added and what is taken away. The labels named in `totals` are sums and stand on the axis; a `null` there is worked out, and a sum that does not fit the steps before it gives a warning. `colors` names up to three colours: for what is added, for what is taken away, and for sums. |
+| `"funnel"` | Stages that become fewer, centred under each other. `"labels": {"percent": true}` writes shares of the first stage in place of the numbers. |
+| `"histogram"` | How many of the `values` fall into each range; it has no labels. `bin_width` says how wide a range is, or `bins` how many there are; by default both are chosen so that the limits are round numbers. A value on a limit belongs to the range above it. |
+| `"box_plot"` | How values spread. The series has `samples`, a list of values for each label. The box is the middle half, parted at the median; the whiskers reach to the last value within one and a half heights of the box, and dots show what lies beyond. |
+| `"pareto"` | Columns from the largest to the smallest, whichever order you give, and a line of the share they make up together, read from `y2_axis`. |
+
+#### Sunbursts and treemaps
+
+These show parts that are made of parts: a `"sunburst"` as rings, the parts of
+the first level inside, a `"treemap"` as rectangles in a rectangle. The size of
+each is its share.
+
+```json
+{
+  "type": "chart",
+  "kind": "treemap",
+  "title": "Revenue",
+  "tree": [
+    { "name": "Europe", "children": [
+      { "name": "France", "value": 14 },
+      { "name": "Spain", "value": 6 } ] },
+    { "name": "Asia", "value": 24, "color": "#f2c14e" }
+  ]
+}
+```
+
+| Property of a part | Meaning |
+| --- | --- |
+| `name` | What it is called. Parts beside each other have different names. |
+| `value` | How large it is, above zero. A part with `children` is as large as these are together and needs none. |
+| `children` | The parts it is made of, up to 8 levels deep and 500 parts in all. |
+| `color` | Its colour. The parts below it follow, paler in a sunburst. Without one each part of the first level takes the next colour of `colors` or of the theme. |
+
+- The largest part comes first, whatever order you give, as Word sorts them too.
+- The labels hold the names; `"show_values": true` or `"labels": {"value": true}`
+  adds the values, and `"labels": false` leaves all out. A name that finds no room
+  is left out, and a warning says so.
+- Word writes the numbers by a format of the chart; a format with decimal places
+  would be read differently by computers of other languages, so it gives a
+  warning.
+- Word has known these kinds since 2016. For other programs the same picture
+  stands in the file as a group of shapes. A change in "Edit data" of Word does
+  not reach that copy.
 
 ### Diagrams
 
@@ -1995,10 +2058,40 @@ A change of the `title` or the `alt` alone leaves the numbers and the workbook
 as they are. Labels on several levels stay if `labels` is left out; new ones
 stand on one level.
 
-Refused are new numbers for charts from a pivot table, with error bars or
-labels that read cells of their workbook, and for forms of dots mixed with
-others; charts in headers and footers; the newer kinds (waterfall, map, treemap
-and so on); a chart with more than 200,000 labels and numbers in all; and a
+A chart in a header or a footer is named with `in`, as a
+[picture](#other-pictures) is; one in a note by its title, its alternative text
+or its name. In a chart of dots and columns each series takes `points` or
+`values`, whichever its form needs.
+
+Where error bars or labels hold values of their own, the new numbers need new
+ones, or they go, with a warning. A series can have:
+
+| Property | Meaning |
+| --- | --- |
+| `errors` | How far the error bars reach from each value: a list for both sides, or `{"plus": […], "minus": […]}`; `null` takes them out. A series that had none gets some. |
+| `x_errors` | The same for the bars that lie, where the marks are dots. |
+| `label_texts` | The texts of labels that stand in cells of the workbook, `null` for a mark without one. |
+
+A chart that took its numbers from a pivot table has numbers of its own
+afterwards.
+
+Waterfalls, funnels, histograms, Pareto charts, box plots, sunbursts, treemaps
+and maps, whether Word made them or Hieratic, take:
+
+| Property | Meaning |
+| --- | --- |
+| `labels`, `series` | As above, in one series. A histogram has no labels. A label that stays keeps its colour, wherever it stands now. |
+| `samples` | In the series of a box plot, in place of `values`: a list of numbers for each label. A box plot of Word takes several series. One that Hieratic made does not keep the numbers it was made from, so they are always given. |
+| `totals` | The labels of a waterfall that are sums. Without it those that were stay; `[]` for none. |
+| `tree` | All parts of a [sunburst or a treemap](#sunbursts-and-treemaps) anew. Parts that stay keep their colour. |
+
+A Pareto chart or a histogram that Hieratic made is changed like the columns it
+is made of. Word finds places on a map that it does not know yet on the web,
+when the file is opened; Hieratic itself never asks the web and says so in a
+warning. The picture that stands beside each of these charts for other programs
+is drawn anew: for a map it is a chart of bars.
+
+Refused are a chart with more than 200,000 labels and numbers in all, and a
 chart in a content control that is locked against changes.
 
 A chart and a diagram (SmartArt) can also hold placeholders such as

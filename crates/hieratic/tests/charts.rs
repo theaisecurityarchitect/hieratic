@@ -682,3 +682,189 @@ fn charts_stand_in_headers_notes_and_boxes() {
         .filter(|(n, _)| n.starts_with("word/charts/chart"));
     assert_eq!(charts.count(), 3);
 }
+
+fn document_text(p: &Package) -> String {
+    String::from_utf8(p.parts["word/document.xml"].clone()).unwrap()
+}
+
+/// The only workbook of a file with one chart, as text of its sheet.
+fn sheet(p: &Package) -> String {
+    let (_, book) = p
+        .parts
+        .iter()
+        .find(|(name, _)| name.ends_with(".xlsx"))
+        .expect("a workbook");
+    let parts = read(book, ZipLimits::default()).unwrap();
+    let sheet = parts
+        .iter()
+        .find(|part| part.name == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    String::from_utf8(sheet.data.clone()).unwrap()
+}
+
+#[test]
+fn a_waterfall_leads_from_sum_to_sum() {
+    let p = chart(
+        r#""kind": "waterfall", "labels": ["Umsatz", "Material", "Gewinn"],
+           "series": [{"name": "Mio.", "values": [48.6, -20.9, null]}],
+           "totals": ["Umsatz", "Gewinn"]"#,
+    );
+    // What the label says is worked out, and the workbook works it out too.
+    assert!(xml(&p).contains("27,7"), "{}", xml(&p));
+    assert!(sheet(&p).contains("<f>"), "{}", sheet(&p));
+    assert!(document_text(&p).contains("Gewinn 27,7"));
+}
+
+#[test]
+fn values_are_counted_in_ranges() {
+    let p = chart(
+        r#""kind": "histogram", "bin_width": 10, "series": [{"values": [1, 9, 10, 15, 19, 30]}]"#,
+    );
+    let x = xml(&p);
+    for name in ["0\u{2013}9", "10\u{2013}19", "20\u{2013}29", "30\u{2013}39"] {
+        assert!(x.contains(&format!("<c:v>{name}</c:v>")), "{name} in {x}");
+    }
+    let counted: Vec<String> = p
+        .xml("word/charts/chart1.xml")
+        .descendants("c:val")
+        .iter()
+        .flat_map(|v| v.descendants("c:v"))
+        .map(|v| v.text())
+        .collect();
+    assert_eq!(counted, ["2", "3", "0", "1"]);
+}
+
+#[test]
+fn a_pareto_chart_sorts_and_adds_up() {
+    let p = chart(
+        r#""kind": "pareto", "labels": ["a", "b", "c"],
+           "series": [{"name": "Fehler", "values": [10, 60, 30]}]"#,
+    );
+    let x = p.xml("word/charts/chart1.xml");
+    let values: Vec<String> = x
+        .descendants("c:val")
+        .iter()
+        .flat_map(|v| v.descendants("c:v"))
+        .map(|v| v.text())
+        .collect();
+    assert_eq!(values, ["60", "30", "10", "0.6", "0.9", "1"]);
+    // Word measures columns by the other axis if theirs is taken away.
+    let first = &x.descendants("c:valAx")[0];
+    assert_eq!(first.descendants("c:delete")[0].attr("val"), Some("0"));
+    assert!(sheet(&p).contains("SUM("));
+}
+
+#[test]
+fn boxes_and_funnels_are_described() {
+    let p = chart(
+        r#""kind": "box_plot", "labels": ["A"],
+           "series": [{"name": "Zeit", "samples": [[1, 2, 3, 4, 5, 60]]}]"#,
+    );
+    let text = document_text(&p);
+    assert!(
+        text.contains("Zeit. A: Median 3,5 (1,8 \u{2013} 18,8; 1 \u{2013} 18,8)."),
+        "{text}"
+    );
+    let p = chart(r#""kind": "funnel", "labels": ["A", "B"], "series": [{"values": [200, 50]}]"#);
+    assert!(document_text(&p).contains("B 50"));
+}
+
+#[test]
+fn what_such_a_chart_cannot_show_is_named() {
+    refused(
+        r#""kind": "waterfall", "labels": ["a", "b"], "series": [{"values": [1, null]}]"#,
+        "this step has no value",
+    );
+    refused(
+        r#""kind": "waterfall", "labels": ["alpha"], "series": [{"values": [1]}], "totals": ["alpa"]"#,
+        "did you mean \"alpha\"?",
+    );
+    refused(
+        r#""kind": "funnel", "labels": ["a", "b"], "series": [{"values": [1, -1]}]"#,
+        "below zero",
+    );
+    refused(
+        r#""kind": "pareto", "labels": ["a"], "series": [{"values": [1]}, {"values": [1]}]"#,
+        "shows one series",
+    );
+    refused(
+        r#""kind": "histogram", "labels": ["a"], "series": [{"values": [1, 2]}]"#,
+        "a histogram does not use this",
+    );
+    refused(
+        r#""kind": "histogram", "bin_width": 0.000001, "series": [{"values": [1, 2000]}]"#,
+        "bin_width",
+    );
+    refused(
+        r#""kind": "box_plot", "labels": ["a"], "series": [{"values": [1]}]"#,
+        "a box plot does not use this",
+    );
+}
+
+const PARTS: &str = r##""tree": [
+    {"name": "Europa", "children": [
+        {"name": "Spanien", "value": 6}, {"name": "Frankreich", "value": 14}]},
+    {"name": "Asien", "value": 24, "color": "#f2c14e"}]"##;
+
+#[test]
+fn parts_of_parts_are_drawn_twice() {
+    for (kind, layout) in [("sunburst", "sunburst"), ("treemap", "treemap")] {
+        let p = chart(&format!(r#""kind": "{kind}", "title": "Umsatz", {PARTS}"#));
+        let name = "word/charts/chartEx1.xml";
+        let x = p.xml(name);
+        assert_eq!(x.descendants("cx:series")[0].attr("layoutId"), Some(layout));
+        // The largest comes first, and each row is one part that has none.
+        let sizes: Vec<String> = x
+            .descendants("cx:numDim")
+            .iter()
+            .flat_map(|d| d.descendants("cx:pt"))
+            .map(|v| v.text())
+            .collect();
+        assert_eq!(sizes, ["24", "14", "6"]);
+        assert!(sheet(&p).contains("<v>24</v>"));
+        let text = document_text(&p);
+        assert!(text.contains("Asien 24"), "{text}");
+        assert!(text.contains("Europa 20 (Spanien 6; Frankreich 14)"));
+        // Programs that do not know the kind draw shapes.
+        let d = p.xml("word/document.xml");
+        assert_eq!(d.descendants("mc:Choice")[0].attr("Requires"), Some("cx1"));
+        let drawn = &d.descendants("mc:Fallback")[0];
+        let written: String = drawn.descendants("w:t").iter().map(|t| t.text()).collect();
+        for name in ["Umsatz", "Asien", "Frankreich", "Spanien"] {
+            assert!(written.contains(name), "{name} in {written}");
+        }
+    }
+}
+
+#[test]
+fn mistakes_in_parts_are_named() {
+    let tree = |parts: &str| format!(r#""kind": "treemap", "tree": [{parts}]"#);
+    for (parts, says) in [
+        ("", "needs its parts"),
+        (r#"{"name": "a"}"#, "the part has no size"),
+        (r#"{"name": "a", "value": 0}"#, "a number above zero"),
+        (r#"{"name": " ", "value": 1}"#, "has no name"),
+        (
+            r#"{"name": "a", "value": 1}, {"name": "a", "value": 2}"#,
+            "the same name",
+        ),
+        (
+            r#"{"name": "a", "value": 5, "children": [{"name": "b", "value": 4}]}"#,
+            "add up to 4",
+        ),
+    ] {
+        refused(&tree(parts), says);
+    }
+    let deep = (0..9).fold(r#"{"name": "x", "value": 1}"#.to_owned(), |inner, _| {
+        format!(r#"{{"name": "x", "children": [{inner}]}}"#)
+    });
+    refused(&tree(&deep), "more than 8 levels");
+    let many: Vec<String> = (0..501)
+        .map(|i| format!(r#"{{"name": "n{i}", "value": 1}}"#))
+        .collect();
+    refused(&tree(&many.join(",")), "at most 500 parts");
+    refused(
+        &format!(r#""kind": "sunburst", "stacked": true, {PARTS}"#),
+        "a sunburst does not use this",
+    );
+}

@@ -260,10 +260,14 @@ pub struct Body<'a> {
     pub media: Vec<Media>,
     /// The charts, each with the workbook that holds its numbers.
     pub charts: Vec<(String, Vec<u8>)>,
+    /// The sunbursts and treemaps, with all that belongs to them.
+    pub trees: kheru_ooxml::opc::Package,
     /// Whether a header or a footer is being written.
     in_extra: bool,
     /// Why a chart could not be written.
     pub chart_fault: Option<String>,
+    /// What the sunbursts and treemaps hold, and the names of their parts.
+    tree_parts: Vec<(String, String)>,
     /// Where a picture is in `media`: by the place of its bytes in
     /// memory, which is quick, and by the bytes themselves.
     /// The room of the section being written.
@@ -694,6 +698,8 @@ impl<'a> Body<'a> {
             charts: Vec::new(),
             in_extra: false,
             chart_fault: None,
+            trees: kheru_ooxml::opc::Package::new(),
+            tree_parts: Vec::new(),
             comments: Vec::new(),
             section: section_room(&doc.page),
             no_gap: false,
@@ -3288,6 +3294,9 @@ impl<'a> Body<'a> {
     /// Writes a chart: in the line, or floating with text around it.
     fn chart(&mut self, x: &mut Xml, rels: &mut Rels, c: &crate::chart::Chart) {
         use kheru_ooxml::chart::GRAPHIC_URI;
+        if c.kind.is_tree() {
+            return self.tree(x, rels, c);
+        }
         let lang = self.doc.props.lang.as_ref().map(|l| l.0.as_str());
         let (xml, data) = match c.write(&self.doc.theme, lang, "rId1") {
             Ok(parts) => parts,
@@ -3339,6 +3348,85 @@ impl<'a> Body<'a> {
         x.empty("c:chart", &[("xmlns:c", GRAPHIC_URI), ("r:id", &part)]);
         x.close("a:graphicData").close("a:graphic");
         drawing_end(x, outer, false);
+    }
+
+    /// Writes a sunburst or a treemap, and the same picture for programs that
+    /// do not know them.
+    fn tree(&mut self, x: &mut Xml, rels: &mut Rels, c: &crate::chart::Chart) {
+        use kheru_ooxml::chartex;
+        let lang = self.doc.props.lang.as_ref().map(|l| l.0.as_str());
+        let template = self.doc.template().and_then(|t| t.styles.as_ref());
+        let (_, _, font) = self.styles.letters("Normal", template);
+        let font = font.or_else(|| self.doc.theme.body_font.as_ref().map(|f| f.0.clone()));
+        let font = font.as_deref().unwrap_or("Calibri");
+        let room = self.room(&c.place);
+        let (w, h) = c.extent(room.width, room.height);
+        let kept = &self.doc.derived.kept;
+        let drawn = c.draw_tree(&self.doc.theme, lang, (w, h), font, kept);
+        // The same chart is stored once, as for other charts.
+        let made = drawn.chart.to_xml("rId1").and_then(|xml| {
+            let known = self.tree_parts.iter().find(|(x, _)| *x == xml);
+            if let Some((_, name)) = known.filter(|_| self.in_extra) {
+                return Ok(name.clone());
+            }
+            let before: usize = self.trees.parts().map(|(_, p)| p.data.len()).sum();
+            let name = drawn.chart.add_to(&mut self.trees, "/word")?;
+            let after: usize = self.trees.parts().map(|(_, p)| p.data.len()).sum();
+            self.stored_bytes = self.stored_bytes.saturating_add(after - before);
+            self.too_large |= self.stored_bytes > self.max_bytes;
+            self.tree_parts.push((xml, name.clone()));
+            Ok(name)
+        });
+        let part = match made {
+            Ok(name) => name,
+            Err(e) => {
+                self.chart_fault
+                    .get_or_insert_with(|| format!("a chart cannot be written: {e}"));
+                return;
+            }
+        };
+        let part = rels.add(chartex::REL, part.trim_start_matches("/word/"), false);
+        let emu = |pt: f64| (pt * 12700.0).round() as i64;
+        let id = self.id().to_string();
+        let alt = c.description(lang);
+        let outer = drawing_start(
+            x,
+            &c.place,
+            &Frame {
+                id: &id,
+                name: &format!("Chart {id}"),
+                alt: &alt,
+                decorative: false,
+                link: None,
+                size: (emu(w), emu(h)),
+                room: ("0", "0"),
+                keeps_shape: false,
+                needs: Some("cx1"),
+                hull: None,
+            },
+        );
+        x.open("a:graphic", &[("xmlns:a", A)]);
+        x.open("a:graphicData", &[("uri", chartex::NS_CX)]);
+        x.empty("cx:chart", &[("xmlns:cx", chartex::NS_CX), ("r:id", &part)]);
+        x.close("a:graphicData").close("a:graphic");
+        x.close(outer).close("w:drawing").close("mc:Choice");
+        x.open("mc:Fallback", &[]);
+        let spec = crate::shape::GroupSpec {
+            alt: Some(alt),
+            name: Some(format!("Chart {id}")),
+            place: c.place.clone(),
+            ..Default::default()
+        };
+        let group = crate::diagram::drawn(&drawn.scene, &self.doc.theme, &drawn.letters, spec);
+        let mut inner = Xml::fragment();
+        self.group(&mut inner, rels, &group);
+        // It stands in the run that is open.
+        let inner = inner.finish();
+        let inner = inner.strip_prefix("<w:r>").unwrap_or(&inner);
+        x.raw(inner.strip_suffix("</w:r>").unwrap_or(inner));
+        x.close("mc:Fallback")
+            .close("mc:AlternateContent")
+            .close("w:r");
     }
 
     /// Writes an equation. Returns whether it ends in a table: an equation
@@ -4763,7 +4851,12 @@ fn drawing_start(x: &mut Xml, place: &crate::model::Floating, f: &Frame) -> &'st
     x.open("w:r", &[]);
     if let Some(needs) = f.needs {
         x.open("mc:AlternateContent", &[]);
-        x.open("mc:Choice", &[("Requires", needs)]);
+        if needs == "cx1" {
+            let known = kheru_ooxml::chartex::NS_NEEDED;
+            x.open("mc:Choice", &[("xmlns:cx1", known), ("Requires", needs)]);
+        } else {
+            x.open("mc:Choice", &[("Requires", needs)]);
+        }
     }
     x.open("w:drawing", &[]);
     if floats {

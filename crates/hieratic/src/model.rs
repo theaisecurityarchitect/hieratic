@@ -6862,6 +6862,8 @@ pub struct Derived {
     pub pieces: Vec<(usize, crate::template::Room)>,
     /// The data that controls are bound to.
     pub store: Option<std::sync::Arc<crate::control::Store>>,
+    /// For a chart of a file that is drawn anew: the colours its parts have.
+    pub(crate) kept: crate::tree::Kept,
     /// What the document says without any effect.
     pub warnings: Vec<crate::decode::Problem>,
 }
@@ -7036,6 +7038,8 @@ const CHANGE_KEYS: &[&str] = &[
     "labels",
     "categories",
     "series",
+    "tree",
+    "totals",
     "title",
 ];
 
@@ -7213,9 +7217,55 @@ fn chart_list<T>(
     (out.len() == items.len()).then_some(out)
 }
 
+/// How far error bars reach: a list for both sides, one for each side, or
+/// `null` for none.
+fn chart_reach(v: &Value, cx: &mut Cx) -> Option<crate::charting::Reach> {
+    let list = |v: &Value, cx: &mut Cx| {
+        let what = "a list of numbers";
+        chart_list(v, what, MAX_CHART_LABELS, cx, &mut |v, cx| {
+            let n = chart_number(v, cx)?;
+            if n.is_some_and(|n| n < 0.0) {
+                cx.error("an error bar has a length from zero on", None);
+                return None;
+            }
+            Some(n)
+        })
+    };
+    match v {
+        Value::Null => Some(Default::default()),
+        Value::Array(_) => list(v, cx).map(|l| (l.clone(), l)),
+        Value::Object(map)
+            if !map.is_empty() && map.keys().all(|k| k == "plus" || k == "minus") =>
+        {
+            let mut side = |key: &str| match map.get(key) {
+                Some(v) => cx.key(key, |cx| list(v, cx)),
+                None => Some(Vec::new()),
+            };
+            side("plus").zip(side("minus"))
+        }
+        _ => {
+            cx.expected(
+                "a list of numbers, {\"plus\": [1, 2], \"minus\": [1, 3]}, or null for no error bars",
+                v,
+            );
+            None
+        }
+    }
+}
+
 /// The numbers of one series of a chart of the file.
 fn chart_series(v: &Value, cx: &mut Cx) -> Option<crate::charting::Series> {
-    const KEYS: &[&str] = &["name", "values", "points", "x", "sizes"];
+    const KEYS: &[&str] = &[
+        "name",
+        "values",
+        "points",
+        "x",
+        "sizes",
+        "errors",
+        "x_errors",
+        "label_texts",
+        "samples",
+    ];
     let map = match v {
         // Only numbers: the values of a series that keeps its name.
         Value::Array(_) => {
@@ -7260,6 +7310,13 @@ fn chart_series(v: &Value, cx: &mut Cx) -> Option<crate::charting::Series> {
                     cx.error(format!("\"{key}\" does not go with \"points\""), None);
                 });
             }
+        }
+    } else if map.contains_key("samples") {
+        if map.contains_key("values") {
+            sound = false;
+            cx.key("values", |cx| {
+                cx.error("\"values\" does not go with \"samples\"", None);
+            });
         }
     } else if !map.contains_key("values") {
         sound = false;
@@ -7307,6 +7364,42 @@ fn chart_series(v: &Value, cx: &mut Cx) -> Option<crate::charting::Series> {
             out.sizes.extend(p.get(2));
         }
     }
+    for (key, reach) in [("errors", &mut out.errors), ("x_errors", &mut out.x_errors)] {
+        if let Some(v) = map.get(key) {
+            *reach = cx.key(key, |cx| chart_reach(v, cx));
+            sound &= reach.is_some();
+        }
+    }
+    if let Some(v) = map.get("label_texts") {
+        out.label_texts = cx.key("label_texts", |cx| {
+            chart_list(
+                v,
+                "a list of texts",
+                MAX_CHART_LABELS,
+                cx,
+                &mut |v, cx| match v {
+                    Value::Null => Some(None),
+                    v => chart_text(v, "a text, or null for no label", cx).map(Some),
+                },
+            )
+        });
+        sound &= out.label_texts.is_some();
+    }
+    if let Some(v) = map.get("samples") {
+        let what = "a list for each label: [[1, 2, 3], [4, 5]]";
+        out.samples = cx.key("samples", |cx| {
+            chart_list(v, what, MAX_CHART_LABELS, cx, &mut |v, cx| {
+                chart_list(
+                    v,
+                    "a list of numbers",
+                    MAX_CHART_LABELS,
+                    cx,
+                    &mut chart_number,
+                )
+            })
+        });
+        sound &= out.samples.is_some();
+    }
     sound.then_some(out)
 }
 
@@ -7353,7 +7446,10 @@ fn decode_rechart(
         cx.key("series", |cx| {
             let what = "a list of series: [{\"name\": \"…\", \"values\": [1, 2]}]";
             let series = chart_list(v, what, MAX_CHART_SERIES, cx, &mut chart_series)?;
-            let all: usize = series.iter().map(|s| s.values.len()).sum();
+            let samples = |s: &crate::charting::Series| -> usize {
+                s.samples.iter().flatten().map(Vec::len).sum()
+            };
+            let all: usize = series.iter().map(|s| s.values.len() + samples(s)).sum();
             if all > MAX_CHART_VALUES {
                 cx.error(
                     format!("a chart holds at most {MAX_CHART_VALUES} values"),
@@ -7362,6 +7458,25 @@ fn decode_rechart(
                 return None;
             }
             Some(series)
+        })
+    });
+    let tree = map.get("tree").and_then(|v| {
+        cx.key("tree", |cx| {
+            let before = cx.problem_count();
+            let tree = Vec::<crate::tree::TreeNode>::decode(v, cx)?;
+            if cx.problem_count() == before {
+                crate::tree::check_parts(&tree, cx);
+            }
+            (cx.problem_count() == before).then_some(tree)
+        })
+    });
+    let totals = map.get("totals").and_then(|v| {
+        cx.key("totals", |cx| match v {
+            // An empty list: none of the labels is a sum.
+            Value::Array(list) if list.is_empty() => Some(Vec::new()),
+            v => chart_list(v, "a list of labels", MAX_CHART_LABELS, cx, &mut |v, cx| {
+                chart_text(v, "a label", cx)
+            }),
         })
     });
     let title = map
@@ -7385,6 +7500,8 @@ fn decode_rechart(
         new: crate::charting::New {
             labels,
             series,
+            tree,
+            totals,
             title,
             alt,
         },
@@ -7619,7 +7736,16 @@ impl Decode for Changes {
                 let form: Option<(&str, &[&str])> = if has("chart") {
                     Some((
                         "chart",
-                        &["labels", "categories", "series", "title", "alt"],
+                        &[
+                            "labels",
+                            "categories",
+                            "series",
+                            "tree",
+                            "totals",
+                            "title",
+                            "alt",
+                            "in",
+                        ],
                     ))
                 } else if has("image") {
                     Some(("image", &["src", "alt", "fit", "fallback", "in"]))
@@ -7967,6 +8093,18 @@ impl Decode for Changes {
                 { "type": "string", "minLength": 1, "maxLength": 255 }
             ]
         });
+        let reach = json!({
+            "description": "How far error bars reach from each value: a list for both sides, or `plus` and `minus`; null takes them out.",
+            "anyOf": [
+                numbers,
+                {
+                    "type": "object",
+                    "properties": { "plus": numbers, "minus": numbers },
+                    "additionalProperties": false
+                },
+                { "type": "null" }
+            ]
+        });
         let series = json!({
             "description": "With `chart`: all its series anew, in their order. Each keeps the look of the one in its place, and its name where none is given; more than there were look like the last one in another colour.",
             "type": "array", "minItems": 1, "maxItems": MAX_CHART_SERIES,
@@ -7986,11 +8124,35 @@ impl Decode for Changes {
                             }
                         },
                         "x": numbers,
-                        "sizes": numbers
+                        "sizes": numbers,
+                        "errors": reach,
+                        "x_errors": reach,
+                        "label_texts": {
+                            "description": "Where the labels show texts from cells: those texts, one for each value.",
+                            "type": "array", "minItems": 1, "maxItems": MAX_CHART_LABELS,
+                            "items": { "type": ["string", "null"], "maxLength": 255 }
+                        },
+                        "samples": {
+                            "description": "For a box plot in place of `values`: a list of numbers for each label.",
+                            "type": "array", "minItems": 1, "maxItems": MAX_CHART_LABELS,
+                            "items": numbers
+                        }
                     },
                     "additionalProperties": false
                 }
             ] }
+        });
+        let mut tree = Vec::<crate::tree::TreeNode>::schema(defs);
+        if let Some(tree) = tree.as_object_mut() {
+            tree.insert(
+                "description".into(),
+                json!("With `chart`, for a sunburst or a treemap: its parts anew, each with a `name` and a `value`, or with `children`. Parts that stay keep their colour."),
+            );
+        }
+        let totals = json!({
+            "description": "With `chart`, for a waterfall: the labels that are sums. Without it those that were stay.",
+            "type": "array", "maxItems": MAX_CHART_LABELS,
+            "items": { "type": "string", "maxLength": 255 }
         });
         let title = json!({
             "description": "With `chart`: the title in the chart; empty takes it out.",
@@ -8051,6 +8213,8 @@ impl Decode for Changes {
                     "labels": labels,
                     "categories": labels,
                     "series": series,
+                    "tree": tree,
+                    "totals": totals,
                     "title": title,
                     "alt": {
                         "description": "With `image` or `chart`: the new alternative text. Without it the old one stays.",
@@ -8674,7 +8838,21 @@ impl Document {
             return;
         }
         match done {
-            Ok(bytes) => edit.done = Some(bytes.into()),
+            Ok((bytes, said)) => {
+                edit.done = Some(bytes.into());
+                for said in said {
+                    let path = if said.path.is_empty() {
+                        "/edit".to_owned()
+                    } else {
+                        said.path
+                    };
+                    cx.told.push(crate::Problem {
+                        path,
+                        message: said.message,
+                        hint: said.hint,
+                    });
+                }
+            }
             Err(troubles) => {
                 for trouble in troubles {
                     let path = if trouble.path.is_empty() {

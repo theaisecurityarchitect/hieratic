@@ -95,6 +95,8 @@ pub struct Cx {
     pub pictures: Pictures,
     /// The fonts the document brings along: where, and the family.
     pub brought_fonts: Vec<(String, Vec<String>)>,
+    /// Warnings: what was said without stopping.
+    pub told: Vec<Problem>,
     /// The fonts that are named anywhere, in lower case.
     pub named_fonts: std::collections::BTreeSet<String>,
     /// Whether a figure is being read.
@@ -218,6 +220,7 @@ impl Cx {
             binds: crate::control::Binds::default(),
             diagrams: Vec::new(),
             brought_fonts: Vec::new(),
+            told: Vec::new(),
             named_fonts: std::collections::BTreeSet::new(),
             pictures: Pictures {
                 max_bytes: 32 << 20,
@@ -300,6 +303,18 @@ impl Cx {
         let out = f(self);
         self.path = before;
         out
+    }
+
+    /// Says something about the current path that does not keep the document
+    /// from being written.
+    pub fn warn(&mut self, message: impl Into<String>, hint: Option<String>) {
+        if self.told.len() < 50 {
+            self.told.push(Problem {
+                path: self.pointer(),
+                message: message.into(),
+                hint,
+            });
+        }
     }
 
     /// Records a problem at the current path.
