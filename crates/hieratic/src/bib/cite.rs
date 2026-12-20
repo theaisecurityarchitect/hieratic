@@ -88,6 +88,19 @@ pub fn write(
     all: bool,
     until: Option<Instant>,
 ) -> Done<Written> {
+    write_behind(0, style, lang, works, citations, all, until)
+}
+
+/// Like [`write`], behind a list with so many works: the numbers go on.
+pub fn write_behind(
+    before: usize,
+    style: &Style,
+    lang: &Language,
+    works: &[Work],
+    citations: &[Citation],
+    all: bool,
+    until: Option<Instant>,
+) -> Done<Written> {
     let mut used: Vec<usize> = Vec::new();
     let mut seen = HashSet::new();
     for item in citations.iter().flat_map(|c| &c.items) {
@@ -108,7 +121,7 @@ pub fn write(
     };
     for (i, &work) in used.iter().enumerate() {
         let place = Place {
-            number: i + 1,
+            number: before + i + 1,
             label: label(&works[work]),
             ..Place::default()
         };
@@ -125,7 +138,7 @@ pub fn write(
         used = keyed.into_iter().map(|(_, w)| w).collect();
         for (i, work) in used.iter().enumerate() {
             if let Some(place) = w.places.get_mut(work) {
-                place.number = i + 1;
+                place.number = before + i + 1;
             }
         }
     }
@@ -575,6 +588,8 @@ impl Writer<'_> {
             last: HashMap<usize, Option<usize>>,
             first: HashMap<usize, usize>,
             before: Option<&'i Item>,
+            /// The note of the last citation.
+            note: Option<usize>,
         }
         let mut streams = [Seen::default(), Seen::default()];
         for c in list {
@@ -582,7 +597,16 @@ impl Writer<'_> {
                 last,
                 first,
                 before,
+                note: last_note,
             } = &mut streams[usize::from(c.at_end)];
+            if let (Some(a), Some(b)) = (*last_note, c.note)
+                && b > a + 1
+            {
+                // "Ibid." means the note right in front, and that is one
+                // without a citation.
+                *before = None;
+            }
+            *last_note = c.note.or(*last_note);
             let alone = c.items.len() == 1;
             let seen = c.show != Show::Nothing && (!self.style.notes || c.note.is_some());
             let mut items: Vec<(&Item, Place)> = Vec::with_capacity(c.items.len());

@@ -258,6 +258,7 @@ impl<'a> Pen<'a> {
                         && body.name == "w:body"
                     {
                         self.text(was, body)?;
+                        self.last_page(was, body);
                     }
                 }
             }
@@ -297,6 +298,41 @@ impl<'a> Pen<'a> {
         new.children = self.list(&old.children, list, Level::Blocks)?;
         self.end(&mut new.children);
         Ok(())
+    }
+
+    /// A new section at the end brings its page setup to the end of the
+    /// text: it remembers the one that was there. Which headers it had
+    /// cannot be said.
+    fn last_page(&mut self, old: &Element, new: &mut Element) {
+        let bare = |sect: &Element| {
+            let mut sect = Element {
+                name: "w:sectPr".into(),
+                children: sect.children.clone(),
+                ..Element::default()
+            };
+            sect.children.retain(|n| {
+                el(n).is_some_and(|e| {
+                    !props_beside("w:sectPr", &e.name) && e.name != "w:sectPrChange"
+                })
+            });
+            sect
+        };
+        let last = new.children.iter_mut().rev().find_map(el_mut);
+        let Some(now) = last.filter(|e| e.name == "w:sectPr") else {
+            return;
+        };
+        let was = old
+            .child("w:sectPr")
+            .map_or_else(|| bare(&Element::default()), bare);
+        if was == bare(now) || now.child("w:sectPrChange").is_some() {
+            return;
+        }
+        let change = Element {
+            name: "w:sectPrChange".into(),
+            attrs: signature(self.id(), self.author, self.date),
+            children: vec![Node::Element(was)],
+        };
+        now.children.push(Node::Element(change));
     }
 
     /// Compares what stands side by side.
@@ -1046,8 +1082,11 @@ fn in_front(list: &[Node], name: &str, ours: &dyn Fn(&Element) -> bool) -> Optio
         let Some(e) = el(node) else { continue };
         match e.name.as_str() {
             "w:p" => {
-                if e.child("w:pPr")
-                    .is_some_and(|p| p.child("w:sectPr").is_some())
+                // A section that came with the change goes with it.
+                let came = name == "w:ins" && end_mark(e, name).is_some_and(ours);
+                if !came
+                    && e.child("w:pPr")
+                        .is_some_and(|p| p.child("w:sectPr").is_some())
                 {
                     return None;
                 }
@@ -1068,6 +1107,13 @@ fn in_front(list: &[Node], name: &str, ours: &dyn Fn(&Element) -> bool) -> Optio
                 }
             }
             other if mark(other) => {}
+            // A control that came with the change, with all it holds.
+            "w:sdt" if name == "w:ins" => {
+                let all = e.descendants("w:p");
+                if all.is_empty() || !all.iter().all(|p| end_mark(p, name).is_some_and(ours)) {
+                    return None;
+                }
+            }
             _ => return None,
         }
     }

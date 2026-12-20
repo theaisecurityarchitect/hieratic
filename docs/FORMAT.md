@@ -1219,7 +1219,8 @@ own, and the names in it begin there: the first row above is
 the parts themselves are not bound, what is bound in them shows the same value
 in every copy. The data stand in `customXml/item2.xml`, in the namespace
 `urn:hieratic:form`: dates as `2026-01-31`, ticks as `true`, choices by their
-`value`. New content for an existing file cannot have `bind`.
+`value`. In [new content](#new-content) for an existing file the controls share
+the data the file has.
 
 ### References
 
@@ -1851,7 +1852,7 @@ pieces, for example after a spelling correction; Hieratic puts the pieces
 together, and the value takes the format of the piece the placeholder
 starts in. A value is always text: braces or anything else in it are not
 read again. Placeholders are filled in the text of the document, its
-headers, footers, footnotes, endnotes and text boxes. A file in which
+headers, footers, footnotes, endnotes, comments and text boxes. A file in which
 `fill` finds no placeholder at all is an error.
 
 **Pictures** come from the data as well. Put any picture where it is to be, as
@@ -1870,13 +1871,14 @@ paragraph, and a table whose rows are all left out goes with them.
 Bookmarks, pictures, tracked changes and content controls in a part that is
 written several times get names and numbers of their own in every further
 copy; a field that refers to a bookmark by its name still means the first
-copy. A footnote or a comment cannot be repeated; a part that holds one may
-have one entry. Charts in repeated parts share the numbers of the first one,
-and the numbers of equations are those of the template until Word updates the
-fields.
+copy. Footnotes, endnotes and comments in it are written anew for each copy, and
+so are charts and SmartArt with placeholders: what stands in them knows the
+entry, so `{{ item.name }}` can stand in a footnote or stand for a number of a
+chart. A comment takes its answers along. The numbers of equations are those of
+the template until Word updates the fields.
 
-Placeholders are not filled in comments and in text that a tracked change
-has deleted: they stay as they are. A placeholder in the code of a field or
+Placeholders are not filled in text that a tracked change has deleted: they
+stay as they are. A placeholder in the code of a field or
 in a formula is an error, since nothing could fill it safely there.
 
 ### Exchanging texts
@@ -2147,8 +2149,9 @@ chapter number in front, are left to Word altogether.
 | `table`, `row`, `cell` | Into this cell, in place of what stands there. Plain paragraphs take the style of the one that stood in the cell. Where cells are joined downwards, it is the first of them that holds the content. |
 
 With `in`, the place is in that header or footer. A bookmark or a content control
-is found wherever it stands: in the text, in a cell, in a header or a footer, but
-not in a text box or a note. Widths in `fr` and percent are those of the cell or
+is found wherever it stands: in the text, in a cell, a header, a footer, a note
+or a text box. Word takes no shapes, notes and sections in notes and text boxes,
+and no comments in text boxes. Widths in `fr` and percent are those of the cell or
 the header then. Word takes no notes, comments and numbered captions in headers and
 footers. A content control around it that is locked, or that shows a value stored
 elsewhere, is not written into; behind its last paragraph, or that of a control
@@ -2159,11 +2162,40 @@ empty list, what stood there is gone, and an empty paragraph stays only where
 Word needs one, as between two tables. A later change sees the new content: `replace` finds texts in it, and
 what is added behind the same block stands behind it. It has no block numbers.
 
-`section`, `toc`, `index`, `bibliography` and citations cannot stand in new
-content, since they are about the whole file; nor can a field that shows a
-property of the file. A reference reaches labels in the new content of the
-same request, not bookmarks of the file. A table of contents that the file has
-shows a new heading when it is updated in Word.
+What is about the whole file works in new content too:
+
+- **Tables of contents, lists of figures and the index.** New ones list what
+  the whole file holds, not only what is new. Those the file has take up new
+  headings, captions and terms, with the numbers of the headings and without
+  losing their looks. Page numbers are worked out by Word when it opens the
+  file. A table of contents that says something Hieratic does not write itself,
+  such as entries from styles by name, is only marked for Word, which then
+  asks to bring it up to date with F9 or a click.
+- **Sections.** A `section` has its own page, header and footer. What stands in
+  front of it and behind it keeps the page setup of the file. What a new
+  section does not say is as in the section around. `template_section` and
+  `two_sided` are not possible here, and a `watermark` or `background`
+  needs a `header` of its own.
+- **Literature.** One `bibliography` in the request lists the works that the
+  new content cites. Citations that stand in the file stay as they are: they
+  are text. If the file has a numbered list that Hieratic wrote, the new
+  numbers go on behind it, and with a style for notes the notes of the file are
+  counted.
+- **Controls with `bind`.** They share the data of the file: if it has a value
+  under that name by now, the new control shows it, and changes with the
+  others.
+- **Fields of properties**, if the file has the property, and **references**
+  to bookmarks of the file, by their names, as well as to labels in the new
+  content.
+
+These lists, sections and bibliographies stand in the text only, not in cells,
+headers and footers.
+
+With [`track_changes`](#changes-shown-as-tracked) all of this is shown as new,
+also the new entries of a table of contents. Word cannot track one thing: which
+headers and footers a section has. If a new section at the very end of the file
+is rejected, its page setup goes back to what it was, but a header it brought
+stays.
 
 ### Changes shown as tracked
 

@@ -30,6 +30,8 @@ on run argv
             set nBefore to count of documents
             open file name src
             if (count of documents) is nBefore then error "Word did not open the file"
+            -- Never a document of somebody else that came to the front.
+            if (full name of active document as text) does not contain "hieratic-check" then error "another document came to the front"
             save as active document file name dst file format format PDF
         end tell
     end timeout

@@ -326,13 +326,6 @@ impl Decode for Bind {
             cx.expected("a name such as \"customer.name\"", v);
             return None;
         };
-        if cx.in_change {
-            cx.error_hint(
-                "new content for a file cannot bring data of its own",
-                "remove \"bind\"",
-            );
-            return None;
-        }
         let name: Vec<String> = s.split('.').map(str::to_owned).collect();
         let fits = |n: &String| {
             n.len() <= MAX_NAME
@@ -475,8 +468,30 @@ enum Node {
     Parts(Vec<Node>),
 }
 
-/// Puts together the data of the document.
-pub fn settle(cx: &mut Cx) -> Option<Store> {
+/// What a value is that stands in a file already: any control can show it.
+const ANY: u8 = u8::MAX;
+
+/// The data a file has, as far as it looks like what Hieratic writes.
+fn known(e: &crate::xml::Element, depth: usize) -> Node {
+    let local = |name: &str| name.rsplit(':').next().unwrap_or(name).to_owned();
+    if e.elements().next().is_none() || depth > 50 {
+        let text = e.text();
+        return Node::Value((!text.is_empty()).then_some(text), ANY);
+    }
+    if e.elements().all(|c| local(&c.name) == PART) {
+        return Node::Parts(e.elements().map(|c| known(c, depth + 1)).collect());
+    }
+    let mut map = BTreeMap::new();
+    for c in e.elements() {
+        map.entry(local(&c.name))
+            .or_insert_with(|| known(c, depth + 1));
+    }
+    Node::Branch(map)
+}
+
+/// Puts together the data of the document. `file` is what an existing file
+/// has, into which the content goes.
+pub fn settle(cx: &mut Cx, file: Option<&crate::xml::Element>) -> Option<Store> {
     let binds = std::mem::take(&mut cx.binds);
     if binds.bound.is_empty() || !cx.is_ok() {
         return None;
@@ -485,7 +500,10 @@ pub fn settle(cx: &mut Cx) -> Option<Store> {
     let mut order: Vec<usize> = (0..binds.bound.len()).collect();
     let is_parts = |i: &usize| !matches!(binds.bound[*i].takes, Takes::Parts(_));
     order.sort_by_key(|i| (is_parts(i), binds.bound[*i].path.matches('/').count()));
-    let mut root = Node::Branch(BTreeMap::new());
+    let mut root = match file.map(|e| known(e, 0)) {
+        Some(root @ Node::Branch(_)) => root,
+        _ => Node::Branch(BTreeMap::new()),
+    };
     // Where each control stands in the data: names and numbers of parts.
     let mut steps: Vec<Vec<Step>> = vec![Vec::new(); binds.bound.len()];
     for &i in &order {
@@ -607,11 +625,11 @@ fn put(root: &mut Node, place: &[Step], bound: &Bound) -> Result<(), (String, &'
             ),
             "show the same parts at both places, or use another name",
         )),
-        (Node::Value(value, family), takes) if *family == takes.family() => {
+        (Node::Value(value, family), takes) if *family == ANY || *family == takes.family() => {
             match (&value, &bound.value) {
                 (Some(a), Some(b)) if a != b => Err((
                     format!(
-                        "\"{name}\" is \"{}\" here and \"{}\" at another place",
+                        "\"{name}\" is \"{}\" here and \"{}\" at another place or in the file",
                         crate::decode::shorten(b),
                         crate::decode::shorten(a)
                     ),

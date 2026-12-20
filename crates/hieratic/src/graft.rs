@@ -285,7 +285,7 @@ impl Graft<'_> {
 
     /// The part the document is related to in this way, if the file has
     /// it.
-    fn related(&self, kind: &str) -> Result<Option<String>, Trouble> {
+    pub fn related(&self, kind: &str) -> Result<Option<String>, Trouble> {
         let main = self.main();
         let tail = kind.rsplit('/').next().unwrap_or(kind);
         let rels = rels_of(self.files, &main).map_err(Trouble::new)?;
@@ -423,6 +423,44 @@ impl Graft<'_> {
         self.add_part(stem, extension, &kind, data)
     }
 
+    /// A copy of a part next to it, with its relationships. Those in `swap`
+    /// lead to other parts.
+    pub fn copy_part(
+        &mut self,
+        part: &str,
+        swap: &BTreeMap<String, String>,
+    ) -> Result<String, Trouble> {
+        let missing = || Trouble::new("a part of the file cannot be found");
+        let kind =
+            crate::edit::content_type(&self.opened(TYPES)?.root, part).ok_or_else(missing)?;
+        let data = self.bytes(part).map(<[u8]>::to_vec).ok_or_else(missing)?;
+        let (stem, extension) = part
+            .strip_prefix(folder(&self.main()))
+            .and_then(|p| p.rsplit_once('.'))
+            .ok_or_else(missing)?;
+        let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+        let new = self.add_part(stem, extension, &kind, data)?;
+        let rels = rels_name(part);
+        if self.bytes(&rels).is_some() || self.work.open.contains_key(&rels) {
+            let mut root = self.opened(&rels)?.root.clone();
+            for e in root.children.iter_mut().filter_map(crate::places::el_mut) {
+                let external = e
+                    .attr("TargetMode")
+                    .is_some_and(|m| m.eq_ignore_ascii_case("external"));
+                let to = match e.attr("Id").and_then(|id| swap.get(id)) {
+                    Some(to) => Some(to.clone()),
+                    None if external => None,
+                    None => e.attr("Target").and_then(|t| resolve(part, t)),
+                };
+                if let Some(to) = to {
+                    crate::places::set_attr(e, "Target", target(&new, &to));
+                }
+            }
+            self.store(&rels_name(&new), written(&root));
+        }
+        Ok(new)
+    }
+
     /// The language of the document, if its styles say one.
     pub fn language(&self) -> Option<String> {
         let name = self.related("styles").ok().flatten()?;
@@ -482,11 +520,159 @@ impl Graft<'_> {
                 story.touched = true;
             }
         }
+        self.stores(&source, &found).map_err(|t| (None, t))?;
         self.finish();
         Ok(Taken {
             pieces: pieces.into_iter().map(|p| p.children).collect(),
             captions,
         })
+    }
+
+    /// Brings along the data of controls and the works that are cited.
+    fn stores(&mut self, source: &Source, found: &[Rel]) -> Result<(), Trouble> {
+        for rel in found.iter().filter(|r| r.kind == rel::DATA) {
+            let Some(part) = resolve(DOCUMENT, &rel.target) else {
+                continue;
+            };
+            let Some(new) = source.part(&part)? else {
+                continue;
+            };
+            let is_works = local(&new.name) == "Sources";
+            let there = if is_works {
+                self.works_part()?
+            } else {
+                crate::template::data_part(self.files)
+            };
+            if let Some(there) = there {
+                let mut old = read(self.bytes(&there).unwrap_or_default())?;
+                if is_works {
+                    add_works(&mut old, new);
+                } else {
+                    add_data(&mut old, &new);
+                }
+                self.store(&there, written(&old));
+                continue;
+            }
+            // The name of the store stands in a part of its own.
+            let props = rels_of(&source.files, &part).map_err(Trouble::new)?;
+            let props = props
+                .first()
+                .and_then(|r| source.files.get(&resolve(&part, &r.target)?))
+                .cloned()
+                .ok_or_else(|| Trouble::new("a part of the new content is missing"))?;
+            let mut n = 0;
+            let (name, beside) = loop {
+                n += 1;
+                let name = format!("customXml/item{n}.xml");
+                let beside = format!("customXml/itemProps{n}.xml");
+                let taken = |name: &str| {
+                    self.order.iter().any(|o| o.eq_ignore_ascii_case(name))
+                        || self.bytes(name).is_some()
+                };
+                if !taken(&name) && !taken(&beside) && !taken(&rels_name(&name)) {
+                    break (name, beside);
+                }
+            };
+            self.store(&name, written(&new));
+            self.store(&beside, props);
+            self.declare(
+                &beside,
+                "application/vnd.openxmlformats-officedocument.customXmlProperties+xml",
+            )?;
+            let file = beside.trim_start_matches("customXml/").to_owned();
+            self.relate(&name, rel::DATA_PROPS, &file, false)?;
+            let main = self.main();
+            let up = "../".repeat(main.matches('/').count());
+            self.relate(&main, rel::DATA, &format!("{up}{name}"), false)?;
+        }
+        Ok(())
+    }
+
+    /// The part of the file in which Word keeps the works that are cited.
+    fn works_part(&mut self) -> Result<Option<String>, Trouble> {
+        let main = self.main();
+        for rel in rels_of(self.files, &main).map_err(Trouble::new)? {
+            if !rel.external
+                && rel.kind.ends_with("/customXml")
+                && let Some(name) = resolve(&main, &rel.target)
+                && let Some(Ok(root)) = self.bytes(&name).map(read)
+                && local(&root.name) == "Sources"
+            {
+                return Ok(Some(name));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Switches on that even pages have headers of their own. Says whether
+    /// they had them.
+    pub fn even_pages(&mut self, on: bool) -> Result<bool, Trouble> {
+        const NAME: &str = "w:evenAndOddHeaders";
+        let Some(part) = self.related(rel::SETTINGS)? else {
+            return if on {
+                Err(Trouble::hint(
+                    "the file has no settings, so even pages cannot have headers of their own",
+                    "open it in Word and save it again",
+                ))
+            } else {
+                Ok(false)
+            };
+        };
+        let mut root = read(self.bytes(&part).unwrap_or_default())?;
+        let had = root
+            .child(NAME)
+            .is_some_and(|e| !matches!(e.attr("w:val"), Some("0" | "false" | "off")));
+        if on && !had {
+            root.children
+                .retain(|n| !matches!(n, Node::Element(e) if e.name == NAME));
+            // Word wants its settings in their order: this one stands in
+            // front of these.
+            let at = root
+                .children
+                .iter()
+                .position(
+                    |n| matches!(n, Node::Element(e) if !BEFORE_EVEN.contains(&e.name.as_str())),
+                )
+                .unwrap_or(root.children.len());
+            root.children.insert(at, node(NAME, &[]));
+            self.store(&part, written(&root));
+        }
+        Ok(had)
+    }
+
+    /// An empty header or footer, with its relationship in the document.
+    pub fn blank_margin(&mut self, footer: bool) -> Result<String, Trouble> {
+        let (stem, root, way) = if footer {
+            ("footer", "w:ftr", rel::FOOTER)
+        } else {
+            ("header", "w:hdr", rel::HEADER)
+        };
+        let mut root = Element {
+            name: root.into(),
+            children: vec![node("w:p", &[])],
+            ..Element::default()
+        };
+        declare_names(&mut root);
+        let name = self.add_part(
+            stem,
+            "xml",
+            &format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{stem}+xml"),
+            written(&root),
+        )?;
+        let main = self.main();
+        self.relate(&main, way, &target(&main, &name), false)
+    }
+
+    /// The styles of the file.
+    pub fn styles(&self) -> Option<Element> {
+        let name = self.related(rel::STYLES).ok().flatten()?;
+        read(self.bytes(&name)?).ok()
+    }
+
+    /// The lists of the file.
+    pub fn numbering(&self) -> Option<Element> {
+        let name = self.related(rel::NUMBERING).ok().flatten()?;
+        read(self.bytes(&name)?).ok()
     }
 
     /// The first run of a document that was written for it, taken over into
@@ -616,25 +802,39 @@ impl Graft<'_> {
             },
         )
         .map_err(|e| Trouble::new(format!("the new content cannot be taken over: {e}")))?;
-        let source = Source::of(entries.into_iter().map(|e| (e.name, e.data)).collect())?;
+        let mut source = Source::of(entries.into_iter().map(|e| (e.name, e.data)).collect())?;
         let mut document = source
             .part(DOCUMENT)?
             .ok_or_else(|| Trouble::new("the new content cannot be found"))?;
         let mut footnotes = source.part("word/footnotes.xml")?;
         let mut endnotes = source.part("word/endnotes.xml")?;
         let mut comments = source.part("word/comments.xml")?;
+        // The headers and footers of new sections.
+        let mut margins: Vec<(String, Element)> = Vec::new();
+        for (name, kind) in &source.kinds {
+            if is_margin(kind)
+                && let Some(root) = source.part(name)?
+            {
+                margins.push((name.clone(), root));
+            }
+        }
 
         {
             let mut roots: Vec<&mut Element> = vec![&mut document];
             roots.extend(footnotes.as_mut());
             roots.extend(endnotes.as_mut());
             roots.extend(comments.as_mut());
+            roots.extend(margins.iter_mut().map(|(_, root)| root));
             self.in_time()?;
             self.renumber(&mut roots)?;
             self.rename_bookmarks(&mut roots);
             self.in_time()?;
             self.looks(&source, &mut roots)?;
             self.prompts(&source, &mut roots)?;
+        }
+
+        for (name, root) in margins {
+            source.files.insert(name, written(&root));
         }
 
         // Notes and comments come first, then what refers to them.
@@ -1338,6 +1538,24 @@ impl Graft<'_> {
         let file = part.strip_prefix("word/").unwrap_or(part);
         let (stem, extension) = file.rsplit_once('.').ok_or_else(missing)?;
         let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+        if is_margin(kind) {
+            let kind = kind.clone();
+            let name = self.add_part(stem, extension, &kind, Vec::new())?;
+            carried.insert(part.to_owned(), name.clone());
+            let mut root = read(&data)?;
+            self.all_relations(source, part, &name, &mut root, carried)?;
+            self.stories.insert(
+                *self.live,
+                Story {
+                    name: name.clone(),
+                    root,
+                    touched: true,
+                    braces: false,
+                },
+            );
+            *self.live += 1;
+            return Ok(name);
+        }
         let name = self.add_part(stem, extension, kind, data)?;
         carried.insert(part.to_owned(), name.clone());
         // A chart leads to its workbook, and one of the newer kinds to its
@@ -1368,6 +1586,158 @@ impl Graft<'_> {
         }
         Ok(name)
     }
+}
+
+/// The settings that stand in front of the one about even pages.
+const BEFORE_EVEN: &[&str] = &[
+    "w:writeProtection",
+    "w:view",
+    "w:zoom",
+    "w:removePersonalInformation",
+    "w:removeDateAndTime",
+    "w:doNotDisplayPageBoundaries",
+    "w:displayBackgroundShape",
+    "w:printPostScriptOverText",
+    "w:printFractionalCharacterWidth",
+    "w:printFormsData",
+    "w:embedTrueTypeFonts",
+    "w:embedSystemFonts",
+    "w:saveSubsetFonts",
+    "w:saveFormsData",
+    "w:mirrorMargins",
+    "w:alignBordersAndEdges",
+    "w:bordersDoNotSurroundHeader",
+    "w:bordersDoNotSurroundFooter",
+    "w:gutterAtTop",
+    "w:hideSpellingErrors",
+    "w:hideGrammaticalErrors",
+    "w:activeWritingStyle",
+    "w:proofState",
+    "w:formsDesign",
+    "w:attachedTemplate",
+    "w:linkStyles",
+    "w:stylePaneFormatFilter",
+    "w:stylePaneSortMethod",
+    "w:documentType",
+    "w:mailMerge",
+    "w:revisionView",
+    "w:trackRevisions",
+    "w:doNotTrackMoves",
+    "w:doNotTrackFormatting",
+    "w:documentProtection",
+    "w:autoFormatOverride",
+    "w:styleLockTheme",
+    "w:styleLockQFSet",
+    "w:defaultTabStop",
+    "w:autoHyphenation",
+    "w:consecutiveHyphenLimit",
+    "w:hyphenationZone",
+    "w:doNotHyphenateCaps",
+    "w:showEnvelope",
+    "w:summaryLength",
+    "w:clickAndTypeStyle",
+    "w:defaultTableStyle",
+];
+
+fn is_margin(kind: &str) -> bool {
+    kind.ends_with(".header+xml") || kind.ends_with(".footer+xml")
+}
+
+/// The name without its short name of a language.
+fn local(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
+}
+
+/// Adds works to those Word keeps, each once.
+fn add_works(old: &mut Element, new: Element) {
+    let said = |work: &Element, key: &str| -> String {
+        work.elements()
+            .find(|e| local(&e.name) == key)
+            .map(Element::text)
+            .unwrap_or_default()
+    };
+    let mut tags: BTreeMap<String, String> = old
+        .elements()
+        .map(|w| (said(w, "Tag").to_lowercase(), said(w, "Title")))
+        .collect();
+    // The new ones name their language themselves.
+    let space = new.attr("xmlns:b").map(str::to_owned);
+    for mut work in new.children.into_iter().filter_map(|n| match n {
+        Node::Element(e) => Some(e),
+        Node::Text(_) => None,
+    }) {
+        let (tag, title) = (said(&work, "Tag"), said(&work, "Title"));
+        let mut fresh = tag.clone();
+        let mut n = 1;
+        while let Some(known) = tags.get(&fresh.to_lowercase()) {
+            if *known == title {
+                break;
+            }
+            n += 1;
+            fresh = format!("{tag}{n}");
+        }
+        if tags.contains_key(&fresh.to_lowercase()) {
+            continue;
+        }
+        tags.insert(fresh.to_lowercase(), title);
+        for child in &mut work.children {
+            if let Node::Element(e) = child {
+                match local(&e.name) {
+                    "Tag" => e.children = vec![Node::Text(fresh.clone())],
+                    // Word counts them itself.
+                    "RefOrder" => e.children.clear(),
+                    _ => {}
+                }
+            }
+        }
+        work.children
+            .retain(|n| !matches!(n, Node::Element(e) if local(&e.name) == "RefOrder"));
+        if let Some(space) = &space {
+            work.attrs.push(("xmlns:b".into(), space.clone()));
+        }
+        old.children.push(Node::Element(work));
+    }
+}
+
+/// Adds what is new to the data of the file. What is there stays in its
+/// place; an empty value takes the new one.
+fn add_data(old: &mut Element, new: &Element) {
+    let prefix = old.name.split_once(':').map(|(p, _)| p.to_owned());
+    fn add(old: &mut Element, new: &Element, prefix: Option<&str>) {
+        if new.elements().next().is_none() {
+            if old.children.is_empty() {
+                old.children.clone_from(&new.children);
+            }
+            return;
+        }
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        for child in new.elements() {
+            let name = local(&child.name);
+            let nth = seen.entry(name).or_insert(0);
+            let found = old
+                .children
+                .iter_mut()
+                .filter_map(|n| match n {
+                    Node::Element(e) if local(&e.name) == name => Some(e),
+                    _ => None,
+                })
+                .nth(*nth);
+            *nth += 1;
+            match found {
+                Some(found) => add(found, child, prefix),
+                None => {
+                    let mut child = child.clone();
+                    if let Some(prefix) = prefix {
+                        each_mut(&mut child, &mut |e| {
+                            e.name = format!("{prefix}:{}", local(&e.name));
+                        });
+                    }
+                    old.children.push(Node::Element(child));
+                }
+            }
+        }
+    }
+    add(old, new, prefix.as_deref());
 }
 
 /// The numbers that notes or comments leave free.
@@ -1737,7 +2107,7 @@ pub(crate) fn refresh(root: &mut Element, captions: bool) -> bool {
 
 /// Marks the fields with such a code, so that Word works them out when it
 /// opens the file.
-fn worked_out_again(document: &mut Element, wanted: &dyn Fn(&str) -> bool) -> bool {
+pub(crate) fn worked_out_again(document: &mut Element, wanted: &dyn Fn(&str) -> bool) -> bool {
     // Which beginnings of fields, counted through the text, are theirs.
     let mut open: Vec<(usize, String)> = Vec::new();
     let mut seen = 0usize;

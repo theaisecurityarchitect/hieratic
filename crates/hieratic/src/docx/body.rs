@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash as _, Hasher as _};
 
+use crate::counts::{Counting, Lists};
 use crate::docx::lists::{Abstract, DEFAULT_BULLETS, Level, Marker, Numbering};
 use crate::docx::math::Formulas;
 use crate::docx::props::{ParExtra, RunExtra, border, ppr, rpr, shading};
@@ -15,6 +16,7 @@ use crate::model::{
     Watermark,
 };
 use crate::numbering::Pattern;
+use crate::registers::{LEVEL, NEW};
 use crate::values::{
     Color, Dir, HAlign, Length, Line, LineSpacing, Sides, Size, Stroke, Underline, Width,
 };
@@ -104,6 +106,8 @@ enum Target {
     Caption(String),
     /// A paragraph, with its text.
     Text(String),
+    /// A bookmark of the file that the content goes into, with its words.
+    Mark(String),
     /// Anything else, such as a table: a place without text of its own.
     Other,
 }
@@ -222,6 +226,8 @@ pub struct Body<'a> {
     figures: Vec<FigureEntry>,
     heading_marks: BTreeMap<*const Heading, String>,
     heading_pattern: Option<Pattern>,
+    /// The heading styles that the template numbers.
+    numbered_styles: BTreeSet<String>,
     page_break: bool,
     col_break: bool,
     after_table: Option<After>,
@@ -309,6 +315,45 @@ pub struct Body<'a> {
     /// The words that empty controls show, each once.
     pub hints: Vec<String>,
     hint_places: BTreeMap<String, usize>,
+}
+
+/// The elements of a page setup in which a section of new content says
+/// something of its own.
+fn own_names(page: &PageSetup) -> String {
+    let says = [
+        (
+            "w:pgSz",
+            page.paper.is_some()
+                || page.width.is_some()
+                || page.height.is_some()
+                || page.landscape.is_some(),
+        ),
+        (
+            "w:pgMar",
+            page.margin.is_some()
+                || page.gutter.is_some()
+                || page.header_distance.is_some()
+                || page.footer_distance.is_some(),
+        ),
+        ("w:pgBorders", page.stroke.is_some()),
+        ("w:lnNumType", page.line_numbers.is_some()),
+        (
+            "w:pgNumType",
+            page.numbering.is_some() || page.number_start.is_some(),
+        ),
+        (
+            "w:cols",
+            page.columns.is_some() || page.column_gutter.is_some() || page.column_rule.is_some(),
+        ),
+        ("w:vAlign", page.valign.is_some()),
+        ("w:type", page.start.is_some()),
+        (
+            "w:titlePg",
+            page.first_header.is_some() || page.first_footer.is_some(),
+        ),
+    ];
+    let names: Vec<&str> = says.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect();
+    names.join(" ")
 }
 
 /// What a document is written from, one after the other.
@@ -483,6 +528,13 @@ impl<'a> Body<'a> {
             .get("heading")
             .and_then(|s| s.numbering.as_deref())
             .and_then(|p| Pattern::parse(p).ok());
+        // A template, or the file that is changed, can number them as well.
+        let lists = doc
+            .template()
+            .filter(|_| heading_pattern.is_none())
+            .map(|t| Lists::of(t.numbering.as_ref(), t.styles.as_ref()))
+            .unwrap_or_default();
+        let mut counting = Counting::new(&lists);
         let mut numbering = Numbering::default();
         // The lists of a template keep their numbers.
         numbering.base = doc
@@ -534,6 +586,10 @@ impl<'a> Body<'a> {
         let cite_words = |c: &crate::literature::Cited, out: &mut String| {
             literature::words(doc, c, out);
         };
+        for (label, text) in &doc.derived.marks {
+            bookmarks.insert(label.clone(), label.clone());
+            targets.insert(label.clone(), Target::Mark(brief(text)));
+        }
         walk(&doc.content.0, &mut |block| {
             let label = match block {
                 Block::Par(p) => p.label.as_ref(),
@@ -650,6 +706,9 @@ impl<'a> Body<'a> {
                         }
                         Some(pattern.display(&counters[..level]))
                     }
+                    None if h.numbered && h.outlined && h.style.is_none() => {
+                        counting.next(&Lists::in_style(&format!("Heading{level}")))
+                    }
                     _ => None,
                 };
                 if let Some(label) = &h.label {
@@ -670,6 +729,10 @@ impl<'a> Body<'a> {
                 }
             }
         });
+        let numbered_styles = (1..=9)
+            .map(|l| format!("Heading{l}"))
+            .filter(|style| lists.numbers(style))
+            .collect();
         Self {
             lead: false,
             was: None,
@@ -693,6 +756,7 @@ impl<'a> Body<'a> {
             figures,
             heading_marks,
             heading_pattern,
+            numbered_styles,
             page_break: false,
             col_break: false,
             after_table: None,
@@ -888,30 +952,14 @@ impl<'a> Body<'a> {
                         }
                         x.close("w:sdtContent").close("w:sdt");
                     }
+                    Piece::Blocks(blocks) if !last && ends == Some(n) => {
+                        self.ended(x, rels, blocks, &cx, &sect);
+                        whole = true;
+                    }
                     Piece::Blocks(blocks) => {
-                        // The section ends in its last paragraph. If the
-                        // last block is not a paragraph, a small empty one
-                        // carries the mark.
-                        let carries = !last && ends == Some(n);
-                        let mark = carries
-                            && matches!(blocks.last(), Some(Block::Par(_) | Block::Heading(_)));
-                        self.blocks(x, rels, blocks, &cx, mark.then_some(&sect));
+                        self.blocks(x, rels, blocks, &cx, None);
                         self.flush_breaks(x);
                         whole = blocks.is_empty() || !ends_without_paragraph(blocks);
-                        if carries && !mark {
-                            x.open("w:p", &[]).open("w:pPr", &[]);
-                            x.empty(
-                                "w:spacing",
-                                &[
-                                    ("w:before", "0"),
-                                    ("w:after", "0"),
-                                    ("w:line", "20"),
-                                    ("w:lineRule", "exact"),
-                                ],
-                            );
-                            x.raw(&sect).close("w:pPr").close("w:p");
-                            whole = true;
-                        }
                     }
                     Piece::Section(_) => {}
                 }
@@ -929,6 +977,94 @@ impl<'a> Body<'a> {
                     tiny_par(x);
                 }
                 x.raw(&sect);
+            }
+        }
+    }
+
+    /// Writes the blocks at the end of a section, which ends in its last
+    /// paragraph. If the last block is not a paragraph, a small empty one
+    /// carries the mark.
+    fn ended(&mut self, x: &mut Xml, rels: &mut Rels, blocks: &[Block], cx: &BlockCx, sect: &str) {
+        if matches!(blocks.last(), Some(Block::Par(_) | Block::Heading(_))) {
+            self.blocks(x, rels, blocks, cx, Some(sect));
+            return;
+        }
+        self.blocks(x, rels, blocks, cx, None);
+        self.flush_breaks(x);
+        x.open("w:p", &[]).open("w:pPr", &[]);
+        x.empty(
+            "w:spacing",
+            &[
+                ("w:before", "0"),
+                ("w:after", "0"),
+                ("w:line", "20"),
+                ("w:lineRule", "exact"),
+            ],
+        );
+        x.raw(sect).close("w:pPr").close("w:p");
+    }
+
+    /// Writes the blocks of a piece, with the sections in it. How the pages
+    /// around it look is known once it stands in the file.
+    fn piece_blocks(
+        &mut self,
+        x: &mut Xml,
+        rels: &mut Rels,
+        blocks: &[Block],
+        cx: &BlockCx,
+        page: &PageSetup,
+    ) {
+        let mut pieces = Vec::new();
+        cut(blocks, &mut pieces);
+        // In front of the piece stands what the file has there.
+        let (mut filled, mut whole) = (true, true);
+        for piece in pieces {
+            match piece {
+                Piece::Blocks(blocks) => {
+                    self.blocks(x, rels, blocks, cx, None);
+                    self.flush_breaks(x);
+                    whole = !ends_without_paragraph(blocks);
+                    filled = true;
+                }
+                Piece::Control(c) => {
+                    self.control_start(x, c, cx);
+                    whole = true;
+                }
+                Piece::End => {
+                    if !std::mem::replace(&mut whole, true) {
+                        tiny_par(x);
+                    }
+                    x.close("w:sdtContent").close("w:sdt");
+                }
+                Piece::Section(s) => {
+                    if filled {
+                        let around = format!("<w:sectPr {}=\"1\"/>", crate::pages::AROUND);
+                        self.ended(x, rels, &[], cx, &around);
+                    }
+                    let setup = page.merged(&s.page);
+                    self.even_headers =
+                        s.page.even_header.is_some() || s.page.even_footer.is_some();
+                    self.marked = matches!(&s.page.watermark, Some(w) if *w != Watermark::None)
+                        || s.page
+                            .background
+                            .as_ref()
+                            .is_some_and(|b| !b.0.0.is_empty());
+                    self.margins_seen = [false; 6];
+                    let sect = self.sect_pr(&setup, rels, false, false);
+                    let mark =
+                        format!("<w:sectPr {}=\"{}\"", crate::pages::OWN, own_names(&s.page));
+                    let sect = sect.replacen("<w:sectPr", &mark, 1);
+                    let around = std::mem::replace(&mut self.section, section_room(&setup));
+                    let inner = BlockCx {
+                        avail: setup.column_width(),
+                        ..cx.clone()
+                    };
+                    self.after_table = None;
+                    self.bare = false;
+                    self.ended(x, rels, &s.content.0, &inner, &sect);
+                    self.section = around;
+                    (filled, whole) = (false, true);
+                }
             }
         }
     }
@@ -954,8 +1090,7 @@ impl<'a> Body<'a> {
             };
             let blocks = doc.content.0.get(start..*end).unwrap_or_default();
             self.bare = false;
-            self.blocks(x, rels, blocks, &cx, None);
-            self.flush_breaks(x);
+            self.piece_blocks(x, rels, blocks, &cx, &room.page);
             // The text that follows in the file knows nothing of the
             // space a table wants below it.
             if let Some(After { space, .. }) = self.after_table.take() {
@@ -1205,7 +1340,9 @@ impl<'a> Body<'a> {
             Template(usize),
         }
         use crate::template::Pages;
-        let template = self.doc.template();
+        // New content for a file has no headers but its own.
+        let in_file = !self.doc.derived.pieces.is_empty();
+        let template = self.doc.template().filter(|_| !in_file);
         let model = template.map(|t| t.section(setup.template_section));
         let brought = |header: bool, pages: Pages| {
             model
@@ -2081,9 +2218,11 @@ impl<'a> Body<'a> {
         };
         let text = cx.text.merged(&h.props);
         // A heading that is not numbered leaves the numbering of its style.
-        let num =
-            (self.heading_pattern.is_some() && !h.numbered && h.outlined && h.style.is_none())
-                .then_some((0, 0));
+        let num = (!h.numbered
+            && h.outlined
+            && h.style.is_none()
+            && (self.heading_pattern.is_some() || self.numbered_styles.contains(&style)))
+        .then_some((0, 0));
         let mut par = h.par.clone();
         if h.style.is_some() && par.outline_level.is_none() && h.outlined {
             par.outline_level = Some(h.level);
@@ -2608,7 +2747,10 @@ impl<'a> Body<'a> {
                     let props = base.merged(&h.props);
                     let level = h.level.clamp(1, 9);
                     let first = self.toc.iter().find(|e| e.level == level);
-                    if h.numbered && self.heading_pattern.is_some() {
+                    if h.numbered
+                        && (self.heading_pattern.is_some()
+                            || self.numbered_styles.contains(&format!("Heading{level}")))
+                    {
                         let number = first.and_then(|e| e.number.clone()).unwrap_or_default();
                         let code = format!("STYLEREF {level} \\n");
                         field(x, &code, &number, false, &props, extra, theme);
@@ -3648,6 +3790,11 @@ impl<'a> Body<'a> {
             return;
         };
         let (code, shown) = match (r.form, self.targets.get(&r.to)) {
+            // A bookmark of the file this goes into: Word knows its number.
+            (S::Number, Some(Target::Mark(_))) => (format!("REF {mark} \\n \\h"), String::new()),
+            (S::Normal | S::Text, Some(Target::Mark(text))) if !text.is_empty() => {
+                (format!("REF {mark} \\h"), text.clone())
+            }
             // The number as it stands at the heading, whole wherever the
             // reference is; Word leaves out a full stop at its end.
             (S::Normal | S::Number, Some(Target::Heading(Some(number), _))) => (
@@ -3871,14 +4018,15 @@ impl<'a> Body<'a> {
                 .close("w:r");
             x.close("w:p");
         }
+        let in_file = !self.doc.derived.pieces.is_empty();
         let field_start = |x: &mut Xml| {
             // Marked as out of date, so that Word works out the page
             // numbers when it opens the document.
-            x.open("w:r", &[]);
-            x.empty(
-                "w:fldChar",
-                &[("w:fldCharType", "begin"), ("w:dirty", "true")],
-            );
+            let mut attrs = vec![("w:fldCharType", "begin"), ("w:dirty", "true")];
+            if in_file {
+                attrs.push((NEW, "toc"));
+            }
+            x.open("w:r", &[]).empty("w:fldChar", &attrs);
             x.close("w:r").open("w:r", &[]);
             x.leaf("w:instrText", &[("xml:space", "preserve")], &instr);
             x.close("w:r").open("w:r", &[]);
@@ -3886,6 +4034,17 @@ impl<'a> Body<'a> {
             x.close("w:r");
         };
         let tab_at = cx.avail.to_string();
+        // What a file lists is known once all of it is changed: until then
+        // there is a sample of each kind of line.
+        let samples: Vec<TocEntry> = (1..=if kind.is_some() { 1 } else { toc.depth })
+            .map(|level| TocEntry {
+                level,
+                number: None,
+                title: String::new(),
+                bookmark: String::new(),
+            })
+            .collect();
+        let entries = if in_file { samples } else { entries };
         for (i, entry) in entries.iter().enumerate() {
             if self.tick(x) {
                 return;
@@ -3895,7 +4054,9 @@ impl<'a> Body<'a> {
             } else {
                 format!("TOC{}", entry.level.clamp(1, 9))
             };
-            x.open("w:p", &[])
+            let level = entry.level.to_string();
+            let attrs: &[(&str, &str)] = if in_file { &[(LEVEL, &level)] } else { &[] };
+            x.open("w:p", attrs)
                 .open("w:pPr", &[])
                 .val("w:pStyle", &style);
             x.open("w:tabs", &[]);
@@ -3906,6 +4067,10 @@ impl<'a> Body<'a> {
             x.close("w:tabs").close("w:pPr");
             if i == 0 {
                 field_start(x);
+            }
+            if in_file {
+                x.close("w:p");
+                continue;
             }
             x.open(
                 "w:hyperlink",

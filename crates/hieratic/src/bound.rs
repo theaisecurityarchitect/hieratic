@@ -308,6 +308,64 @@ impl Bound {
         )
     }
 
+    /// Takes note of new controls, and of what came into the stores with
+    /// them: nothing about them has changed yet.
+    pub(crate) fn join(
+        known: Option<Self>,
+        pieces: &[Vec<Node>],
+        files: &BTreeMap<String, Vec<u8>>,
+        changed: &BTreeMap<String, Vec<u8>>,
+    ) -> Option<Self> {
+        let new: Vec<Story> = pieces
+            .iter()
+            .map(|piece| Story {
+                name: String::new(),
+                root: Element {
+                    name: "w:body".into(),
+                    children: piece.clone(),
+                    ..Element::default()
+                },
+                touched: false,
+                braces: false,
+            })
+            .collect();
+        let mut any = false;
+        each(&new, &mut |_, _| any = true);
+        if !any {
+            return known;
+        }
+        let mut all = files.clone();
+        all.extend(changed.iter().map(|(k, v)| (k.clone(), v.clone())));
+        // What stood in a store still stands in its place: new values come
+        // behind it.
+        let mut fresh = Self::read(&new, &all)?;
+        let Some(mut known) = known else {
+            return Some(fresh);
+        };
+        for (id, at) in std::mem::take(&mut fresh.ids) {
+            let part = at.map(|at| Part {
+                name: fresh.parts[at].name.clone(),
+                root: std::mem::take(&mut fresh.parts[at].root),
+                changed: false,
+            });
+            match (known.ids.get(&id).copied(), part) {
+                (Some(Some(old)), Some(part)) => known.parts[old] = part,
+                (None, Some(part)) => {
+                    known.parts.push(part);
+                    known.ids.insert(id, Some(known.parts.len() - 1));
+                }
+                _ => {}
+            }
+        }
+        known.named.borrow_mut().clear();
+        let mut before = std::mem::take(&mut known.before);
+        each(&new, &mut |sdt, b| {
+            before.entry(known.key(b)).or_default().insert(shown(sdt));
+        });
+        known.before = before;
+        Some(known)
+    }
+
     /// Where the value of a binding stands.
     fn find(&self, binding: &Element) -> Option<Place> {
         let part = (*self.ids.get(&id_of(binding))?)?;

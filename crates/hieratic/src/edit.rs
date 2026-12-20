@@ -573,7 +573,7 @@ fn has_rows(table: &Element) -> bool {
 
 /// A cell, a text box, a header, a footer and a note end with a
 /// paragraph: Word takes a file for damaged where one does not.
-fn end_with_paragraph(children: &mut Vec<Node>) {
+pub(crate) fn end_with_paragraph(children: &mut Vec<Node>) {
     let last = children.iter().rev().find_map(|n| match n {
         Node::Element(e)
             if matches!(e.name.as_str(), "w:p" | "w:tbl" | "w:sdt" | "w:customXml") =>
@@ -683,7 +683,7 @@ enum Round {
 }
 
 pub(crate) struct Filler {
-    scope: Scope,
+    pub scope: Scope,
     /// Where the change that asks for filling stands in the request.
     path: String,
     pub troubles: Vec<Trouble>,
@@ -705,6 +705,8 @@ pub(crate) struct Filler {
     /// The files that placeholders in the alternative texts of pictures
     /// named.
     images: Vec<String>,
+    /// The notes, comments and charts that hang on the text.
+    pub copies: crate::copies::Copies,
 }
 
 /// The name of a drawing that goes, because the data has no picture for
@@ -758,7 +760,7 @@ impl Filler {
 
     /// Counts what is written; stops everything when it is too much or
     /// takes too long.
-    fn charge(&mut self, nodes: usize, bytes: usize) -> bool {
+    pub fn charge(&mut self, nodes: usize, bytes: usize) -> bool {
         self.tick();
         if self.stopped {
             return false;
@@ -952,10 +954,11 @@ impl Filler {
             }
             let mut written = body(self, inner.to_vec());
             self.scope.leave(depth);
+            self.signs_of_round(&mut written);
             // What must be there only once gets a name of its own in
             // every further copy.
             if round > 0 {
-                self.renumber(&mut written, tag);
+                self.renumber(&mut written);
             }
             out.extend(written);
         }
@@ -963,12 +966,11 @@ impl Filler {
     }
 
     /// Gives the bookmarks and drawings of a copy numbers and names of
-    /// their own, and refuses what cannot be there twice.
-    fn renumber(&mut self, nodes: &mut [Node], tag: &Tag) {
+    /// their own.
+    pub fn renumber(&mut self, nodes: &mut [Node]) {
         let mut ids: BTreeMap<String, String> = BTreeMap::new();
         let mut pairs: BTreeMap<String, String> = BTreeMap::new();
         let mut stack: Vec<&mut Node> = nodes.iter_mut().collect();
-        let mut twice = None;
         // Starts come before their ends; the stack gives the last first.
         stack.reverse();
         while let Some(node) = stack.pop() {
@@ -1071,10 +1073,6 @@ impl Filler {
                         }
                     }
                 }
-                "w:footnoteReference" | "w:endnoteReference" => twice = Some("a footnote"),
-                "w:commentRangeStart" | "w:commentRangeEnd" | "w:commentReference" => {
-                    twice = Some("a comment");
-                }
                 _ => {}
             }
             e.attrs
@@ -1083,22 +1081,13 @@ impl Filler {
             children.reverse();
             stack.extend(children);
         }
-        if let Some(what) = twice {
-            self.trouble(Trouble::hint(
-                format!(
-                    "the part {} holds {what}, and it is written more than once",
-                    tag.shown()
-                ),
-                format!("move {what} out of the part, or give the part one entry"),
-            ));
-        }
     }
 
     // -- Blocks -------------------------------------------------------------
 
     /// Fills what stands in a body, a cell, a header, a footer, a note or
     /// a text box.
-    fn blocks(&mut self, children: Vec<Node>) -> Vec<Node> {
+    pub fn blocks(&mut self, children: Vec<Node>) -> Vec<Node> {
         // The paragraphs that are the start or the end of a part, and
         // which end belongs to which start.
         let sole: Vec<Option<Tag>> = children
@@ -1590,6 +1579,15 @@ impl Filler {
                     }
                     flush(&mut piece, &mut out);
                 }
+                Node::Element(mut sign)
+                    if matches!(
+                        sign.name.as_str(),
+                        "w:footnoteReference" | "w:endnoteReference" | "w:commentReference"
+                    ) =>
+                {
+                    self.sign(&mut sign, true);
+                    out.push(Node::Element(sign));
+                }
                 Node::Element(other) => {
                     let filled = self.boxes(other);
                     if filled.name != NONE {
@@ -1611,6 +1609,7 @@ impl Filler {
         ) {
             return e;
         }
+        self.chart(&mut e);
         // What is said about a drawing stands in a child of it, or on it.
         let way: &[&str] = match e.name.as_str() {
             "wp:inline" | "wp:anchor" => &["wp:docPr"],
@@ -1972,7 +1971,8 @@ fn fill_story(filler: &mut Filler, root: &mut Element) {
             .into_iter()
             .map(|n| match n {
                 Node::Element(mut note)
-                    if matches!(note.name.as_str(), "w:footnote" | "w:endnote") =>
+                    if matches!(note.name.as_str(), "w:footnote" | "w:endnote" | "w:comment")
+                        && !crate::copies::is_done(&note) =>
                 {
                     let inner = std::mem::take(&mut note.children);
                     note.children = filler.blocks(inner);
@@ -3704,7 +3704,7 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
         if roots.get(&name).is_some_and(|r| root.name != *r) {
             return Err(one(odd_file()));
         }
-        check_fields(&root, fills && !fixed).map_err(one)?;
+        check_fields(&root, fills && (!fixed || root.name == "w:comments")).map_err(one)?;
         check_content(&root).map_err(one)?;
         nodes = nodes.saturating_add(count_nodes(std::slice::from_ref(&Node::Element(
             Element::default(),
@@ -3901,7 +3901,7 @@ pub fn edit(
     let signs = signs_of(&stories[..live]);
     let notes = notes_of(&stories, &changed, &files);
     let links = links_of(&stories[..live]);
-    let bound = crate::bound::Bound::read(&stories[..live], &files);
+    let mut bound = crate::bound::Bound::read(&stories[..live], &files);
     let counts = job.steps.iter().any(|(step, _)| step.counts());
     if counts {
         places.mark(&mut stories[..live], &job.steps);
@@ -3945,6 +3945,7 @@ pub fn edit(
             // Far above the numbers Word gives.
             next_id: 0x4000_0000,
             images: Vec::new(),
+            copies: crate::copies::Copies::default(),
         };
         let mut seen = false;
         // Where the data has values for the mail merge fields of the file,
@@ -3982,8 +3983,48 @@ pub fn edit(
                 }
             }
         }
-        for story in stories.iter_mut().take(live) {
-            if !story.braces || filler.stopped {
+        // Comments stand outside of what is changed otherwise.
+        let comments = graft!().related(crate::docx::rel::COMMENTS).ok().flatten();
+        let comments = stories
+            .iter()
+            .position(|s| Some(&s.name) == comments.as_ref());
+        let answers = graft!()
+            .related(crate::docx::rel::COMMENTS_EXTENDED)
+            .ok()
+            .flatten();
+        let read = |name: &str, changed: &BTreeMap<String, Vec<u8>>| {
+            let data = changed.get(name).or_else(|| files.get(name))?;
+            xml::parse_bytes(data, limits()).ok()
+        };
+        let mut threads = answers.and_then(|name| Some((read(&name, &changed)?, name)));
+        if let Some((root, _)) = &threads {
+            filler.copies.read_answers(root);
+        }
+        // Notes and comments are filled with the text they belong to: with
+        // the values of the entry, if it stands in a part that repeats.
+        let is_note = |story: &Story| {
+            matches!(
+                story.root.name.as_str(),
+                "w:footnotes" | "w:endnotes" | "w:comments"
+            )
+        };
+        for (i, story) in stories.iter_mut().enumerate() {
+            if is_note(story) && (i < live || Some(i) == comments) {
+                if story.braces {
+                    join_everywhere(&mut story.root);
+                }
+                filler.copies.read(i, &story.root);
+            }
+        }
+        let mut drawn: Vec<String> = drawn.iter().map(|(name, _)| name.clone()).collect();
+        {
+            let mut graft = graft!();
+            let found = filler.copies.read_charts(&mut graft, &drawn);
+            work = std::mem::take(&mut graft.work);
+            found.map_err(one)?;
+        }
+        for (i, story) in stories.iter_mut().enumerate().take(live) {
+            if !story.braces || filler.stopped || is_note(story) {
                 continue;
             }
             join_everywhere(&mut story.root);
@@ -3997,18 +4038,62 @@ pub fn edit(
                 filler.place = match story.root.name.as_str() {
                     "w:hdr" => " (in a header)",
                     "w:ftr" => " (in a footer)",
-                    "w:footnotes" => " (in a footnote)",
-                    "w:endnotes" => " (in an endnote)",
                     _ => "",
                 };
+                filler.copies.story = i;
                 fill_story(&mut filler, &mut story.root);
             }
+        }
+        let left = signs_of(&stories[..live]);
+        for (i, story) in stories.iter_mut().enumerate() {
+            if !is_note(story) || i >= live && Some(i) != comments || filler.stopped {
+                continue;
+            }
+            let mut any = crate::copies::settle_notes(&mut filler, &mut story.root, &signs, &left);
+            if story.braces && holds_tags(&story.root) {
+                any = true;
+                if let Some(trouble) = left_over(&story.root) {
+                    filler.trouble(trouble);
+                }
+                filler.place = match story.root.name.as_str() {
+                    "w:footnotes" => " (in a footnote)",
+                    "w:endnotes" => " (in an endnote)",
+                    _ => " (in a comment)",
+                };
+                filler.copies.story = i;
+                fill_story(&mut filler, &mut story.root);
+            }
+            crate::copies::unmark(&mut story.root);
+            if !any {
+                continue;
+            }
+            seen = true;
+            story.touched = true;
+            if i >= live {
+                let mut text = String::from(xml::DECLARATION);
+                story.root.write(&mut text);
+                changed.insert(story.name.clone(), text.into_bytes());
+            }
+        }
+        if let Some((root, name)) = &mut threads
+            && crate::copies::settle_threads(&mut filler, root)
+        {
+            let mut text = String::from(xml::DECLARATION);
+            root.write(&mut text);
+            changed.insert(name.clone(), text.into_bytes());
+        }
+        for story in stories.iter_mut().take(live).filter(|s| s.touched) {
+            crate::copies::unmark(&mut story.root);
         }
         if !drawn.is_empty() && !filler.stopped {
             seen = true;
             let shared = crate::charting::shared_books(&files);
             let mut graft = graft!();
-            for (part, _) in &drawn {
+            let copied = crate::copies::settle_charts(&mut graft, &mut filler, &mut drawn, &shared);
+            if let Err(trouble) = copied {
+                filler.trouble(trouble);
+            }
+            for part in &drawn {
                 if let Err(trouble) = crate::charting::fill(&mut graft, part, &mut filler, &shared)
                 {
                     filler.trouble(trouble);
@@ -4084,9 +4169,22 @@ pub fn edit(
                 brought_marks.extend(marks.filter_map(|m| m.attr("w:id")).map(str::to_owned));
             }
         }
+        bound = crate::bound::Bound::join(bound, &taken.pieces, &files, &changed);
         places.pieces = taken.pieces;
         captions.extend(taken.captions);
     }
+    // What the lists of the file are made from, as it is before the changes.
+    let listed = if job.steps.iter().any(|(step, _)| step.moves()) {
+        let graft = graft!();
+        let levels =
+            crate::registers::Levels::of(graft.styles().as_ref(), graft.numbering().as_ref());
+        let root = graft.stories.first().map(|s| &s.root);
+        let listed = root.map(|root| crate::registers::Listed::of(root, &levels));
+        work = graft.work;
+        listed
+    } else {
+        None
+    };
     // Then the other changes, in their order: what the data brought is
     // changed as well.
     let mut replacer = Replacer::new(job, bounds);
@@ -4171,7 +4269,7 @@ pub fn edit(
         troubles.truncate(MAX_TROUBLES);
         return Err(troubles);
     }
-    let said;
+    let mut said;
     {
         let mut graft = graft!();
         graft.finish();
@@ -4179,6 +4277,63 @@ pub fn edit(
     }
     if counts {
         places.tidy(&mut stories[..live]);
+    }
+    if job.new.is_some() || listed.is_some() {
+        let mut graft = graft!();
+        let levels =
+            crate::registers::Levels::of(graft.styles().as_ref(), graft.numbering().as_ref());
+        let mut document = graft
+            .stories
+            .first_mut()
+            .map(|s| std::mem::take(&mut s.root))
+            .unwrap_or_default();
+        let mut fit = || -> Result<(), Trouble> {
+            if crate::pages::any(&document) {
+                let had = graft.even_pages(false)?;
+                let mut even = had;
+                let mut blanks: [Option<String>; 2] = [None, None];
+                crate::pages::settle(&mut document, &mut even, &mut |footer| {
+                    if let Some(id) = &blanks[usize::from(footer)] {
+                        return Ok(id.clone());
+                    }
+                    let id = graft.blank_margin(footer)?;
+                    blanks[usize::from(footer)] = Some(id.clone());
+                    Ok(id)
+                })?;
+                if even && !had {
+                    graft.even_pages(true)?;
+                }
+            }
+            // Those of the file are written anew, if what they list is
+            // another now.
+            let old = listed
+                .as_ref()
+                .is_some_and(|before| *before != crate::registers::Listed::of(&document, &levels));
+            for list in crate::registers::fill(&mut document, &levels, &captions, old)? {
+                graft.work.said.push(Trouble::hint(
+                    match list {
+                        "index" => "the new index is empty: no term is marked in the file",
+                        _ => "the new list is empty: the file has nothing it could list",
+                    },
+                    match list {
+                        "index" => "mark terms with {\"type\": \"index_entry\", \"text\": \"…\"}, or in Word",
+                        _ => "a table of contents lists headings; with \"target\" it lists the figures of one kind",
+                    },
+                ));
+            }
+            Ok(())
+        };
+        let done = fit();
+        if let Some(before) = &listed {
+            let now = crate::registers::Listed::of(&document, &levels);
+            now.refresh(before, &mut document);
+        }
+        if let Some(story) = graft.stories.first_mut() {
+            story.root = document;
+        }
+        graft.finish();
+        said.append(&mut graft.work.said);
+        done.map_err(one)?;
     }
     // New content may bring tracked changes of its own.
     let into: BTreeSet<usize> = places.targets.iter().copied().collect();

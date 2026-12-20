@@ -4684,15 +4684,13 @@ impl Table {
                 }
             }
         }
-        if self.repeated().is_some() {
-            if self.rows.is_empty() {
-                cx.key("repeat_rows", |cx| {
-                    cx.error_hint(
-                        "there is no row that could be repeated",
-                        "give one row that shows how they look, with empty controls in it",
-                    );
-                });
-            }
+        if self.repeated().is_some() && self.rows.is_empty() {
+            cx.key("repeat_rows", |cx| {
+                cx.error_hint(
+                    "there is no row that could be repeated",
+                    "give one row that shows how they look, with empty controls in it",
+                );
+            });
         }
         if self.column_align.len() > MAX_COLUMNS {
             cx.key("column_align", |cx| {
@@ -5620,8 +5618,14 @@ pub(crate) fn holder(path: &str, cx: &Cx) -> Option<(bool, bool)> {
         Some((around, last)) if last.bytes().all(|b| b.is_ascii_digit()) => (around, last),
         _ => (path, "0"),
     };
+    let is_change = |outer: &str| {
+        let number = outer.strip_prefix("/changes/");
+        cx.in_change && number.is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+    };
     match around.strip_suffix("/content")? {
         "" => Some((number == "0", true)),
+        // What is put into a file stands in it.
+        outer if is_change(outer) => Some((false, true)),
         outer => cx.holders.get(outer).map(|control| (false, *control)),
     }
 }
@@ -5678,13 +5682,13 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
         cx.error_hint(format!("a note cannot hold the element \"{tag}\""), hint);
         return None;
     }
-    if cx.in_change && matches!(tag.as_str(), "section" | "toc" | "index" | "bibliography") {
+    if cx.in_change
+        && (in_margin(cx) || cx.in_cell)
+        && matches!(tag.as_str(), "section" | "toc" | "index" | "bibliography")
+    {
         cx.error_hint(
-            format!("new content for a file cannot hold the element \"{tag}\""),
-            match tag.as_str() {
-                "section" => "it would change the pages around it; set up the pages in Word",
-                _ => "it is about the whole file: insert it in Word once, and Word keeps it up to date",
-            },
+            format!("a cell, a header or a footer cannot hold the element \"{tag}\""),
+            "put it into the text of the document: \"after\" names the block it goes behind",
         );
         return None;
     }
@@ -5842,6 +5846,9 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             }
             let s: Section = decode_map(map, cx, skip);
             cx.key("page", |cx| s.page.check_partial(cx));
+            if cx.in_change {
+                cx.key("page", |cx| s.page.check_in_file(cx));
+            }
             if s.cover && !first {
                 cx.key("cover", |cx| {
                     cx.error_hint(
@@ -6033,6 +6040,41 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
 }
 
 impl PageSetup {
+    /// Checks the setup of a section that goes into an existing file.
+    fn check_in_file(&self, cx: &mut Cx) {
+        let mut wrong = |key: &str, on: bool, message: &str, hint: &str| {
+            if on {
+                cx.key(key, |cx| cx.error_hint(message, hint));
+            }
+        };
+        wrong(
+            "template_section",
+            self.template_section.is_some(),
+            "there is no template to take a section from",
+            "a new section takes over the page around it; say what is to be different",
+        );
+        let behind =
+            "what lies behind the page hangs on its header, and the header of the file would go";
+        wrong(
+            "watermark",
+            self.header.is_none() && matches!(&self.watermark, Some(w) if *w != Watermark::None),
+            behind,
+            "give the section a \"header\" of its own as well",
+        );
+        wrong(
+            "background",
+            self.header.is_none() && self.background.as_ref().is_some_and(|b| !b.0.0.is_empty()),
+            behind,
+            "give the section a \"header\" of its own as well",
+        );
+        wrong(
+            "two_sided",
+            self.two_sided.is_some(),
+            "whether pages mirror each other holds for the whole file",
+            "set it in Word, or leave it out",
+        );
+    }
+
     /// Checks a setup that may still take values from the document.
     fn check_partial(&self, cx: &mut Cx) {
         if self.fill.is_some() {
@@ -6933,6 +6975,9 @@ pub struct Derived {
     /// For content that goes into an existing file: where each piece ends
     /// in the content, and the page around its place.
     pub pieces: Vec<(usize, crate::template::Room)>,
+    /// For content that goes into an existing file: the bookmarks of the
+    /// file it refers to, with the text in each.
+    pub marks: BTreeMap<String, String>,
     /// The data that controls are bound to.
     pub store: Option<std::sync::Arc<crate::control::Store>>,
     /// For a chart of a file that is drawn anew: the colours its parts have.
@@ -7670,6 +7715,7 @@ impl Decode for Changes {
                     return;
                 };
                 let mut change = FileChange::default();
+                cx.note_events.push(crate::literature::Event::Change);
                 for key in map.keys() {
                     if !CHANGE_KEYS.contains(&key.as_str()) {
                         cx.key(key, |cx| {
@@ -8565,7 +8611,7 @@ impl Document {
             );
         }
         doc.read_literature(cx);
-        doc.derived.store = crate::control::settle(cx).map(std::sync::Arc::new);
+        doc.derived.store = crate::control::settle(cx, None).map(std::sync::Arc::new);
         // A list of figures names a kind that the document has.
         let lists = std::mem::take(&mut cx.figure_lists);
         let lang = doc.props.lang.as_ref().map(|l| l.0.as_str());
@@ -8720,21 +8766,34 @@ impl Document {
         });
         new.with_template(&template, &serde_json::Map::new(), cx);
         cx.key("styles", |cx| new.check_styles(cx));
+        // What has no label in the new content can be a bookmark of the file.
+        let mut marks = BTreeMap::new();
+        cx.refs.retain(|(_, label)| {
+            let found = ground
+                .marks
+                .get(label)
+                .filter(|_| !cx.labels.contains_key(label));
+            if let Some(text) = found {
+                marks.insert(label.clone(), text.clone());
+            }
+            found.is_none()
+        });
         cx.check_refs();
-        if let Some((path, _)) = cx.cited.first().cloned() {
-            cx.error_at(
-                path,
-                "new content for a file cannot hold a citation",
-                Some("write the source as text, or as a footnote".into()),
-            );
+        for (path, name) in std::mem::take(&mut cx.property_fields) {
+            let lower = name.to_lowercase();
+            let names: Vec<&str> = new.info.custom.keys().map(String::as_str).collect();
+            if !names.iter().any(|k| k.to_lowercase() == lower) {
+                let hint = suggest(&name, &names).unwrap_or_else(|| {
+                    "Word lists them under the properties of the file, as \"custom\"".to_owned()
+                });
+                cx.error_at(
+                    path,
+                    format!("the file has no property \"{}\"", shorten(&name)),
+                    Some(hint),
+                );
+            }
         }
-        if let Some((path, _)) = cx.property_fields.first().cloned() {
-            cx.error_at(
-                path,
-                "new content for a file cannot show a property of the file",
-                Some("write its value as text".into()),
-            );
-        }
+        self.in_order_of_the_file(ground, cx);
         for change in self.changes.iter_mut().flat_map(|c| &mut c.0) {
             let Some(step) = change.place.as_ref().filter(|s| s.inserts()) else {
                 continue;
@@ -8744,6 +8803,10 @@ impl Document {
             let end = new.content.0.len();
             new.derived.pieces.push((end, ground.room(step)));
         }
+        new.read_literature(cx);
+        new.derived.store =
+            crate::control::settle(cx, ground.data.as_ref()).map(std::sync::Arc::new);
+        new.derived.marks = std::mem::take(&mut marks);
         new.draw_diagrams(cx);
         if !map.contains_key("edit") || !cx.is_ok() {
             return None;
@@ -8754,6 +8817,26 @@ impl Document {
                 cx.error(message, None);
                 None
             }
+        }
+    }
+
+    /// Puts the citations of new content in the order they get in the file,
+    /// between the notes it has, and lets their numbers go on.
+    fn in_order_of_the_file(&self, ground: &crate::template::Ground, cx: &mut Cx) {
+        use crate::literature::Event;
+        cx.works_before = ground.works();
+        let events = std::mem::take(&mut cx.note_events);
+        let chunks = events.split(|e| *e == Event::Change).skip(1);
+        let changes = self.changes.iter().flat_map(|c| &c.0);
+        let mut placed: Vec<_> = changes
+            .zip(chunks)
+            .filter_map(|(change, events)| Some((ground.place(change.place.as_ref()?), events)))
+            .collect();
+        // Behind the same block the later change stands behind.
+        placed.sort_by_key(|(at, _)| *at);
+        for (at, events) in placed {
+            cx.note_events.push(Event::Notes(ground.notes_before(at)));
+            cx.note_events.extend(events);
         }
     }
 

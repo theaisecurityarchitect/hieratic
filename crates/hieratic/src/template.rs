@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::model::{
-    BUILTIN_STYLES, ColumnWidth, FontName, PageColumns, PageSetup, StyleKind, Theme,
+    BUILTIN_STYLES, ColumnWidth, CustomValue, FontName, PageColumns, PageSetup, StyleKind, Theme,
 };
 use crate::values::{Color, Length, Sides, Size};
 use crate::xml::{self, Element, Node, XmlLimits};
@@ -1901,6 +1901,125 @@ fn info_of(files: &BTreeMap<String, Vec<u8>>) -> crate::model::Info {
     info
 }
 
+/// The properties of a file's own, with what each shows.
+fn properties_of(files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, CustomValue> {
+    let Some(Ok(root)) = files
+        .get("docProps/custom.xml")
+        .map(|data| xml::parse_bytes(data, limits()))
+    else {
+        return BTreeMap::new();
+    };
+    let all = root.elements().take(1000).filter_map(|p| {
+        let name = p.attr("name").filter(|n| !n.is_empty())?;
+        let value = p.elements().next()?;
+        let text: String = value.text().chars().take(4000).collect();
+        let kind = value.name.rsplit(':').next().unwrap_or_default();
+        let value = match kind {
+            "bool" => CustomValue::Bool(matches!(text.trim(), "true" | "1")),
+            "i4" | "int" | "i2" => CustomValue::Int(text.trim().parse().ok()?),
+            "r8" | "r4" | "decimal" => {
+                CustomValue::Number(text.trim().parse().ok().filter(|n: &f64| n.is_finite())?)
+            }
+            "filetime" | "date" if text.is_ascii() && text.len() >= 10 => CustomValue::Date(text),
+            _ => CustomValue::Text(text),
+        };
+        Some((name.to_owned(), value))
+    });
+    all.collect()
+}
+
+/// The data a file has for its controls, if Hieratic wrote any into it.
+fn data_of(files: &BTreeMap<String, Vec<u8>>) -> Option<Element> {
+    let part = data_part(files)?;
+    xml::parse_bytes(files.get(&part)?, limits()).ok()
+}
+
+/// The part with that data.
+pub(crate) fn data_part(files: &BTreeMap<String, Vec<u8>>) -> Option<String> {
+    files.keys().find_map(|name| {
+        let lower = name.to_ascii_lowercase();
+        if !lower.starts_with("customxml/item") || !lower.ends_with(".xml") {
+            return None;
+        }
+        rels_of(files, name).ok()?.iter().find_map(|rel| {
+            let props = resolve(name, &rel.target)?;
+            let is_props = !rel.external && rel.kind.ends_with("/customXmlProps");
+            let props = xml::parse_bytes(files.get(&props).filter(|_| is_props)?, limits()).ok()?;
+            let (_, id) = props
+                .attrs
+                .iter()
+                .find(|(k, _)| k.rsplit(':').next() == Some("itemID"))?;
+            id.trim()
+                .eq_ignore_ascii_case(crate::control::STORE)
+                .then(|| name.clone())
+        })
+    })
+}
+
+/// The bookmarks of a text, with the words in each.
+fn marks_of(document: &Element) -> BTreeMap<String, String> {
+    const MOST: usize = 500;
+    /// The marks that are open: number, name and text.
+    type Open = Vec<(String, String, String)>;
+    fn walk(e: &Element, open: &mut Open, out: &mut BTreeMap<String, String>) {
+        match e.name.as_str() {
+            "w:bookmarkStart" => {
+                if let (Some(id), Some(name)) = (e.attr("w:id"), e.attr("w:name"))
+                    && open.len() < 100
+                {
+                    open.push((id.to_owned(), name.to_owned(), String::new()));
+                }
+                return;
+            }
+            "w:bookmarkEnd" => {
+                if let Some(i) = open
+                    .iter()
+                    .position(|o| Some(o.0.as_str()) == e.attr("w:id"))
+                {
+                    let (_, name, text) = open.remove(i);
+                    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    out.entry(name).or_insert(text);
+                }
+                return;
+            }
+            "w:t" => {
+                let text = e.text();
+                for (_, _, all) in open.iter_mut().filter(|o| o.2.len() < MOST) {
+                    all.push_str(&text);
+                }
+                return;
+            }
+            "w:del" | "w:moveFrom" | "mc:Fallback" => return,
+            "w:p" | "w:tab" | "w:br" => open.iter_mut().for_each(|o| o.2.push(' ')),
+            _ => {}
+        }
+        for c in e.elements() {
+            walk(c, open, out);
+        }
+    }
+    let mut out = BTreeMap::new();
+    let mut open = Open::new();
+    walk(document, &mut open, &mut out);
+    // What begins and never ends marks a place.
+    for (_, name, _) in open {
+        out.entry(name).or_default();
+    }
+    out
+}
+
+/// The room for text in a shape, in twips.
+fn box_width(shape: &Element) -> Option<i32> {
+    let size = shape.child("wps:spPr")?.child("a:xfrm")?.child("a:ext")?;
+    let wide: i64 = size.attr("cx")?.trim().parse().ok()?;
+    let edge = |key: &str| {
+        let said = shape.child("wps:bodyPr").and_then(|b| b.attr(key));
+        said.and_then(|v| v.trim().parse().ok())
+            .unwrap_or(91_440i64)
+    };
+    let room = wide.checked_sub(edge("lIns"))?.checked_sub(edge("rIns"))? / 635;
+    i32::try_from(room).ok().filter(|r| *r > 0)
+}
+
 /// Where in a file new content can stand: the page around each place, and
 /// the room in the cells of its tables.
 pub(crate) struct Ground {
@@ -1919,11 +2038,17 @@ pub(crate) struct Ground {
     tables: BTreeMap<(Area, usize), usize>,
     /// What the file says about itself.
     pub info: crate::model::Info,
+    /// The bookmarks of its text, with the words in each.
+    pub marks: BTreeMap<String, String>,
+    /// The data of its controls.
+    pub data: Option<Element>,
+    /// The block of each note in the text, and whether it is an endnote.
+    notes: Vec<(usize, bool)>,
 }
 
 /// A part with blocks: the document, or one of the headers or footers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Area {
+pub(crate) enum Area {
     Document,
     Header(usize),
     Footer(usize),
@@ -1957,6 +2082,7 @@ struct Around {
     /// The headers and footers, in the order the file names them, with the
     /// number of the first section that shows each.
     margins: Vec<(Element, Option<usize>)>,
+    data: Option<Element>,
 }
 
 impl Around {
@@ -1966,8 +2092,9 @@ impl Around {
         main: &str,
         rels: &[Rel],
         document: &Element,
-        info: crate::model::Info,
+        mut info: crate::model::Info,
     ) -> Self {
+        info.custom = properties_of(files);
         let sections = crate::places::sections(document);
         let part = |id: &str| {
             let rel = rels.iter().find(|r| r.id == id && !r.external)?;
@@ -1993,7 +2120,11 @@ impl Around {
                 Some((root, shown.get(&name).copied()))
             })
             .collect();
-        Self { info, margins }
+        Self {
+            info,
+            margins,
+            data: data_of(files),
+        }
     }
 }
 
@@ -2070,6 +2201,9 @@ impl Ground {
             cells: BTreeMap::new(),
             tables: BTreeMap::new(),
             info: around.info,
+            marks: marks_of(&document),
+            data: around.data,
+            notes: Vec::new(),
         };
         crate::places::mark(&mut document);
         out.walk(&document, Area::Document);
@@ -2152,6 +2286,10 @@ impl Ground {
                         width = Some(room);
                     }
                 }
+                "w:footnoteReference" | "w:endnoteReference" if area == Area::Document => {
+                    self.notes.push((block, e.name == "w:endnoteReference"));
+                }
+                "wps:wsp" => width = box_width(e).or(width),
                 "w:bookmarkStart" => {
                     if let Some(name) = e.attr("w:name") {
                         self.bookmarks.entry(name.to_owned()).or_insert(Spot {
@@ -2181,8 +2319,44 @@ impl Ground {
         }
     }
 
-    /// The room for what a step puts into the file.
-    pub fn room(&self, step: &crate::places::Step) -> Room {
+    /// How many works the lists of literature in the file have, if they are
+    /// numbered.
+    pub fn works(&self) -> usize {
+        let entries = || {
+            self.marks
+                .iter()
+                .filter(|(name, _)| name.starts_with("_Bib"))
+        };
+        let most = entries().count();
+        let number = |text: &str| -> Option<usize> {
+            let text = text.trim_start_matches(['[', '(', ' ']);
+            let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+            text[..digits].parse().ok()
+        };
+        let numbers = entries().filter_map(|(_, text)| number(text));
+        numbers.filter(|n| *n <= most).max().unwrap_or(0)
+    }
+
+    /// How many footnotes and endnotes stand in front of a place.
+    pub fn notes_before(&self, at: (Area, usize)) -> [usize; 2] {
+        let mut out = [0; 2];
+        for (_, end) in self
+            .notes
+            .iter()
+            .filter(|(b, _)| *b < at.1 && at.0 == Area::Document)
+        {
+            out[usize::from(*end)] += 1;
+        }
+        out
+    }
+
+    /// The part and the block a step puts something in front of.
+    pub fn place(&self, step: &crate::places::Step) -> (Area, usize) {
+        let spot = self.spot(step);
+        (spot.area, spot.block)
+    }
+
+    fn spot(&self, step: &crate::places::Step) -> Spot {
         use crate::places::{Anchor as A, Step};
         let (area, step) = match step {
             Step::In(part, step) => {
@@ -2201,7 +2375,7 @@ impl Ground {
             block: usize::MAX,
             width: None,
         };
-        let spot = match step {
+        match step {
             Step::Insert { anchor, .. } => match anchor {
                 A::After(None) => end,
                 // Behind the last block of a section the next one begins.
@@ -2226,7 +2400,12 @@ impl Ground {
                 A::Control(name) => self.controls.get(name).copied().unwrap_or(end),
             },
             _ => end,
-        };
+        }
+    }
+
+    /// The room for what a step puts into the file.
+    pub fn room(&self, step: &crate::places::Step) -> Room {
+        let spot = self.spot(step);
         let page = match spot.area {
             Area::Document => self
                 .sections

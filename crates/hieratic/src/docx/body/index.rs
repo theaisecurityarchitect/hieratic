@@ -4,6 +4,7 @@ use super::{Body, field};
 use crate::docx::props::RunExtra;
 use crate::index::{Index, IndexEntry, IndexPages, lines};
 use crate::model::{Block, Inl, TextProps};
+use crate::registers::{LEVEL, NEW};
 use crate::xml::Xml;
 
 /// The marks in a line of text. Those in notes are found with the blocks of
@@ -56,8 +57,12 @@ impl Body<'_> {
             }
             _ => {}
         });
-        let par = |x: &mut Xml, style: &str, tab: bool| {
-            x.open("w:p", &[]).open("w:pPr", &[]).val("w:pStyle", style);
+        let par = |x: &mut Xml, style: &str, tab: bool, level: Option<usize>| {
+            match level {
+                Some(level) => x.open("w:p", &[(LEVEL, &level.to_string())]),
+                None => x.open("w:p", &[]),
+            };
+            x.open("w:pPr", &[]).val("w:pStyle", style);
             if tab {
                 x.open("w:tabs", &[]);
                 x.empty(
@@ -83,16 +88,17 @@ impl Body<'_> {
                 .close("w:r");
         };
         if let Some(title) = &index.title {
-            par(x, "TOCHeading", false);
+            par(x, "TOCHeading", false, None);
             text(x, title);
             x.close("w:p");
         }
+        let in_file = !self.doc.derived.pieces.is_empty();
         let begin = |x: &mut Xml| {
-            x.open("w:r", &[]);
-            x.empty(
-                "w:fldChar",
-                &[("w:fldCharType", "begin"), ("w:dirty", "true")],
-            );
+            let mut attrs = vec![("w:fldCharType", "begin"), ("w:dirty", "true")];
+            if in_file {
+                attrs.push((NEW, "index"));
+            }
+            x.open("w:r", &[]).empty("w:fldChar", &attrs);
             x.close("w:r").open("w:r", &[]);
             x.leaf(
                 "w:instrText",
@@ -104,19 +110,37 @@ impl Body<'_> {
         };
         let mut started = false;
         let right = index.pages == IndexPages::Right;
+        if in_file {
+            // The terms of the whole file are known once all of it is
+            // changed: until then there is a sample of each kind of line.
+            let deepest = found.iter().map(|e| e.term.0.len()).max().unwrap_or(0);
+            let letters = std::iter::once(0).filter(|_| index.letters);
+            for level in letters.chain(1..=deepest.clamp(3, crate::index::MAX_LEVELS)) {
+                let style = match level {
+                    0 => "IndexHeading".to_owned(),
+                    n => format!("Index{n}"),
+                };
+                par(x, &style, right && level > 0, Some(level));
+                if !std::mem::replace(&mut started, true) {
+                    begin(x);
+                }
+                x.close("w:p");
+            }
+            found.clear();
+        }
         for line in lines(found.into_iter()) {
             if self.tick(x) {
                 return;
             }
             if let Some(letter) = line.letter.filter(|_| index.letters) {
-                par(x, "IndexHeading", false);
+                par(x, "IndexHeading", false, None);
                 if !std::mem::replace(&mut started, true) {
                     begin(x);
                 }
                 text(x, &letter.to_string());
                 x.close("w:p");
             }
-            par(x, &format!("Index{}", line.level + 1), right);
+            par(x, &format!("Index{}", line.level + 1), right, None);
             if !std::mem::replace(&mut started, true) {
                 begin(x);
             }

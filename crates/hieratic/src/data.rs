@@ -180,6 +180,11 @@ impl Scope {
         self.names.len()
     }
 
+    /// The names in force, with their values.
+    pub fn names(&self) -> &[(String, Value)] {
+        &self.names
+    }
+
     /// Gives a value a name until [`Self::leave`] takes it back.
     pub fn name(&mut self, name: &str, value: Value) {
         self.names.push((name.to_owned(), value));

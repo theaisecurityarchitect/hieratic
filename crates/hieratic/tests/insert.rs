@@ -349,16 +349,20 @@ fn mistakes_are_told() {
         ),
         (r#"{"block": 1, "content": null}"#, "missing"),
         (
-            r#"{"content": {"type": "toc"}}"#,
-            "cannot hold the element \"toc\"",
+            r#"{"in": "header 1", "content": {"type": "toc"}}"#,
+            "header",
         ),
         (
-            r#"{"content": [{"type": "section", "content": "x"}]}"#,
-            "\"section\"",
+            r#"{"table": 1, "row": 1, "cell": 1, "content": [{"type": "section", "content": "x"}]}"#,
+            "section",
         ),
         (
-            r#"{"content": {"type": "bibliography", "sources": []}}"#,
-            "\"bibliography\"",
+            r#"{"content": {"type": "section", "page": {"two_sided": true}, "content": "x"}}"#,
+            "mirror each other",
+        ),
+        (
+            r#"{"content": [[{"type": "field", "name": "property", "property": "none"}]]}"#,
+            "the file has no property",
         ),
         (
             r#"{"content": [[{"type": "cite", "to": "k"}]]}"#,

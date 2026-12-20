@@ -1493,10 +1493,23 @@ impl Places {
             Step::Bookmark { name, text } => {
                 self.charge(8, text.len())?;
                 for story in stories.iter_mut() {
-                    if set_bookmark(&mut story.root, name, text)? {
-                        story.touched = true;
-                        return Ok(());
+                    let mut path = Vec::new();
+                    if !bookmark_path(&story.root, name, &mut path) {
+                        continue;
                     }
+                    if let Some(what) = not_for_text(&story.root, &path) {
+                        return Err(Trouble::hint(
+                            format!("the bookmark \"{}\" stands in {what}", shorten(name)),
+                            "set the bookmark around plain text, in Word",
+                        ));
+                    }
+                    let holds = |e: &Element| bookmark_path(e, name, &mut Vec::new());
+                    for way in both(&story.root, &path, &holds) {
+                        let root = at_mut(&mut story.root, &way).ok_or_else(lost)?;
+                        set_bookmark(root, name, text)?;
+                    }
+                    story.touched = true;
+                    return Ok(());
                 }
                 let mut names = Vec::new();
                 for story in stories.iter() {
@@ -2004,26 +2017,7 @@ impl Places {
             ));
         }
         // Plain paragraphs look like those that stood there.
-        if let Some(style) = tc
-            .elements()
-            .find(|e| e.name == "w:p")
-            .and_then(|p| p.child("w:pPr"))
-            .and_then(|p| p.child("w:pStyle"))
-        {
-            for p in new.iter_mut().filter_map(el_mut) {
-                if p.name != "w:p" {
-                    continue;
-                }
-                if p.child("w:pPr").is_none() {
-                    p.children.insert(0, empty("w:pPr"));
-                }
-                if let Some(ppr) = child_mut(p, "w:pPr")
-                    && ppr.child("w:pStyle").is_none()
-                {
-                    ppr.children.insert(0, Node::Element(style.clone()));
-                }
-            }
-        }
+        look_like(&mut new, tc.elements());
         no_prompt(body, &path);
         let tc = at_mut(body, &path).ok_or_else(lost)?;
         tc.children
@@ -2559,6 +2553,30 @@ fn between_tables() -> Node {
     )
 }
 
+/// Gives new plain paragraphs the style of the first one that stood there.
+fn look_like<'e>(new: &mut [Node], mut old: impl Iterator<Item = &'e Element>) {
+    let Some(style) = old
+        .find(|e| e.name == "w:p")
+        .and_then(|p| p.child("w:pPr"))
+        .and_then(|p| p.child("w:pStyle"))
+    else {
+        return;
+    };
+    for p in new.iter_mut().filter_map(el_mut) {
+        if p.name != "w:p" {
+            continue;
+        }
+        if p.child("w:pPr").is_none() {
+            p.children.insert(0, empty("w:pPr"));
+        }
+        if let Some(ppr) = child_mut(p, "w:pPr")
+            && ppr.child("w:pStyle").is_none()
+        {
+            ppr.children.insert(0, Node::Element(style.clone()));
+        }
+    }
+}
+
 /// Puts new content into a list of blocks. Tables do not grow together
 /// with those beside them, and the text does not end with a table. What
 /// is added later behind the same block stands behind it.
@@ -2595,23 +2613,94 @@ fn insert(list: &mut Vec<Node>, to: usize, mut new: Vec<Node>, number: usize) {
 }
 
 /// Whether what a way leads to holds blocks to which others can be added:
-/// the text of the document, a header, a footer, the cell of a table in
-/// them, or a content control around blocks there.
+/// the text of the document, a header, a footer, a note, the cell of a table
+/// or a text box in them, or a content control around blocks there.
 fn in_the_text(root: &Element, path: &[usize]) -> bool {
-    let takes = |name: &str| matches!(name, "w:body" | "w:tc" | "w:hdr" | "w:ftr");
+    let takes = |name: &str| {
+        matches!(
+            name,
+            "w:body" | "w:tc" | "w:hdr" | "w:ftr" | "w:footnote" | "w:endnote" | "w:txbxContent"
+        )
+    };
     let mut e = root;
     let mut blocks = takes(&root.name);
     for &i in path {
         match e.children.get(i).and_then(el) {
-            Some(next) if matches!(next.name.as_str(), "w:body" | "w:tbl" | "w:tr" | "w:tc") => {
+            Some(next) if wrapper(&next.name) => e = next,
+            Some(next) => {
                 blocks = takes(&next.name);
                 e = next;
             }
-            Some(next) if wrapper(&next.name) => e = next,
-            _ => return false,
+            None => return false,
         }
     }
     blocks
+}
+
+/// Refuses content that Word does not take in the place it goes to. `path`
+/// leads there from the root of a part.
+fn fits(root: &Element, path: &[usize], new: &[Node], what: &str) -> Result<(), Trouble> {
+    let (mut cell, mut tight) = (false, None);
+    let mut e = root;
+    for i in path {
+        match e.name.as_str() {
+            "w:tc" | "w:hdr" | "w:ftr" => cell = true,
+            "w:footnote" | "w:endnote" => tight = tight.or(Some("a note")),
+            "w:txbxContent" => tight = Some("a text box"),
+            _ => {}
+        }
+        match e.children.get(*i).and_then(el) {
+            Some(next) => e = next,
+            None => break,
+        }
+    }
+    let mut stack: Vec<&Element> = new.iter().filter_map(el).collect();
+    while let Some(e) = stack.pop() {
+        let no = match e.name.as_str() {
+            "w:sectPr" if cell || tight.is_some() => "a section",
+            "w:footnoteReference" | "w:endnoteReference" if tight.is_some() => "a note",
+            "w:commentReference" if tight == Some("a text box") => "a comment",
+            "wps:wsp" | "wpg:wgp" | "wpc:wpc" if tight.is_some() => "a shape or a drawing",
+            _ => {
+                stack.extend(e.elements());
+                continue;
+            }
+        };
+        return Err(Trouble::hint(
+            format!(
+                "{what} stands in {}, where Word takes no {}",
+                tight.unwrap_or("a cell, a header or a footer"),
+                no.trim_start_matches("a ")
+            ),
+            "put it into the text of the document",
+        ));
+    }
+    Ok(())
+}
+
+/// The ways to what holds a place: Word keeps a text box twice, for itself
+/// and for programs that do not know the newer kind, and both are changed.
+/// Gives the ways to the two, or the empty one to the part itself.
+fn both(root: &Element, path: &[usize], holds: &dyn Fn(&Element) -> bool) -> Vec<Vec<usize>> {
+    let mut e = root;
+    for (depth, i) in path.iter().enumerate() {
+        if e.name == "mc:AlternateContent" {
+            let kept = e.children.iter().enumerate();
+            return kept
+                .filter(|(_, n)| el(n).is_some_and(holds))
+                .map(|(k, _)| {
+                    let mut way = path[..depth].to_vec();
+                    way.push(k);
+                    way
+                })
+                .collect();
+        }
+        match e.children.get(*i).and_then(el) {
+            Some(next) => e = next,
+            None => break,
+        }
+    }
+    vec![Vec::new()]
 }
 
 /// Puts new content in place of the paragraphs a bookmark is around. The
@@ -2643,29 +2732,53 @@ fn at_bookmark(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), 
         ));
     };
     let story = &mut stories[at_story];
-    let start = at(&story.root, &path).ok_or_else(lost)?.clone();
+    let what = format!("the bookmark \"{shown}\"");
+    fits(&story.root, &path, &new, &what)?;
+    // Locks and fields around a text box hold for what is in it, too.
+    free(&story.root, &path, Change::Blocks, &what)?;
+    let holds = |e: &Element| bookmark_path(e, name, &mut Vec::new());
+    for way in both(&story.root, &path, &holds) {
+        let root = at_mut(&mut story.root, &way).ok_or_else(lost)?;
+        around_bookmark(root, name, new.clone(), LINE)?;
+    }
+    story.touched = true;
+    Ok(())
+}
+
+/// The same in a part, or in one of the two kinds Word keeps a text box in.
+#[allow(clippy::too_many_lines)]
+fn around_bookmark(
+    root: &mut Element,
+    name: &str,
+    mut new: Vec<Node>,
+    line: &'static str,
+) -> Result<(), Trouble> {
+    let shown = shorten(name);
+    let note = matches!(root.name.as_str(), "w:footnotes" | "w:endnotes");
+    let mut path = Vec::new();
+    if !bookmark_path(root, name, &mut path) {
+        return Err(lost());
+    }
+    let start = at(root, &path).ok_or_else(lost)?.clone();
     let id = start.attr("w:id").unwrap_or_default().to_owned();
     // The way to the list of blocks, and the block the bookmark starts in.
     let depth = (0..path.len())
         .rev()
-        .find(|d| in_the_text(&story.root, &path[..*d]))
+        .find(|d| in_the_text(root, &path[..*d]))
         .unwrap_or(0);
     let (way, first) = (&path[..depth], path[depth]);
     let inside = depth + 1 < path.len();
-    let plain_block = at(&story.root, &path[..=depth]).is_some_and(|e| !inside || e.name == "w:p");
-    if !in_the_text(&story.root, way) || !plain_block || start.attr("w:colFirst").is_some() {
+    let plain_block = at(root, &path[..=depth]).is_some_and(|e| !inside || e.name == "w:p");
+    if !in_the_text(root, way) || !plain_block || start.attr("w:colFirst").is_some() {
         return Err(Trouble::hint(
-            format!(
-                "the bookmark \"{shown}\" stands in a text box or a note, or around rows or cells of a table"
-            ),
-            "new content goes into the text, into a cell, a header or a footer; set the bookmark around paragraphs there, in Word",
+            format!("the bookmark \"{shown}\" stands around rows or cells of a table"),
+            "new content goes into the text, into a cell, a header, a footer, a note or a text box; set the bookmark around paragraphs there, in Word",
         ));
     }
     let what = format!("the bookmark \"{shown}\"");
-    free(&story.root, &path[..=depth], Change::Blocks, &what)?;
-    not_in_a_field(&story.root, &path[..=depth])?;
-    let same_number = story
-        .root
+    free(root, &path[..=depth], Change::Blocks, &what)?;
+    not_in_a_field(root, &path[..=depth])?;
+    let same_number = root
         .descendants("w:bookmarkStart")
         .into_iter()
         .filter(|b| b.attr("w:id") == Some(id.as_str()))
@@ -2679,7 +2792,7 @@ fn at_bookmark(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), 
         ));
     }
     let prompt_way = way.to_vec();
-    let list = &mut at_mut(&mut story.root, way).ok_or_else(lost)?.children;
+    let list = &mut at_mut(root, way).ok_or_else(lost)?.children;
 
     /// Whether there is anything to see before and behind the end (or the
     /// start) of the bookmark in a paragraph; `None` if it is not there.
@@ -2714,7 +2827,7 @@ fn at_bookmark(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), 
     let wide = || {
         Trouble::hint(
             format!("the bookmark \"{shown}\" is around a part of a paragraph"),
-            LINE,
+            line,
         )
     };
     let starts = el(&list[first]).ok_or_else(lost)?;
@@ -2760,7 +2873,7 @@ fn at_bookmark(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), 
                     format!(
                         "the bookmark \"{shown}\" holds the end of a section, which says how the pages before it look"
                     ),
-                    LINE,
+                    line,
                 ));
             }
         }
@@ -2771,8 +2884,12 @@ fn at_bookmark(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), 
     if let Some(what) = held_by_others(&all) {
         return Err(Trouble::hint(
             format!("the bookmark \"{shown}\" holds {what} that goes on outside it"),
-            LINE,
+            line,
         ));
+    }
+    // Text in a note is small.
+    if note {
+        look_like(&mut new, list[first..=last].iter().filter_map(el));
     }
     let mut end = start.clone();
     end.name = "w:bookmarkEnd".into();
@@ -2793,8 +2910,7 @@ fn at_bookmark(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), 
         to += list.len() - before;
         list.insert(to, Node::Element(end));
     }
-    no_prompt(&mut story.root, &prompt_way);
-    story.touched = true;
+    no_prompt(root, &prompt_way);
     Ok(())
 }
 
@@ -2811,7 +2927,7 @@ fn drop_mark(e: &mut Element, id: &str) {
 }
 
 /// Puts new content into a content control around paragraphs.
-fn into_control(stories: &mut [Story], name: &str, mut new: Vec<Node>) -> Result<(), Trouble> {
+fn into_control(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(), Trouble> {
     let shown = shorten(name);
     let mut found: Vec<(usize, Vec<usize>)> = Vec::new();
     for key in ["w:tag", "w:alias"] {
@@ -2824,13 +2940,26 @@ fn into_control(stories: &mut [Story], name: &str, mut new: Vec<Node>) -> Result
             break;
         }
     }
-    if found.len() > 1 {
+    let holds = |e: &Element| {
+        ["w:tag", "w:alias"].iter().any(|key| {
+            let mut paths = Vec::new();
+            control_paths(e, key, name, &mut Vec::new(), &mut paths);
+            !paths.is_empty()
+        })
+    };
+    // One in a text box is there twice, for Word and for older programs.
+    let ways = match found.first() {
+        Some((s, path)) => both(&stories[*s].root, path, &holds),
+        None => Vec::new(),
+    };
+    let twice = ways.len() == found.len() && found.iter().all(|(s, _)| *s == found[0].0);
+    if found.len() > 1 && !twice {
         return Err(Trouble::hint(
             format!("the file has several content controls \"{shown}\""),
             "new content goes to one place; give the control a tag of its own, in Word",
         ));
     }
-    let Some((s, path)) = found.pop() else {
+    let Some((s, path)) = found.into_iter().next() else {
         if stories.iter().any(|s| crate::formfield::has(&s.root, name)) {
             return Err(Trouble::hint(
                 format!("\"{shown}\" is an old form field, which takes no content"),
@@ -2843,18 +2972,51 @@ fn into_control(stories: &mut [Story], name: &str, mut new: Vec<Node>) -> Result
         ));
     };
     let story = &mut stories[s];
+    fits(
+        &story.root,
+        &path,
+        &new,
+        &format!("the content control \"{shown}\""),
+    )?;
+    free(
+        &story.root,
+        &path,
+        Change::Inside,
+        &format!("the content control \"{shown}\""),
+    )?;
+    for way in ways {
+        let root = at_mut(&mut story.root, &way).ok_or_else(lost)?;
+        let mut paths = Vec::new();
+        for key in ["w:tag", "w:alias"] {
+            control_paths(root, key, name, &mut Vec::new(), &mut paths);
+        }
+        let path = paths.into_iter().next().ok_or_else(lost)?;
+        fill_control(root, &path, &shown, new.clone())?;
+    }
+    story.touched = true;
+    Ok(())
+}
+
+/// The same in a part, or in one of the two kinds Word keeps a text box in.
+fn fill_control(
+    root: &mut Element,
+    path: &[usize],
+    shown: &str,
+    mut new: Vec<Node>,
+) -> Result<(), Trouble> {
+    let note = matches!(root.name.as_str(), "w:footnotes" | "w:endnotes");
     let outside = path.len() - 1;
-    if !in_the_text(&story.root, &path[..outside]) {
+    if !in_the_text(root, &path[..outside]) {
         return Err(Trouble::hint(
             format!("the content control \"{shown}\" does not stand around paragraphs of the text"),
-            "in Word, put a rich text control around a whole paragraph, not in a line, a text box or a note",
+            "in Word, put a rich text control around a whole paragraph, not in a line",
         ));
     }
     let what = format!("the content control \"{shown}\"");
-    free(&story.root, &path, Change::Inside, &what)?;
-    not_in_a_field(&story.root, &path)?;
-    no_prompt(&mut story.root, &path[..outside]);
-    let sdt = at_mut(&mut story.root, &path).ok_or_else(lost)?;
+    free(root, path, Change::Inside, &what)?;
+    not_in_a_field(root, path)?;
+    no_prompt(root, &path[..outside]);
+    let sdt = at_mut(root, path).ok_or_else(lost)?;
     let pr = sdt.child("w:sdtPr").ok_or_else(lost)?;
     if is_locked(pr) {
         return Err(Trouble::hint(
@@ -2900,6 +3062,9 @@ fn into_control(stories: &mut [Story], name: &str, mut new: Vec<Node>) -> Result
             .retain(|n| !matches!(n, Node::Element(e) if e.name == "w:showingPlcHdr"));
     }
     let content = child_mut(sdt, "w:sdtContent").ok_or_else(lost)?;
+    if note {
+        look_like(&mut new, content.elements());
+    }
     let mut left = Vec::new();
     leavings(&content.children, &mut left);
     content.children = left;
@@ -2913,7 +3078,6 @@ fn into_control(stories: &mut [Story], name: &str, mut new: Vec<Node>) -> Result
     } else {
         content.children.extend(new);
     }
-    story.touched = true;
     Ok(())
 }
 

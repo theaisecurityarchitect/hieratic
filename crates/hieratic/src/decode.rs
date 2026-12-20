@@ -128,6 +128,8 @@ pub struct Cx {
     /// The fields that show a property: where each stands and the
     /// property it names.
     pub property_fields: Vec<(String, String)>,
+    /// How many works the lists of a file that is changed have.
+    pub works_before: usize,
     /// The template the document is written into.
     pub template: Option<std::sync::Arc<crate::template::Template>>,
     /// Whether a template was named that could not be read. Its styles
@@ -215,6 +217,7 @@ impl Cx {
             cites: Vec::new(),
             cite_shapes: Vec::new(),
             note_events: Vec::new(),
+            works_before: 0,
             bibliography: None,
             property_fields: Vec::new(),
             template: None,

@@ -126,8 +126,8 @@ Fields, controls and notes
 - [x] Dates with the names of months and days; cells over several rows in rows that repeat; sections and the bibliography in a control
 
 Changing a file
-- [ ] New content with a table of contents, an index, sections, citations, bound controls, fields of properties, and references to bookmarks of the file
-- [ ] Notes and comments in parts that repeat; placeholders in comments; charts of their own in repeated parts; bookmarks in text boxes
+- [x] New content with a table of contents, an index, sections, citations, bound controls, fields of properties, and references to bookmarks of the file
+- [x] Notes and comments in parts that repeat; placeholders in comments; charts of their own in repeated parts; bookmarks in text boxes
 - [ ] Mail merge: address blocks, greeting lines, fields inside `IF`, the looks of numbers and dates
 - [ ] Fields over several paragraphs taken out as a tracked change
 

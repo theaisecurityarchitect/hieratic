@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use serde_json::{Map, Value, json};
 
-use crate::bib::cite::{Citation, Entry, Item, Show, write};
+use crate::bib::cite::{Citation, Entry, Item, Show, write_behind};
 use crate::bib::csl::Style;
 use crate::bib::render::Run;
 use crate::bib::{STYLES, Work, csl, import, terms::Language};
@@ -313,6 +313,10 @@ pub enum Event {
     Note(bool),
     /// A citation, in the text or in the note that began last.
     Cite(usize, bool),
+    /// A change of a file begins: what follows goes to its place.
+    Change,
+    /// So many footnotes and endnotes of the file stand in front.
+    Notes([usize; 2]),
 }
 
 impl Cite {
@@ -565,6 +569,8 @@ impl Bibliography {
         // The number of the last footnote, and of the last endnote.
         let mut counts = starts.map(|s| (s as usize).saturating_sub(1));
         let mut end = false;
+        // Those of a file that is changed.
+        let mut file = [0usize; 2];
         // The order of the citations in the text. They may have been read
         // in another one.
         let mut order = Vec::with_capacity(cites.len());
@@ -573,6 +579,13 @@ impl Bibliography {
                 Event::Note(is_end) => {
                     end = is_end;
                     counts[usize::from(end)] += 1;
+                }
+                Event::Change => {}
+                Event::Notes(of_file) => {
+                    for ((count, more), known) in counts.iter_mut().zip(of_file).zip(&mut file) {
+                        *count += more.saturating_sub(*known);
+                        *known = more;
+                    }
                 }
                 Event::Cite(i, in_note) => {
                     let Some(cite) = cites.get(i) else { continue };
@@ -641,7 +654,15 @@ impl Bibliography {
             }
         }
         let words = Language::new(&style, &lang, region.as_deref());
-        let written = match write(&style, &words, &works, &list, spec.all, until) {
+        let written = match write_behind(
+            cx.works_before,
+            &style,
+            &words,
+            &works,
+            &list,
+            spec.all,
+            until,
+        ) {
             Ok(written) => written,
             Err(e) => {
                 cx.error_at(path.to_owned(), e, None);
