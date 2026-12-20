@@ -20,6 +20,9 @@ contains:
   bring none (Copyright 2014 PDFium Authors and Foxit Software Inc., BSD
   licence) and tables of letters from Adobe (BSD licence). The licences are in
   Medu in crates/medu/fonts/LICENSE-FoxitFonts.txt and LICENSE-AdobeCMaps.txt.
+- the package arrayref 0.3.9, which the drawing of the pages uses, Copyright
+  (c) 2015 David Roundy, under the BSD 2-Clause licence. Its text is in
+  licenses/LICENSE-arrayref.txt.
 - a colour profile for CMYK from the Compact ICC Profiles by Clinton Ingram
   (CC0 1.0).
 

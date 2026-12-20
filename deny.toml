@@ -21,6 +21,9 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
+# Allowed by the owner for this package only; it comes with Medu, which reads
+# pages of PDF files.
+exceptions = [{ crate = "arrayref", allow = ["BSD-2-Clause"] }]
 
 [bans]
 multiple-versions = "warn"
