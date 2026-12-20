@@ -152,6 +152,18 @@ impl Copies {
         Ok(())
     }
 
+    /// How many notes, charts and comments were written until now.
+    pub fn so_far(&self) -> [usize; 3] {
+        [self.made.len(), self.charts.len(), self.threads.len()]
+    }
+
+    /// Forgets those that were written since then.
+    pub fn back_to(&mut self, [made, charts, threads]: [usize; 3]) {
+        self.made.truncate(made);
+        self.charts.truncate(charts);
+        self.threads.truncate(threads);
+    }
+
     fn paragraph(&mut self) -> String {
         loop {
             self.next_paragraph += 1;

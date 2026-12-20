@@ -4135,6 +4135,7 @@ pub(crate) fn describe<'t>(
     out.insert("bookmarks".into(), Value::Array(bookmarks));
     out.insert("controls".into(), Value::Array(controls));
     out.insert("placeholders".into(), json!(placeholders));
+    let mut columns = crate::merge::listed(columns);
     if !columns.is_empty() {
         columns.truncate(LISTED);
         out.insert("merge_fields".into(), json!(columns));

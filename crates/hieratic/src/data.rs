@@ -154,6 +154,11 @@ impl Scope {
         self.ask(|filler, names| filler.sentence(&format!("{{{{ {source} }}}}"), "", names))
     }
 
+    /// The value a placeholder stands for, as it is in the data.
+    pub fn value(&mut self, source: &str) -> Result<Value, Fault> {
+        self.ask(|filler, names| filler.value(source, "", names))
+    }
+
     /// Whether a test holds. A value that does not exist counts as false.
     pub fn test(&mut self, source: &str) -> Result<bool, Fault> {
         self.ask(|filler, names| filler.test(source, "", names))
@@ -188,6 +193,14 @@ impl Scope {
     /// Gives a value a name until [`Self::leave`] takes it back.
     pub fn name(&mut self, name: &str, value: Value) {
         self.names.push((name.to_owned(), value));
+    }
+
+    /// Gives the names that were given first other values. The names stay
+    /// the same ones.
+    pub fn rename(&mut self, names: Vec<(String, Value)>) {
+        for (old, new) in self.names.iter_mut().zip(names) {
+            *old = new;
+        }
     }
 
     /// Takes back the names given since there were `depth` of them.

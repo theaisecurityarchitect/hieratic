@@ -210,7 +210,7 @@ fn letter_number(letters: &str) -> usize {
 
 /// What a text is sorted by: letters without accents and case, numbers by
 /// their value, nothing else.
-fn collated(text: &str, lang: &str) -> String {
+pub(crate) fn collated(text: &str, lang: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut digits = String::new();
     for c in bare(text).to_lowercase().chars().chain([' ']) {

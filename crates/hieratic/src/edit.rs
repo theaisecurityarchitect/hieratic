@@ -86,6 +86,8 @@ pub struct Fill<'a> {
     pub lang: &'a str,
     /// What calculating may cost.
     pub limits: &'a DataLimits,
+    /// The list of the data the text is written for, once for each entry.
+    pub records: Option<&'a str>,
 }
 
 /// What to do with a file.
@@ -190,6 +192,16 @@ impl Tag {
 
     pub fn shown(&self) -> String {
         shorten(&self.raw)
+    }
+
+    /// What is asked for.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether it stands for a mail merge field.
+    fn is_merged(&self) -> bool {
+        crate::merge::is_ask(&self.name)
     }
 }
 
@@ -707,6 +719,8 @@ pub(crate) struct Filler {
     images: Vec<String>,
     /// The notes, comments and charts that hang on the text.
     pub copies: crate::copies::Copies,
+    /// What the mail merge fields ask.
+    pub merge: crate::merge::Merge,
 }
 
 /// The name of a drawing that goes, because the data has no picture for
@@ -718,12 +732,26 @@ fn about_itself(e: &Element) -> bool {
     e.name.starts_with("v:") || e.name.ends_with(":docPr") || e.name.ends_with(":cNvPr")
 }
 
+/// What the placeholders of a part may name: all its text.
+fn said(root: &Element) -> String {
+    let mut out = String::new();
+    for text in root.descendants("w:t") {
+        out.push_str(&text.text());
+    }
+    let about = root.descendants("wp:docPr");
+    for e in about {
+        out.push_str(e.attr("descr").unwrap_or_default());
+    }
+    out.push(' ');
+    out
+}
+
 /// Whether there are placeholders in a part: in its text, or in what is
 /// said about its pictures.
-fn holds_tags(root: &Element) -> bool {
+pub(crate) fn holds_tags(root: &Element) -> bool {
     let mut stack = vec![root];
     while let Some(e) = stack.pop() {
-        if e.name == "w:t" && text_of(e).contains("{{")
+        if matches!(e.name.as_str(), "w:t" | "w:instrText") && text_of(e).contains("{{")
             || e.attrs
                 .iter()
                 .any(|(k, v)| matches!(k.as_str(), "descr" | "title" | "alt") && v.contains("{{"))
@@ -880,6 +908,14 @@ impl Filler {
 
     /// The text a value stands for.
     pub fn value_text(&mut self, tag: &Tag) -> String {
+        if tag.is_merged() {
+            self.filled += 1;
+            let text = self.merged(tag);
+            if !self.charge(0, text.len()) {
+                return String::new();
+            }
+            return text.replace("\r\n", "\n").replace('\r', "\n");
+        }
         if crate::imagery::asked(&tag.name).is_some() {
             self.trouble(Trouble::hint(
                 format!(
@@ -909,6 +945,12 @@ impl Filler {
     /// How often a part is written, and with what entry each time.
     fn rounds(&mut self, tag: &Tag) -> Vec<Round> {
         self.filled += 1;
+        if tag.is_merged() {
+            return match self.merged_test(tag) {
+                true => vec![Round::Plain],
+                false => Vec::new(),
+            };
+        }
         if tag.kind == Kind::If {
             return match self.scope.test(&tag.name) {
                 Ok(true) => vec![Round::Plain],
@@ -1146,7 +1188,8 @@ impl Filler {
                     None => {
                         // A paragraph that holds nothing but parts, all
                         // of which were left out, goes with them.
-                        let only_parts = Some(i) != last_block && only_parts(e);
+                        let only_parts =
+                            Some(i) != last_block && only_parts(e, !self.merge.keeps_blank_lines);
                         let filled = self.paragraph(e.clone());
                         if !(only_parts && is_bare(&filled)) {
                             out.push(Node::Element(filled));
@@ -1579,6 +1622,24 @@ impl Filler {
                     }
                     flush(&mut piece, &mut out);
                 }
+                // A value in the code of a field. Only mail merge fields
+                // are written there.
+                Node::Element(mut code)
+                    if code.name == "w:instrText" && text_of(&code).contains("{{") =>
+                {
+                    let text = text_of(&code);
+                    let (mut filled, mut done) = (String::new(), 0);
+                    for (range, tag) in find_tags(&text) {
+                        if let Some(tag) = tag.filter(Tag::is_merged) {
+                            filled.push_str(&text[done..range.start]);
+                            filled.push_str(&self.value_text(&tag));
+                            done = range.end;
+                        }
+                    }
+                    filled.push_str(&text[done..]);
+                    code.children = vec![Node::Text(filled)];
+                    out.push(Node::Element(code));
+                }
                 Node::Element(mut sign)
                     if matches!(
                         sign.name.as_str(),
@@ -1827,8 +1888,9 @@ fn split_run(run: Element, items: &mut Vec<Item>) {
 }
 
 /// Whether all the text of a paragraph stands inside parts: between
-/// `{{#x}}` or `{{^x}}` and its end.
-fn only_parts(p: &Element) -> bool {
+/// `{{#x}}` or `{{^x}}` and its end. A line with nothing but mail merge
+/// fields goes as well if they are empty, unless the file says otherwise.
+fn only_parts(p: &Element, merged: bool) -> bool {
     let mut found = Vec::new();
     texts(p, &mut found);
     let text = found.concat();
@@ -1849,6 +1911,7 @@ fn only_parts(p: &Element) -> bool {
                 depth += 1;
                 parts += 1;
             }
+            _ if merged && tag.is_merged() => parts += 1,
             // A value outside every part.
             _ if depth == 0 => return false,
             _ => {}
@@ -1939,7 +2002,7 @@ fn is_bare(p: &Element) -> bool {
 }
 
 /// Fills the placeholders of one part with text.
-fn fill_story(filler: &mut Filler, root: &mut Element) {
+pub(crate) fn fill_story(filler: &mut Filler, root: &mut Element) {
     let children = std::mem::take(&mut root.children);
     root.children = match root.name.as_str() {
         "w:document" => children
@@ -1947,6 +2010,10 @@ fn fill_story(filler: &mut Filler, root: &mut Element) {
             .map(|n| match n {
                 Node::Element(mut body) if body.name == "w:body" => {
                     let inner = std::mem::take(&mut body.children);
+                    if filler.merge.has_records() {
+                        body.children = filler.letters(inner);
+                        return Node::Element(body);
+                    }
                     body.children = filler.blocks(inner);
                     // The last section stands behind the text.
                     let section = body
@@ -2316,6 +2383,8 @@ const EDIT_FIELDS: &[&str] = &[
     "SKIPIF",
     "ADDRESSBLOCK",
     "GREETINGLINE",
+    "DISPLAYBARCODE",
+    "MERGEBARCODE",
     "FORMTEXT",
     "FORMCHECKBOX",
     "FORMDROPDOWN",
@@ -2325,7 +2394,7 @@ const EDIT_FIELDS: &[&str] = &[
 
 /// Looks at the fields of a part: only those of [`EDIT_FIELDS`] may be
 /// there.
-fn check_fields(root: &Element, fills: bool) -> Result<(), Trouble> {
+fn check_fields(root: &Element, fills: bool, links_later: bool) -> Result<(), Trouble> {
     const REMOVE: &str = "remove the field in Word, then change the file";
     let codes = field_codes(root).map_err(|fault| {
         if fault == FieldFault::Changes {
@@ -2380,6 +2449,10 @@ fn check_fields(root: &Element, fills: bool) -> Result<(), Trouble> {
                     "fields are known by the English names Word usually writes; remove the field in Word, then change the file"
                 };
                 return Err(Trouble::hint(message, hint));
+            }
+            // An address from the data is looked at once it is there.
+            if name == "HYPERLINK" && field.holds_field && links_later {
+                continue;
             }
             if name == "HYPERLINK" && (field.holds_field || !safe_link_code(code)) {
                 return Err(Trouble::hint(
@@ -3555,6 +3628,7 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
         }
     }
     let mut drawn = Vec::new();
+    let mut odd_links: BTreeMap<String, Trouble> = BTreeMap::new();
     for (name, bytes) in &files {
         // A workbook is looked into whether something points at it or not.
         let kind = content_type(&types, name).unwrap_or_default();
@@ -3616,7 +3690,10 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
             check_link_uses(&root, links).map_err(one)?;
         }
         if word {
-            check_fields(&root, false).map_err(one)?;
+            check_fields(&root, false, fills).map_err(one)?;
+            if fills && let Err(trouble) = check_fields(&root, false, false) {
+                odd_links.insert(name.clone(), trouble);
+            }
             check_content(&root).map_err(one)?;
         }
     }
@@ -3685,6 +3762,13 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
         }
         live
     };
+    // A link that waits for an address from the data, in a part that is not
+    // filled.
+    let filled: Vec<&String> = names[..live].iter().map(|(n, _)| n).collect();
+    odd_links.retain(|name, _| !filled.contains(&name));
+    if let Some((_, trouble)) = odd_links.pop_first() {
+        return Err(one(trouble));
+    }
     let mut stories = Vec::with_capacity(names.len());
     let mut nodes = 0usize;
     for (name, fixed) in names {
@@ -3704,7 +3788,8 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
         if roots.get(&name).is_some_and(|r| root.name != *r) {
             return Err(one(odd_file()));
         }
-        check_fields(&root, fills && (!fixed || root.name == "w:comments")).map_err(one)?;
+        let filled = fills && (!fixed || root.name == "w:comments");
+        check_fields(&root, filled, fills && !fixed).map_err(one)?;
         check_content(&root).map_err(one)?;
         nodes = nodes.saturating_add(count_nodes(std::slice::from_ref(&Node::Element(
             Element::default(),
@@ -3946,6 +4031,7 @@ pub fn edit(
             next_id: 0x4000_0000,
             images: Vec::new(),
             copies: crate::copies::Copies::default(),
+            merge: crate::merge::Merge::new(fill.lang),
         };
         let mut seen = false;
         // Where the data has values for the mail merge fields of the file,
@@ -3961,7 +4047,29 @@ pub fn edit(
                 crate::merge::repeated(&story.root, &mut repeated);
             }
         }
-        let names = crate::merge::Names::new(fill.data, repeated);
+        let mut names = crate::merge::Names::new(fill.data, repeated);
+        let settings = graft!().related("settings").ok().flatten();
+        if let Some(settings) = settings.and_then(|name| files.get(&name))
+            && let Ok(settings) = xml::parse_bytes(settings, limits())
+        {
+            crate::merge::mapped(&settings, &mut names.map);
+            filler.merge.read(&settings);
+        }
+        if let Some(list) = fill.records {
+            let rows = filler.scope.entries(list).and_then(|rows| {
+                let texts: String = stories[..live].iter().map(|s| said(&s.root)).collect();
+                filler.merge.take(rows, &texts)
+            });
+            rows.map_err(|fault| {
+                one(Trouble {
+                    path: format!("{}/records", path.trim_end_matches("/fill")),
+                    message: fault.0,
+                    hint: fault.1,
+                })
+            })?;
+            names.read(&filler.merge);
+            crate::merge::letters::pages_of_each(&mut stories[..live], &filler.merge);
+        }
         let known = columns.iter().any(|c| names.knows(c));
         if known
             || !columns.is_empty() && drawn.is_empty() && !stories[..live].iter().any(|s| s.braces)
@@ -3969,7 +4077,8 @@ pub fn edit(
             seen = true;
             for story in stories.iter_mut().take(live) {
                 let mut found = Vec::new();
-                story.braces |= crate::merge::open(&mut story.root, &names, &mut found);
+                story.braces |=
+                    crate::merge::open(&mut story.root, &names, &mut filler.merge, &mut found);
                 for trouble in found {
                     filler.trouble(trouble);
                 }
@@ -4032,6 +4141,11 @@ pub fn edit(
             if let Some(trouble) = left_over(&story.root) {
                 filler.trouble(trouble);
             }
+            // Headers are written anew for every record.
+            if any && filler.merge.has_records() && i > 0 {
+                seen = true;
+                continue;
+            }
             if any {
                 seen = true;
                 story.touched = true;
@@ -4082,8 +4196,28 @@ pub fn edit(
             root.write(&mut text);
             changed.insert(name.clone(), text.into_bytes());
         }
-        for story in stories.iter_mut().take(live).filter(|s| s.touched) {
-            crate::copies::unmark(&mut story.root);
+        if filler.merge.has_records() && !filler.stopped {
+            let mut graft = graft!();
+            let done = crate::merge::letters::settle_margins(&mut graft, &mut filler);
+            work = std::mem::take(&mut graft.work);
+            if let Err(trouble) = done {
+                filler.trouble(trouble);
+            }
+        }
+        for story in &mut stories {
+            crate::merge::part_paragraphs(&mut story.root);
+        }
+        for story in stories.iter_mut().take(live) {
+            if story.touched {
+                crate::copies::unmark(&mut story.root);
+            }
+            // What came into the code of a field from the data is looked
+            // at like the file itself.
+            if filler.troubles.is_empty()
+                && let Err(trouble) = check_fields(&story.root, false, false)
+            {
+                filler.trouble(trouble);
+            }
         }
         if !drawn.is_empty() && !filler.stopped {
             seen = true;

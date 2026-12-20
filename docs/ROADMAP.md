@@ -128,7 +128,7 @@ Fields, controls and notes
 Changing a file
 - [x] New content with a table of contents, an index, sections, citations, bound controls, fields of properties, and references to bookmarks of the file
 - [x] Notes and comments in parts that repeat; placeholders in comments; charts of their own in repeated parts; bookmarks in text boxes
-- [ ] Mail merge: address blocks, greeting lines, fields inside `IF`, the looks of numbers and dates
+- [x] Mail merge: address blocks, greeting lines, fields inside `IF`, formulas, the looks of numbers and dates, and a file written once for each entry of a list (letters, labels)
 - [ ] Fields over several paragraphs taken out as a tracked change
 
 Words of Medu

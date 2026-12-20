@@ -1996,11 +1996,54 @@ never is.
 **Mail merge fields** of a file are filled by `fill` as well, if the data has
 a value for at least one of them: `Last_Name` or `last_name` stands for the
 column "Last Name", and `item.price` for a value of a repeated part. Then all
-of them must be there. The texts in front and behind that Word leaves out with
-an empty value are known (the number 0 is not empty); other looks, address blocks, and fields inside an
-`IF` field are named as problems. If the data knows none of them and the file
-has placeholders too, the fields stay for Word. `inspect` lists the columns as
+of them must be there. If the data knows none of them and the file has
+placeholders too, the fields stay for Word. `inspect` lists the columns as
 `merge_fields`.
+
+The fields show what Word would show:
+
+- The texts in front and behind that Word leaves out with an empty value (the
+  number 0 is not empty). A line with nothing but empty fields goes, unless
+  the file says that such lines stay.
+- The looks of numbers (`\# "#.##0,00 €"`), of dates
+  (`\@ "dddd, d. MMMM yyyy"`) and of letters (`\* Upper`, `Caps`, `Roman`,
+  `CardText` …). Numbers are written in words in English, German, French,
+  Spanish, Italian and Dutch, up to 999999. Word reads the signs in
+  the look of a number by the settings of the computer; here the look itself
+  says which sign stands in front of the decimal places, and `lang` where it
+  does not. A text that is no number or date stays as it is.
+- `IF`, with fields inside one another, with looks, paragraphs and tables in
+  its texts. It compares as Word does: numbers as numbers, what stands in
+  quotes on the left as text, large and small letters as different ones, `*`
+  and `?` for any signs.
+- Formulas such as `= { MERGEFIELD Price } * 1,19`, with brackets, `SUM`,
+  `ROUND`, `MIN`, `MAX`, `AVERAGE`, `ABS`, `INT`, `MOD`, `IF` and others; `QUOTE`,
+  `COMPARE`, `MERGEREC` and `MERGESEQ`.
+- Address blocks and greeting lines, by the pattern in the field. The columns
+  are those the file itself names for the parts of an address, or else the
+  usual names, such as "First Name", "Vorname" or "Prénom".
+- A field that only Word can work out, such as a link, a barcode or an `IF`
+  with the number of the page in it, stays, with the values in its code. An
+  address from the data must be one a link may have.
+
+**For a whole list**, `records` names a list of the data, and the text of the
+file is written once for each of its entries:
+
+```json
+{"hieratic": 1, "edit": "letter.docx", "lang": "en",
+ "data": {"offer": 17, "people": [{"Last Name": "Byron", "City": "London"},
+                                  {"Last Name": "Euler", "City": "Basel"}]},
+ "changes": [{"fill": true, "records": "people"}]}
+```
+
+Merge fields and placeholders name the values of the entry; what it does not
+have is looked for in the data. Each copy begins on a new page with page 1, has
+notes, charts, headers and footers of its own, and "page 1 of 2" counts its own
+pages if the file has one section. A value an entry lacks is empty. The fields
+`NEXT` and `NEXTIF` go on to the next entry within a copy, as on a sheet of
+labels, and `SKIPIF` leaves one out. In a file that was set up in Word as a
+directory the copies follow one another without a new page. A list holds at
+most 10000 entries.
 
 ### Other pictures
 

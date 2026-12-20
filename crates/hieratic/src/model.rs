@@ -7067,6 +7067,8 @@ pub const MAX_PLACE: u64 = 1_000_000;
 pub struct FileChange {
     /// Fill the placeholders of the file with the data.
     pub fill: bool,
+    /// The list of the data the text is written for, once for each entry.
+    pub records: Option<String>,
     /// Texts to exchange, old for new.
     pub replace: Vec<(String, String)>,
     /// A change at a place the file names or counts.
@@ -7128,6 +7130,7 @@ pub struct Changes(pub Vec<FileChange>);
 /// The keys of a change, for suggestions.
 const CHANGE_KEYS: &[&str] = &[
     "fill",
+    "records",
     "replace",
     "bookmark",
     "control",
@@ -7736,6 +7739,20 @@ impl Decode for Changes {
                         _ => cx.expected("true or false", value),
                     });
                 }
+                if let Some(value) = map.get("records") {
+                    cx.key("records", |cx| match value {
+                        Value::String(list) if !list.trim().is_empty() => {
+                            change.records = Some(list.trim().to_owned());
+                        }
+                        _ => cx.expected("the name of a list in the data, such as \"people\"", value),
+                    });
+                    if !change.fill {
+                        cx.error_hint(
+                            "\"records\" says for which list the file is filled",
+                            "write {\"fill\": true, \"records\": \"people\"}",
+                        );
+                    }
+                }
                 if let Some(value) = map.get("replace") {
                     cx.key("replace", |cx| {
                         let Value::Object(pairs) = value else {
@@ -7895,7 +7912,7 @@ impl Decode for Changes {
                 };
                 let mut fits = true;
                 for key in CHANGE_KEYS {
-                    let place_key = !matches!(*key, "fill" | "replace");
+                    let place_key = !matches!(*key, "fill" | "records" | "replace");
                     let stray = match form {
                         Some((main, with)) => {
                             *key != main && !with.contains(key) && (place_key || has(main))
@@ -8292,6 +8309,10 @@ impl Decode for Changes {
                     "fill": {
                         "type": "boolean",
                         "description": "Fills the placeholders that stand in the text of the file with the data of the request: {{ name }}, {{ total | currency:EUR }}; {{#each items as it}} … {{/each}} repeats text, table rows or whole paragraphs, {{#if test}} … {{/if}} keeps or leaves them out."
+                    },
+                    "records": {
+                        "type": "string",
+                        "description": "With `fill`: the list of the data the whole text is written for, once for each entry, such as \"people\": letters, each with pages of its own, or a sheet of labels where the fields NEXT go on to the next entry. Placeholders and mail merge fields name the values of the entry."
                     },
                     "replace": {
                         "type": "object",
@@ -8939,6 +8960,7 @@ impl Document {
                         data: &data,
                         lang,
                         limits: &limits,
+                        records: change.records.as_deref(),
                     },
                     format!("{path}/fill"),
                 ));
