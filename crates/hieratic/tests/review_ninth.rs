@@ -294,7 +294,7 @@ fn large_letters_fit_what_is_around_them() {
     one_problem(
         &json!([{"type": "table", "rows": [[{"type": "paragraph", "drop_cap": true, "text": text}]]}]),
         "/drop_cap",
-        "in the text of the document only",
+        "headers and footers only",
     );
     // The page break of a style happens once.
     let p = render(

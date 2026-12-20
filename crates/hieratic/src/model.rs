@@ -1946,14 +1946,7 @@ impl Floating {
             return ok;
         }
         if self.floats() {
-            if cx.in_note {
-                wrong(
-                    cx,
-                    "wrap",
-                    format!("a {what} in a note cannot float"),
-                    "Word places pictures in notes in the line only; remove \"wrap\"",
-                );
-            } else if cx.in_shape {
+            if cx.in_shape {
                 wrong(
                     cx,
                     "wrap",
@@ -3446,10 +3439,10 @@ fn check_drop_cap(p: &Par, cx: &mut Cx) {
     if !matches!(p.drop_cap, Some(DropCap(Some(_)))) {
         return;
     }
-    let problem = if cx.in_shape || cx.in_cell || cx.in_note || in_margin(cx) {
+    let problem = if cx.in_shape || cx.in_cell || cx.in_note {
         Some((
-            "a large first letter stands in the text of the document only",
-            "Word has none in tables, text boxes, notes, headers and footers",
+            "a large first letter stands in the text of the document, its headers and footers only",
+            "in tables, text boxes and notes Word puts the letter above the text",
         ))
     } else if first_letter(&p.text).is_none() {
         Some((

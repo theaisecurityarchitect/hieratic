@@ -207,7 +207,7 @@ fn mistakes_name_their_place() {
         &["/content/0/source", "logos:aws"],
     );
     let note = json!([["A", {"type": "footnote", "content": ["b", diagram(FLOW)]}]]);
-    one_problem(&doc(note), &["cannot stand in a note"]);
+    one_problem(&doc(note), &["with text cannot stand in a note"]);
 }
 
 #[test]

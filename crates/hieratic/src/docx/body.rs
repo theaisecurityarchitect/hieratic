@@ -260,6 +260,8 @@ pub struct Body<'a> {
     pub media: Vec<Media>,
     /// The charts, each with the workbook that holds its numbers.
     pub charts: Vec<(String, Vec<u8>)>,
+    /// Whether a header or a footer is being written.
+    in_extra: bool,
     /// Why a chart could not be written.
     pub chart_fault: Option<String>,
     /// Where a picture is in `media`: by the place of its bytes in
@@ -690,6 +692,7 @@ impl<'a> Body<'a> {
                 }),
             media: Vec::new(),
             charts: Vec::new(),
+            in_extra: false,
             chart_fault: None,
             comments: Vec::new(),
             section: section_room(&doc.page),
@@ -942,7 +945,9 @@ impl<'a> Body<'a> {
             self.background(&mut behind, &mut rels, setup);
         }
         let section = std::mem::replace(&mut self.section, section_room(setup));
+        let inside = std::mem::replace(&mut self.in_extra, true);
         self.blocks(&mut inner, &mut rels, &content.0, &cx, None);
+        self.in_extra = inside;
         self.after_table = after_table;
         self.bare = bare;
         (self.page_break, self.col_break) = breaks;
@@ -3292,14 +3297,23 @@ impl<'a> Body<'a> {
                 return;
             }
         };
-        self.stored_bytes = self.stored_bytes.saturating_add(xml.len() + data.len());
-        self.too_large |= self.stored_bytes > self.max_bytes;
-        self.charts.push((xml, data));
-        let part = rels.add(
-            rel::CHART,
-            &format!("charts/chart{}.xml", self.charts.len()),
-            false,
-        );
+        // The header of several sections is written for each of them; its
+        // chart is stored once.
+        let last = self.charts.len().saturating_sub(8);
+        let same = self.charts[last..]
+            .iter()
+            .position(|(x, d)| *x == xml && *d == data)
+            .filter(|_| self.in_extra);
+        let number = match same {
+            Some(i) => last + i + 1,
+            None => {
+                self.stored_bytes = self.stored_bytes.saturating_add(xml.len() + data.len());
+                self.too_large |= self.stored_bytes > self.max_bytes;
+                self.charts.push((xml, data));
+                self.charts.len()
+            }
+        };
+        let part = rels.add(rel::CHART, &format!("charts/chart{number}.xml"), false);
         let room = self.room(&c.place);
         let (w, h) = c.extent(room.width, room.height);
         let emu = |pt: f64| (pt * 12700.0).round() as i64;

@@ -328,24 +328,6 @@ fn mistakes_are_named() {
     );
 }
 
-#[test]
-fn not_in_headers_and_notes() {
-    for rest in [
-        format!(r#""page": {{"header": [{{"type": "chart", {TWO}}}]}}, "content": ["x"]"#),
-        format!(
-            r#""content": [["x", {{"type": "footnote", "content": [{{"type": "chart", {TWO}}}]}}]]"#
-        ),
-    ] {
-        let found = document(&rest).err().unwrap_or_default();
-        assert!(
-            found
-                .iter()
-                .any(|f| f.contains("a chart cannot stand in a")),
-            "{found:?}"
-        );
-    }
-}
-
 // ----- charts in files that are changed -----
 
 const BOOK: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -665,4 +647,38 @@ fn workbooks_share_one_limit() {
         found.len() == 1 && found[0].contains("cannot be read"),
         "{found:?}"
     );
+}
+
+#[test]
+fn charts_stand_in_headers_notes_and_boxes() {
+    let chart = r#"{"type": "chart", "kind": "column", "height": "3cm", "categories": ["a"], "series": [{"name": "S", "values": [3]}]}"#;
+    let p = common::render(&format!(
+        r#"{{"hieratic": 1, "page": {{"header": [{{"type": "paragraph", "drop_cap": 2, "text": "Head"}}, {chart}]}},
+            "content": [["a", {{"type": "footnote", "content": ["n", {chart}, {{"type": "ellipse", "width": 20, "height": 20}}]}}],
+            {{"type": "section", "content": ["b"]}}, {{"type": "textbox", "width": "7cm", "content": [{chart}]}}]}}"#
+    ));
+    // Each place points at its chart from its own part, and the header of
+    // several sections stores its chart once.
+    let mut targets = std::collections::BTreeSet::new();
+    let heads = p.parts.keys().cloned();
+    let heads = heads.filter(|n| n.starts_with("word/_rels/header"));
+    let heads: Vec<String> = heads.collect();
+    assert!(heads.len() > 1);
+    for name in &heads {
+        for rel in p.xml(name).elements() {
+            targets.insert(rel.attr("Target").unwrap().to_owned());
+        }
+    }
+    assert_eq!(targets.len(), 1, "{targets:?}");
+    let notes = p.xml("word/_rels/footnotes.xml.rels");
+    assert!(
+        notes
+            .elements()
+            .any(|r| r.attr("Target").unwrap().starts_with("charts/"))
+    );
+    let charts = p
+        .parts
+        .iter()
+        .filter(|(n, _)| n.starts_with("word/charts/chart"));
+    assert_eq!(charts.count(), 3);
 }

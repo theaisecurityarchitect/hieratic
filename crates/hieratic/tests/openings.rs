@@ -229,7 +229,7 @@ fn where_a_large_first_letter_cannot_stand() {
         (
             format!(r#"{{"type": "textbox", "content": [{cap}]}}"#),
             "/content/0/content/0/drop_cap",
-            "text of the document only",
+            "headers and footers only",
         ),
         (
             format!(r#"{{"type": "list", "items": ["x", [{cap}]]}}"#),

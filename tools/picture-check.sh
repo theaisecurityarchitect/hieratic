@@ -56,7 +56,9 @@ for name in "$@"; do
                 [ -f "$made" ] || "$root/target/debug/hieratic" render "$before.json" -o "$made" $files >/dev/null
                 write "$name" "$name.json" $files --file "$made"
             else
-                write "$name" "$name.json" $files
+                # Today's date would differ every day.
+                sed -E 's/\{[^{}]*"name": "date"[^{}]*\}/"19 December 2026"/g' "$name.json" > "$outdir/$name.json"
+                write "$name" "$outdir/$name.json" $files
             fi
         )
         ;;

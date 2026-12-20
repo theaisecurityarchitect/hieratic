@@ -318,10 +318,6 @@ fn what_is_wrong_with_a_picture_is_said() {
         r#"[["t", {"type": "image", "src": "wide.png", "align": "center"}]]"#,
         "block of its own",
     );
-    refused(
-        r#"[["t", {"type": "footnote", "text": [{"type": "image", "src": "wide.png", "wrap": "square"}]}]]"#,
-        "cannot float",
-    );
     // Without files, the name of the option is given.
     let found = problems_with(
         r#"[{"type": "image", "src": "logo.png"}]"#,

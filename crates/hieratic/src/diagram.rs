@@ -234,6 +234,7 @@ pub(crate) fn decode_diagram(
     cx: &mut Cx,
     block: bool,
 ) -> Option<(Diagram, ParProps)> {
+    crate::shape::no_words_in_note("diagram", cx);
     if !crate::shape::stands_here("diagram", cx) {
         return None;
     }

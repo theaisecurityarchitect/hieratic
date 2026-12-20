@@ -943,20 +943,6 @@ impl Chart {
     /// `x`, `values` and `sizes`.
     fn check(&mut self, cx: &mut Cx) {
         let kind = self.kind;
-        if cx.in_note {
-            cx.error_hint(
-                "a chart cannot stand in a note",
-                "Word allows no charts there; place it in the text",
-            );
-            return;
-        }
-        if crate::model::in_margin(cx) {
-            cx.error_hint(
-                "a chart cannot stand in a header or a footer",
-                "place it in the text of the document",
-            );
-            return;
-        }
         // What belongs to other forms would be passed over without a word.
         let column = matches!(kind, ChartKind::Column | ChartKind::Bar)
             || self

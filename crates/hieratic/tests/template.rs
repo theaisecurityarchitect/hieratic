@@ -599,7 +599,7 @@ fn files_written_another_way_are_read() {
     });
     let prefixed = changed(&letterhead(), |name, text| {
         Some(if name == "word/styles.xml" {
-            text.replace("w:", "ns0:")
+            text.replace("xmlns:w=", "xmlns:ns0=").replace("w:", "ns0:")
         } else {
             text.to_owned()
         })

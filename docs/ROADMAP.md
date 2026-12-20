@@ -105,8 +105,8 @@ exported to PDF by Word, and the pages looked at.
 What the stages above left out, refused or did by halves, although it can be done. An entry is ticked when it runs and was seen in Word.
 
 Templates
-- [ ] Columns of unequal width, borders around the page, line numbers and the way pages are numbered are taken over
-- [ ] Templates and files written as "Strict Open XML", or with other short names for Word's XML languages
+- [x] Columns of unequal width, borders around the page, line numbers and the way pages are numbered are taken over
+- [x] Templates and files written as "Strict Open XML", or with other short names for Word's XML languages, checked with files Word saved that way
 - [ ] Charts and SmartArt in headers and footers of a template; headers and footers with tracked changes, comments or notes
 
 Fonts and pictures
@@ -114,6 +114,7 @@ Fonts and pictures
 - [ ] WebP; the bitmap for an SVG drawn by Hieratic itself; SVG with a document type, links or `@` rules cleaned instead of refused
 
 Charts and diagrams
+- [x] Charts in headers, footers, notes and text boxes; shapes without text in notes; large first letters in headers (shapes with text in notes, and shapes in shapes, make Word fail: tried)
 - [ ] Waterfall, funnel, histogram, box plot, treemap and sunburst
 - [ ] New numbers for charts with error bars, labels from cells, dots mixed with other forms, for charts in headers and footers, and for the newer kinds
 - [ ] Lines of a diagram that hold on to their boxes

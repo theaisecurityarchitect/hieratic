@@ -280,9 +280,10 @@ description goes on in the line of the term, so it has no `drop_cap` and no
 which run around it: `true` for three lines, a number from 2 to 10, or an
 object with `lines`, `margin` (the letter stands in the margin), `gap` (the
 distance to the text), `font`, `color` and `bold`. A quotation mark before
-the letter grows with it. The paragraph begins with text. Word has such
-letters in the text of the document only, not in tables, text boxes, notes,
-headers and footers, and the first paragraph of a list entry cannot have one.
+the letter grows with it. The paragraph begins with text. Such letters
+stand in the text of the document, its headers and its footers. In tables, text
+boxes and notes Word puts the letter above the text, so they are refused there,
+and the first paragraph of a list entry cannot have one.
 
 Word does not fit the letter to its lines; Hieratic does when the file is
 written, from the measures of the common fonts. With a font it does not know,
@@ -545,8 +546,7 @@ it:
 | `distance` | The room the text keeps. |
 
 A floating picture hangs on the paragraph it is written in. As a block of its
-own it gets a paragraph that takes next to no room. Pictures in notes cannot
-float.
+own it gets a paragraph that takes next to no room. 
 
 A share such as `"50%"` is a share of the room the picture stands in: the
 column of its section, less the indents of its paragraph, of a quote and of a
@@ -791,8 +791,7 @@ The signs between the digits of a chart (`1.234,5` or `1,234.5`) are those of
 the computer it is opened on, as Word always does it; the currency and the
 percent sign are placed as the language of the document has them.
 
-Word has no charts in notes, so they are refused there, and so they are in
-headers and footers. A chart holds up to 255 series, 4000 labels and 20 000
+A chart can also stand in a header, a footer, a note, a cell and a text box. A chart holds up to 255 series, 4000 labels and 20 000
 values; each value counts as an element of the document.
 
 ### Diagrams
@@ -816,8 +815,8 @@ sister project for diagrams, reads and lays it out.
 | `wrap`, `x`, `y` and so on | A diagram can float like a picture. |
 
 It stands as a block, in a line of text, in a cell, a figure, a list and a
-header. Word takes no shapes in notes and in the text of other shapes, so it is
-refused there; nor does a `group` hold one.
+header. Word cannot open a file with shapes that hold text in a note, or with
+shapes in the text of other shapes, so it is refused there; nor does a `group` hold one.
 
 - The colours are those of the [theme](#the-document), unless the source names a
   `theme` of its own. Colours the source names itself stay as they are. Full
@@ -1230,7 +1229,7 @@ first page of the document alone.
 | `landscape` | The page lies on its long side. |
 | `margin` | One length, or an object with `left`, `right`, `top`, `bottom`, `x`, `y`, `rest`. 2.5 cm by default. |
 | `gutter`, `two_sided` | Extra space for binding; mirrored margins for left and right pages. |
-| `columns`, `column_gutter`, `column_rule` | Text columns, the space between them, and a line between them. |
+| `columns`, `column_gutter`, `column_rule` | Text columns: how many, or the width of each, such as `["5cm", "1fr"]`; the space between them, and a line between them. |
 | `header`, `footer` | Content at the top and bottom of every page. An empty array removes one in a section. |
 | `first_header`, `first_footer` | For the first page. If only one of the two is given, the other side keeps the usual header or footer; an empty array leaves it empty. |
 | `even_header`, `even_footer` | For even pages. Word switches this on for the whole document; a side that is not given repeats the usual header or footer. |
@@ -1301,8 +1300,8 @@ groups and pictures are placed with `x` and `y` from the top left corner of
 the paper, and a share of the width or height is one of the paper. (A picture
 takes a length as its height; to cover the paper with one, use a `rect` with
 the picture as its `fill`.) Other content, such as paragraphs and tables,
-stands in one box as large as the paper, on top of what is drawn. Notes,
-labels and charts cannot stand there, as in a header.
+stands in one box as large as the paper, on top of what is drawn. Notes
+and labels cannot stand there, as in a header.
 
 The background is kept in the headers, like a watermark, and lies behind it. A
 `foreground` as in Medu does not exist: Word draws all that repeats on every
@@ -1445,9 +1444,10 @@ library. The document is written into it:
 - **Page.** Paper size, margins, gutter, the number of columns of equal
   width and the space between them, and the distances of header and footer
   come from the last section of the template. What `page` says goes on top.
-  Other things a section can say in Word (columns of unequal width, borders
-  around the page, line numbers, the way pages are numbered) are not taken
-  over.
+  So do columns of unequal width, borders around the
+  page (not those drawn from a picture), line numbers, the way pages are
+  numbered, the grid of lines and the direction of the text. What `page` says
+  about one of these takes its place.
 - **Headers and footers.** Those of the last section of the template are
   used, with their pictures and web links, wherever the document gives none
   of its own. Where the last section names none, it has those of the
@@ -1505,12 +1505,11 @@ anywhere:
 - Headers and footers with tracked changes, comments or notes are refused:
   accept or reject the changes in Word first. Their bookmarks and drawings
   get numbers of their own, apart from those of the document.
-- The file must be written the usual way: not as "Strict Open XML", not an
-  old `.doc`, not protected with a password, as UTF-8, and with the short
-  names Word gives its XML languages (`w:`, `r:`, `a:` and so on). A part
-  that gives one of them another name, or that names a language of the
-  strict form, is refused, because it could hide a field from these checks.
-  Word saves a file the usual way with "Save as".
+- A file saved as "Strict Open XML", with other short names for Word's XML
+  languages (`w:`, `r:`, `a:` and so on) or as UTF-16 is put into the usual form
+  first and checked then, so that nothing can hide behind an unusual name. One
+  that gives the short name of one of these languages to another is refused, and
+  so is an old `.doc`.
 - Of two styles with one identifier or one name the first counts, and a
   style without an identifier is left behind. A style of the template that
   has the name of a style Hieratic writes, but is of another kind, gets
@@ -2137,9 +2136,10 @@ do:
 - a file with an embedded object or a control, or with a link that goes
   anywhere but to a web address (`http`, `https`), an e-mail address, a
   telephone number or a place in the file itself;
-- a file whose text parts give Word's XML languages other short names than
-  Word does, or that is written as "Strict Open XML", since that could hide
-  a field from the check below;
+- a file that gives the short name of one of Word's XML languages to another
+  language, since that could hide a field from the check below. Other short
+  names, "Strict Open XML" and UTF-16 are put into the usual form first, and
+  the changed file is written that way;
 - a file with a field that is not one of the fields that show something
   about the document, point at a place in it or take a value of a mail
   merge. So every field that loads a file, runs a program or asks the

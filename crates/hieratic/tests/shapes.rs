@@ -438,8 +438,8 @@ fn what_makes_no_sense_is_refused() {
             "cannot stand in the text of a shape",
         ),
         (
-            r#"["a", {"type": "footnote", "content": ["t", {"type": "rect"}]}]"#,
-            "cannot stand in a note",
+            r#"["a", {"type": "footnote", "content": ["t", {"type": "rect", "content": "w"}]}]"#,
+            "with text cannot stand in a note",
         ),
         (r#"{"type": "group", "elements": []}"#, "needs elements"),
         (r#"{"type": "group", "elements": ["x"]}"#, "a shape, a line"),

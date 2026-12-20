@@ -83,11 +83,11 @@ fn from_utf16(data: &[u8]) -> Option<Vec<u8>> {
     if !rest.len().is_multiple_of(2) {
         return None;
     }
-    let units = rest.chunks_exact(2).map(|b| {
+    let units = rest.as_chunks::<2>().0.iter().map(|b| {
         if big {
-            u16::from_be_bytes([b[0], b[1]])
+            u16::from_be_bytes(*b)
         } else {
-            u16::from_le_bytes([b[0], b[1]])
+            u16::from_le_bytes(*b)
         }
     });
     let text: String = char::decode_utf16(units).collect::<Result<_, _>>().ok()?;

@@ -840,15 +840,19 @@ pub fn shape_schema(tag: &str, defs: &mut Defs) -> Value {
     })
 }
 
-/// Whether drawings can stand here: not in notes, and not in each other.
-pub(crate) fn stands_here(what: &str, cx: &mut Cx) -> bool {
+/// Reports a drawing with text in a note. Word shows drawings there, but
+/// ends when it opens a file in which one of them has text.
+pub(crate) fn no_words_in_note(what: &str, cx: &mut Cx) {
     if cx.in_note {
         cx.error_hint(
-            format!("a {what} cannot stand in a note"),
-            "Word draws shapes in the text of the document, its headers and its footers",
+            format!("a {what} with text cannot stand in a note"),
+            "Word cannot open such a file; place it in the text of the document, or write its text beside it",
         );
-        return false;
     }
+}
+
+/// Whether drawings can stand here: not in the text of each other.
+pub(crate) fn stands_here(what: &str, cx: &mut Cx) -> bool {
     if cx.in_shape {
         cx.error_hint(
             format!("a {what} cannot stand inside the text of a shape"),
@@ -982,6 +986,9 @@ pub(crate) fn decode_shape(
             "in a group a shape with content needs a height",
             Some("Word does not fit the height of a shape in a group to its text"),
         );
+    }
+    if !spec.content.0.is_empty() {
+        no_words_in_note(tag, cx);
     }
     if let Some(first) = spec.content.0.first() {
         // The text of something round stands in the largest box inside it.
