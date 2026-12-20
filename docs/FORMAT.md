@@ -508,8 +508,15 @@ and not inside another figure, which Word would count in the wrong order.
 `--file logo=path/to/file.png` on the command line, `Files` in the library),
 or a `data:` address with base64 content. Hieratic opens no files and no web
 addresses by itself; a name that was not handed over is an error. PNG, JPEG,
-GIF, BMP and SVG are taken; the kind is told from the content, not from the
-name. A picture used many times is stored once.
+GIF, BMP, SVG, WebP and TIFF are taken; the kind is told from the content, not
+from the name. A picture used many times is stored once.
+
+Word does not show WebP, and TIFF not everywhere, so both are written anew: a
+photo stored as WebP with losses as JPEG, everything else as PNG, the right
+way up, with its resolution and its colour profile. Of a moving WebP the first
+picture is taken, of a TIFF the first page; the colours of printing (CMYK)
+become those of a screen. Such a picture has at most 50 million pixels, all of
+them in a document 200 million.
 
 What a camera or a program noted in a PNG, JPEG or GIF — the place and the
 time, the camera, names and words, small copies of the picture — is left out
@@ -567,31 +574,27 @@ name has no `/` in it and at most 255 bytes. If the whole text is the path of
 a file, it is taken whole, under its file name. A later `--file` with the same name takes the place of
 an earlier one. All files together may have 512 MiB.
 
-An SVG is read before it is taken, and only what draws is let through:
+An SVG is read before it is taken, and only what draws goes into the document.
+Most files need no care: what does not draw is taken out, and a warning says
+what.
 
-- Only elements of SVG that draw: shapes, text, groups, gradients, patterns,
-  clipping, masks, filters, `use`, `image`, `style`. Scripts, animations
-  (`set`, `animate`), links (`a`), `foreignObject` and anything from another
-  language such as HTML are refused. So are a few things that would only
-  draw, because readers of SVG disagree about them: fonts inside the picture
-  (`font`, `glyph`) and text that flows into a shape (`flowRoot`). Turn
-  such text into outlines and remove links before saving. Notes that
-  drawing programs leave in their own namespaces (Inkscape, Illustrator,
-  Sketch, Figma, RDF, XMP) may stay.
-- Every address points into the picture itself (`#name`, `url(#name)`). An
-  `image` inside may carry a PNG, JPEG or GIF as a `data:` address, nothing
-  else.
-- No event handlers, no `xml:base`, no document type (remove the
-  `<!DOCTYPE …>` line), no processing instructions other than the XMP
-  packet marks, and no encoding other than UTF-8 (or ASCII, which is a part
-  of it).
-- A style sheet has no `@` rules (so no `@import`, `@font-face` or `@media`)
-  and no backslashes, and no attribute has a backslash: both can hide an
-  address from a check. In front of the `#` of an address stand only plain
-  blanks and at most one quotation mark.
-- A filter covers at most 10 000 units each way, and `use` may draw at most
-  five million shapes in all, however they are nested.
-- The first element says `xmlns="http://www.w3.org/2000/svg"`.
+- Taken out: scripts and event handlers, movements (`set`, `animate`), links
+  (what they surround stays), style sheets from elsewhere, fonts of the
+  picture's own (`font`, `@font-face`), rules for certain screens, and content
+  that Word does not show anyway: web pages inside the picture
+  (`foreignObject`) and text that flows into a shape (`flowRoot`). If words
+  are missing afterwards, turn the text into outlines before saving.
+- Written out or put right, without a warning: a document type and the
+  entities it declares, `@media screen` and `print`, a missing `xmlns`, and
+  text stored as UTF-16 or in the table for western Europe. Notes that drawing
+  programs leave in their own namespaces (Inkscape, Illustrator, Sketch,
+  Figma, RDF, XMP) go as well.
+- An `image` inside carries its picture as a `data:` address: PNG, JPEG, GIF,
+  WebP or TIFF.
+- Refused is what would leave a hole or cannot be told to be harmless: a
+  picture or a part that lies in another file, an address hidden behind
+  backslashes, a filter that covers more than 10 000 units each way, and parts
+  that `use` each other to more than five million shapes.
 
 Bitmaps are not decoded, only measured. One that is cut off (a PNG without
 its picture data or its end, a JPEG without its last marker) is refused.
@@ -1480,7 +1483,7 @@ library. The document is written into it:
 
 What stays behind: the text of the template, its macros, comments, document
 properties, protection, and everything else that is not named above. A
-template with SmartArt or another embedded object in a header or footer of a
+template with an object of another program embedded in a header or footer of a
 section that is used is refused; the other sections are not read.
 
 With a template the looks are the template's. `theme`, text and paragraph
@@ -1496,8 +1499,12 @@ anywhere:
   `https`, `mailto`, `tel`) are taken over, and a web address only as a
   link to click on, never as the place a picture is loaded from. A template
   whose theme, or a header or footer that is used, loads anything from outside, or holds an
-  embedded object, a film from the web, a chart or a diagram, is refused.
-  Pictures may be PNG, JPEG, GIF, BMP or SVG, and here also EMF and WMF,
+  embedded object or a film from the web, is refused.
+- Charts and diagrams (SmartArt) in headers and footers come along, a chart
+  with the workbook of its numbers. A workbook that lies in another file, or
+  holds macros or links, stays behind; the chart still shows its numbers, but
+  Word cannot open them.
+  Pictures may be PNG, JPEG, GIF, BMP, SVG, WebP or TIFF, and here also EMF and WMF,
   which older templates hold; each is looked at before it is passed on.
 - Fields in headers and footers may show something about the document: page
   numbers, dates, properties, references, links to web addresses. A field
@@ -1508,9 +1515,8 @@ anywhere:
   another field, and a field such as `AUTHOR "somebody"` that would change a
   property instead of showing it. The packed copy an old drawing carries of
   itself is left behind.
-- Headers and footers with tracked changes, comments or notes are refused:
-  accept or reject the changes in Word first. Their bookmarks and drawings
-  get numbers of their own, apart from those of the document.
+- Tracked changes in headers and footers count as accepted, and comments in
+  them stay behind. Their bookmarks and drawings get numbers of their own, apart from those of the document.
 - A file saved as "Strict Open XML", with other short names for Word's XML
   languages (`w:`, `r:`, `a:` and so on) or as UTF-16 is put into the usual form
   first and checked then, so that nothing can hide behind an unusual name. One
@@ -2362,8 +2368,7 @@ Word document is:
 - A `figure` has no `gap`, `above`, `below` and `outlined`: the caption is a
   paragraph in the style `caption`, and Word's lists of figures take every
   numbered caption of a kind.
-- An `image` may be BMP or SVG here and WebP there, because that is what
-  Word and PDF can hold. It has no `scaling`. Only here it can float
+- An `image` may be BMP, SVG or TIFF here as well. It has no `scaling`. Only here it can float
   (`wrap`, `x`, `y`), be cut (`crop`), turned and framed.
 - A `diagram` is the same as in Kheru, the sibling for slides.
 - A `chart` says the same in both. Only here are `"bubble"` and `"radar"`,

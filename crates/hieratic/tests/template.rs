@@ -426,7 +426,7 @@ fn nothing_reaches_outside_the_file() {
     });
     let found = problems_on(object, CONTENT);
     assert!(
-        found.len() == 1 && found[0].contains("other than text and pictures"),
+        found.len() == 1 && found[0].contains("such as an embedded object"),
         "{found:?}"
     );
     // A link to a file on the reader's machine.
@@ -1050,4 +1050,62 @@ fn the_pages_of_a_template_keep_their_borders_numbers_and_columns() {
     assert!(!xml.contains("FF0000"), "{xml}");
     assert_eq!(xml.matches(r#"w:start="3""#).count(), 1, "{xml}");
     assert_eq!(xml.matches(r#"w:fmt="upperRoman""#).count(), 2, "{xml}");
+}
+
+/// A chart and a diagram in a header of the template come along with all
+/// that belongs to them.
+#[test]
+fn charts_and_diagrams_of_a_header_come_along() {
+    let json = r#"{"hieratic": 1, "page": {"header": [{"type": "chart", "kind": "column", "width": "5cm",
+        "categories": ["A"], "series": [{"name": "S", "values": [1]}]}]}, "content": ["old"]}"#;
+    let plain = hieratic::render(json.as_bytes(), &Options::default()).unwrap();
+    const DGM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
+    const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let with_diagram = |layout: &str| {
+        let mut zip = ZipWriter::new();
+        for entry in read(&plain, ZipLimits::default()).unwrap() {
+            let text = String::from_utf8_lossy(&entry.data);
+            let new = match entry.name.as_str() {
+                "word/header1.xml" => text.replace("</w:hdr>", &format!(r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="900000" cy="900000"/><wp:docPr id="7" name="D"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="{DGM}"><dgm:relIds xmlns:dgm="{DGM}" r:dm="d1" r:lo="d2"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:hdr>"#)),
+                "word/_rels/header1.xml.rels" => text.replace("</Relationships>", &format!(r#"<Relationship Id="d1" Type="{R}/diagramData" Target="diagrams/data1.xml"/><Relationship Id="d2" Type="{R}/diagramLayout" Target="diagrams/layout1.xml"/></Relationships>"#)),
+                _ => {
+                    zip.add(&entry.name, &entry.data).unwrap();
+                    continue;
+                }
+            };
+            zip.add(&entry.name, new.as_bytes()).unwrap();
+        }
+        let part = |name: &str, inner: &str| {
+            format!(r#"<dgm:{name} xmlns:dgm="{DGM}" xmlns:r="{R}">{inner}</dgm:{name}>"#)
+        };
+        zip.add(
+            "word/diagrams/data1.xml",
+            part("dataModel", "<dgm:ptLst/>").as_bytes(),
+        )
+        .unwrap();
+        zip.add(
+            "word/diagrams/layout1.xml",
+            part("layoutDef", layout).as_bytes(),
+        )
+        .unwrap();
+        zip.finish().unwrap()
+    };
+    let p = render_on(with_diagram(r#"<dgm:shape r:blip=""/>"#), CONTENT);
+    for name in [
+        "word/charts/template1.xml",
+        "word/charts/_rels/template1.xml.rels",
+        "word/embeddings/template2.xlsx",
+        "word/diagrams/templateData3.xml",
+        "word/diagrams/templateLayout4.xml",
+    ] {
+        assert!(p.parts.contains_key(name), "{name} in {:?}", p.parts.keys());
+    }
+    // What loads something from outside stays refused, however deep it lies.
+    for bad in [
+        r#"<dgm:shape r:link="x"/>"#,
+        r#"<dgm:shape r:blip="x"/>"#,
+        r#"<dgm:shape src="http://x.example/"/>"#,
+    ] {
+        assert_eq!(problems_on(with_diagram(bad), CONTENT).len(), 1, "{bad}");
+    }
 }

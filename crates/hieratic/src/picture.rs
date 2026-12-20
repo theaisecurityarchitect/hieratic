@@ -9,6 +9,7 @@
 //! The recognising of formats is to be replaced by the shared crate
 //! `kheru-ooxml` when the package layer is.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -287,11 +288,11 @@ fn svg_length(s: &str) -> Option<f64> {
 /// The namespace of SVG.
 pub(crate) const SVG_NS: &str = "http://www.w3.org/2000/svg";
 /// The namespace of links between elements.
-const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+pub(crate) const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 
 /// The elements of SVG that only draw. Everything else is refused: what
 /// runs, what moves, what links, and what loads.
-const SVG_ELEMENTS: &[&str] = &[
+pub(crate) const SVG_ELEMENTS: &[&str] = &[
     "svg",
     "g",
     "defs",
@@ -578,7 +579,7 @@ fn svg(data: &[u8]) -> Result<Info, String> {
         if first {
             first = false;
             if name != "svg" {
-                return Err("the picture is not PNG, JPEG, GIF, BMP or SVG".into());
+                return Err("the picture is not PNG, JPEG, GIF, BMP, WebP, TIFF or SVG".into());
             }
             if namespace != SVG_NS {
                 return Err(format!(
@@ -851,19 +852,12 @@ pub fn probe(data: &[u8], max_side: u32) -> Result<Info, String> {
             dpi: None,
         }
     } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
-        return Err(
-            "the picture is WebP, which Word cannot show; convert it to PNG or JPEG".into(),
-        );
+        return Err("the picture is WebP, which Word cannot show".into());
     } else {
-        let start = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-        let utf16 = data.starts_with(&[0xFF, 0xFE])
-            || data.starts_with(&[0xFE, 0xFF])
-            || data.starts_with(b"<\0")
-            || data.starts_with(b"\0<");
-        if utf16 || start.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'<') {
+        if may_be_svg(data) {
             svg(data)?
         } else {
-            return Err("the picture is not PNG, JPEG, GIF, BMP or SVG".into());
+            return Err("the picture is not PNG, JPEG, GIF, BMP, WebP, TIFF or SVG".into());
         }
     };
     if info.width == 0 || info.height == 0 {
@@ -880,6 +874,55 @@ pub fn probe(data: &[u8], max_side: u32) -> Result<Info, String> {
         ));
     }
     Ok(info)
+}
+
+/// A picture as a document may hold it.
+pub(crate) struct Ready<'a> {
+    /// The picture, written anew if need be.
+    pub data: Cow<'a, [u8]>,
+    /// What is known about it.
+    pub info: Info,
+    /// What was taken out of an SVG.
+    pub lost: Vec<&'static str>,
+}
+
+/// Looks at a picture, writes it anew if Word does not show it as it is,
+/// and takes out what does not belong into a document: notes, and in an SVG
+/// what does not draw. `left` is how many dots of such pictures may still
+/// be read.
+pub(crate) fn ready<'a>(
+    data: &'a [u8],
+    max_side: u32,
+    left: &mut u64,
+) -> Result<Ready<'a>, String> {
+    let mut data = crate::convert::shown(data, max_side, left)?;
+    let mut lost = Vec::new();
+    let info = match probe(&data, max_side) {
+        Ok(info) => info,
+        Err(why) => {
+            if !may_be_svg(&data) {
+                return Err(why);
+            }
+            let (clean, gone) = crate::mend::mended(&data, 30_000, left)?;
+            let info = probe(&clean, max_side)?;
+            data = Cow::Owned(clean);
+            lost.extend(gone);
+            info
+        }
+    };
+    if let Some(clean) = crate::notes::without_notes(&data) {
+        data = Cow::Owned(clean);
+    }
+    Ok(Ready { data, info, lost })
+}
+
+/// Whether data begins as XML does.
+fn may_be_svg(data: &[u8]) -> bool {
+    let start = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    data.starts_with(&[0xFF, 0xFE])
+        || data.starts_with(&[0xFE, 0xFF])
+        || data.starts_with(b"\0<")
+        || start.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'<')
 }
 
 /// Decodes base64 in the usual alphabet. White space is skipped; padding

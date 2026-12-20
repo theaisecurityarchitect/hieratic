@@ -216,7 +216,7 @@ fn another_short_name_for_words_language_hides_nothing() {
             r#"<w:r><w:pict><v:shape><v:imagedata xmlns:q="{R}" q:id="rId55"/></v:shape></w:pict></w:r>"#
         )),
         CONTENT,
-        "points at something that is not a picture",
+        "points at something that is no picture",
     );
     // The usual short name for something else.
     one_problem(
@@ -703,25 +703,23 @@ fn older_pictures_are_looked_at_too() {
 
 #[test]
 fn what_a_header_may_not_hold() {
-    one_problem(
+    // Tracked changes count as accepted, and comments stay behind.
+    let p = render_on(
         header_with(
-            r#"<w:ins w:id="1" w:author="Evil Person" w:date="2020-01-01T00:00:00Z"><w:r><w:t>x</w:t></w:r></w:ins>"#,
+            r#"<w:pPr><w:rPr><w:rPrChange w:id="1" w:author="Evil Person"><w:rPr/></w:rPrChange></w:rPr></w:pPr><w:commentRangeStart w:id="0"/><w:ins w:id="2" w:author="Evil Person" w:date="2020-01-01T00:00:00Z"><w:r><w:t>new words</w:t></w:r></w:ins><w:del w:id="3" w:author="Evil Person"><w:r><w:delText>old words</w:delText></w:r></w:del><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>"#,
         ),
         CONTENT,
-        "tracked changes",
     );
-    one_problem(
-        header_with(
-            r#"<w:pPr><w:rPr><w:rPrChange w:id="1" w:author="Evil Person"><w:rPr/></w:rPrChange></w:rPr></w:pPr>"#,
-        ),
-        CONTENT,
-        "tracked changes",
-    );
-    one_problem(
-        header_with(r#"<w:r><w:commentReference w:id="0"/></w:r>"#),
-        CONTENT,
-        "a comment or a note",
-    );
+    let headers: String = p
+        .parts
+        .iter()
+        .filter(|(n, _)| n.starts_with("word/header"))
+        .map(|(_, d)| String::from_utf8_lossy(d).into_owned())
+        .collect();
+    assert!(headers.contains("new words"));
+    for gone in ["old words", "Evil", "w:ins", "w:comment"] {
+        assert!(!headers.contains(gone), "{gone}");
+    }
     // Fields that would change what the file says about itself.
     one_problem(
         header_with(&field(r#" AUTHOR "Somebody Else" "#)),

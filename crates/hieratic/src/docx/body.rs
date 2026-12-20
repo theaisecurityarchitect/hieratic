@@ -251,7 +251,7 @@ pub struct Body<'a> {
     pub even_headers: bool,
     /// The pictures of the template that parts of the file point at, by
     /// their place in the list of the template.
-    pub template_media: std::collections::BTreeSet<usize>,
+    pub of_template: OfTemplate,
     /// Whether any section has a watermark or a background. A section without a header
     /// takes over that of the section before it, so once a watermark
     /// hangs on a header every section says which header it has.
@@ -680,7 +680,7 @@ impl<'a> Body<'a> {
                             .flat_map(|n| t.section(n).margins.keys())
                             .any(|(_, pages)| *pages == crate::template::Pages::Even)
                 }),
-            template_media: std::collections::BTreeSet::new(),
+            of_template: OfTemplate::default(),
             marked: std::iter::once(&doc.page)
                 .chain(doc.content.0.iter().filter_map(|b| match b {
                     Block::Section(s) => Some(&s.page),
@@ -1028,9 +1028,9 @@ impl<'a> Body<'a> {
         }
         let mut rels = Rels::of_template(template_links(
             &margin.links,
-            &template.media,
-            "media/",
-            &mut self.template_media,
+            template,
+            "",
+            &mut self.of_template,
         ));
         let mut xml = margin.xml.clone();
         if margin.header {
@@ -4916,24 +4916,34 @@ fn drawing_start(x: &mut Xml, place: &crate::model::Floating, f: &Frame) -> &'st
     outer
 }
 
+/// The pictures and other parts of the template that the file uses, by
+/// their places in its lists.
+#[derive(Debug, Default)]
+pub struct OfTemplate {
+    /// Pictures.
+    pub media: std::collections::BTreeSet<usize>,
+    /// Charts, diagrams and what belongs to them.
+    pub parts: std::collections::BTreeSet<usize>,
+}
+
 /// The relationships of a part of a template, for the file: its pictures
 /// under names of their own below `folder`, and its web addresses.
 pub fn template_links(
     links: &[crate::template::Link],
-    media: &[crate::template::Media],
-    folder: &str,
-    used: &mut std::collections::BTreeSet<usize>,
+    template: &crate::template::Template,
+    up: &str,
+    used: &mut OfTemplate,
 ) -> Vec<(String, String, String, bool)> {
     links
         .iter()
         .filter_map(|link| match &link.target {
             crate::template::Target::Media(place) => {
-                let extension = media.get(*place)?.extension;
-                used.insert(*place);
+                let extension = template.media.get(*place)?.extension;
+                used.media.insert(*place);
                 Some((
                     link.id.clone(),
                     rel::IMAGE.to_owned(),
-                    format!("{folder}template{}.{extension}", place + 1),
+                    format!("{up}media/template{}.{extension}", place + 1),
                     false,
                 ))
             }
@@ -4943,6 +4953,16 @@ pub fn template_links(
                 address.clone(),
                 true,
             )),
+            crate::template::Target::Part(place) => {
+                let name = &template.parts.get(*place)?.name;
+                used.parts.insert(*place);
+                Some((
+                    link.id.clone(),
+                    link.kind.clone(),
+                    format!("{up}{name}"),
+                    false,
+                ))
+            }
         })
         .collect()
 }

@@ -36,6 +36,10 @@ skrifa = { version = "0.50", default-features = false, features = ["std"] }
 # Unpacks fonts for web pages (WOFF2). Pure Rust; its feature "unsafe" stays
 # off.
 brotli-decompressor = { version = "5.0.3", default-features = false, features = ["std"] }
+# Reads WebP and TIFF pictures, which Word shows not at all or not everywhere;
+# they are written as PNG or JPEG. Pure Rust (MIT, the first also Apache-2.0).
+image-webp = { version = "0.2", default-features = false }
+tiff = { version = "0.11", default-features = false, features = ["deflate", "fax", "jpeg", "lzw"] }
 # SHA-512 in pure Rust, for the password that ends a protection.
 sha2 = { version = "0.11", default-features = false }
 

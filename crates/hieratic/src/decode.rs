@@ -164,6 +164,10 @@ pub struct Pictures {
     /// Files that were looked at already: what is in them, or why they
     /// cannot be used. A file named a thousand times is read once.
     pub known: BTreeMap<String, Result<Found, String>>,
+    /// How many dots of pictures that are written anew may still be read.
+    pub dots: u64,
+    /// What was taken out of pictures, as warnings.
+    pub mended: Vec<Problem>,
 }
 
 impl Cx {
@@ -219,6 +223,7 @@ impl Cx {
                 max_bytes: 32 << 20,
                 max_side: 20_000,
                 max_count: 5_000,
+                dots: crate::convert::ALL_DOTS,
                 ..Pictures::default()
             },
         }

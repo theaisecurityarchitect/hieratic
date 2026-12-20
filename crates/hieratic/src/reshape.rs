@@ -405,6 +405,7 @@ fn put_letter(
 /// Puts the letters of a font for web pages back into their table: the
 /// table, the places of the letters in it, whether these take four bytes,
 /// and how far each letter stands from its left edge.
+#[allow(clippy::type_complexity)]
 fn letters_of(part: &[u8]) -> Option<(Vec<u8>, Vec<u8>, bool, Vec<i16>)> {
     let mut r = Reader::new(part);
     r.u16()?;
@@ -994,7 +995,7 @@ mod tests {
     #[test]
     fn curves_stay_where_they_were() {
         // A quarter of a circle of 1000 units.
-        let k = 552.284_75;
+        let k = 552.284_7;
         let mut t = Tracer {
             near: 0.5,
             ..Tracer::default()

@@ -1,5 +1,6 @@
 //! The document model: what a document written in JSON may contain.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -2031,7 +2032,7 @@ impl Floating {
 }
 
 object! {
-    /// A picture: PNG, JPEG, GIF, BMP or SVG.
+    /// A picture: PNG, JPEG, GIF, BMP, SVG, WebP or TIFF.
     pub struct Image {
         /// The name of a file handed over by the caller, or a `data:` address with base64 content. Hieratic opens no files and no web addresses on its own.
         pub src: String,
@@ -2203,12 +2204,33 @@ pub(crate) fn place_picture(
 /// Finds the bytes a `src` names and looks at them.
 fn find_picture(src: &str, cx: &mut Cx) -> Option<(std::sync::Arc<[u8]>, crate::picture::Info)> {
     let wanted = !cx.full();
-    match look_up_picture(src, &mut cx.pictures, wanted) {
+    let found = look_up_picture(src, &mut cx.pictures, wanted);
+    let here = cx.pointer();
+    for told in &mut cx.pictures.mended {
+        if told.path.is_empty() {
+            told.path.clone_from(&here);
+        }
+    }
+    match found {
         Ok(found) => Some(found),
         Err((message, hint)) => {
             cx.error(message, hint);
             None
         }
+    }
+}
+
+/// Says what a picture lost on its way into the document.
+fn tell_lost(name: &str, lost: &[&str], out: &mut Vec<crate::decode::Problem>) {
+    if !lost.is_empty() && out.len() < 20 {
+        out.push(crate::decode::Problem {
+            path: String::new(),
+            message: format!(
+                "{name} is an SVG with things that do not go into a document; left out: {}",
+                lost.join(", ")
+            ),
+            hint: Some("look at the picture in the document, or save it as plain SVG".into()),
+        });
     }
 }
 
@@ -2238,9 +2260,9 @@ pub(crate) fn look_up_picture(
             if data.len() > max_bytes {
                 return Err(too_large(data.len()));
             }
-            let info = picture::probe(&data, max_side)?;
-            let data = crate::notes::without_notes(&data).unwrap_or(data);
-            Ok((std::sync::Arc::<[u8]>::from(data), info))
+            let ready = picture::ready(&data, max_side, &mut pictures.dots)?;
+            tell_lost("the picture", &ready.lost, &mut pictures.mended);
+            Ok((std::sync::Arc::<[u8]>::from(ready.data), ready.info))
         });
         if found.is_ok() && pictures.known.len() < picture::MAX_FILES {
             pictures.known.insert(src.to_owned(), found.clone());
@@ -2263,9 +2285,14 @@ pub(crate) fn look_up_picture(
             let found = match pictures.files.get(src) {
                 None => Err(String::new()),
                 Some(data) if data.len() > max_bytes => Err(too_large(data.len())),
-                Some(data) => picture::probe(data, max_side).map(|info| {
-                    let clean = crate::notes::without_notes(data);
-                    (clean.map_or_else(|| data.clone(), Into::into), info)
+                Some(data) => picture::ready(data, max_side, &mut pictures.dots).map(|ready| {
+                    let name = format!("the picture \"{}\"", shorten(src));
+                    tell_lost(&name, &ready.lost, &mut pictures.mended);
+                    let data = match ready.data {
+                        Cow::Borrowed(_) => data.clone(),
+                        Cow::Owned(data) => data.into(),
+                    };
+                    (data, ready.info)
                 }),
             };
             // Names come from the document: remember only as many as there

@@ -78,7 +78,6 @@ exported to PDF by Word, and the pages looked at.
 - [x] Company templates: start from a given DOCX or DOTX and use its styles, theme, fonts, lists, page setup, headers and footers with their pictures
 - [x] Templates: bullets drawn from pictures
 - [x] Templates: every section of the template can be used, with its page setup, headers and footers (`template_section`), such as a cover
-- Not planned: templates with SmartArt in a header or footer. They are refused with a message. None of 252 real Word files that were looked at has it, so there is nothing to check it with (Word itself offers no charts there)
 - [x] Data in a document written as JSON, in the language of Medu and read by its crate `medu-template`: placeholders, calculating, formats by language, `let`, `each`, `if`, components, data and tables from outside (`--data`, `--csv`), `expand`, within limits
 - [x] Change an existing DOCX and leave everything else in it untouched (`edit`, `changes`): fill the placeholders in its text with the same language, repeat rows, paragraphs and whole parts, keep or leave out parts by condition; exchange texts and keep their format
 - [x] Changes that name a place in the file: the text of a bookmark, of a content control by its tag or title (text, choice, tick), of the cells of a table row; rows added and taken out; the text of a paragraph, paragraphs added in the look of another, paragraphs and tables taken out
@@ -107,11 +106,12 @@ What the stages above left out, refused or did by halves, although it can be don
 Templates
 - [x] Columns of unequal width, borders around the page, line numbers and the way pages are numbered are taken over
 - [x] Templates and files written as "Strict Open XML", or with other short names for Word's XML languages, checked with files Word saved that way
-- [ ] Charts and SmartArt in headers and footers of a template; headers and footers with tracked changes, comments or notes
+- [x] Charts and SmartArt in headers and footers of a template; headers and footers with tracked changes, comments or notes
 
 Fonts and pictures
 - [x] Collections, fonts for web pages (WOFF, WOFF2), PostScript outlines, variable fonts, long names of families
-- [ ] WebP; the bitmap for an SVG drawn by Hieratic itself; SVG with a document type, links or `@` rules cleaned instead of refused
+- [x] WebP and TIFF; SVG with a document type, links, scripts or `@` rules cleaned instead of refused (tried with 755 SVG and 303 TIFF files found on the machine)
+- [ ] The bitmap for an SVG drawn by Hieratic itself
 
 Charts and diagrams
 - [x] Charts in headers, footers, notes and text boxes; shapes without text in notes; large first letters in headers (shapes with text in notes, and shapes in shapes, make Word fail: tried)

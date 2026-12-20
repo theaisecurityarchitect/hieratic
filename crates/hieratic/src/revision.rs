@@ -2462,6 +2462,20 @@ pub(crate) fn own_numbers(stories: &mut [Story], before: &[Element]) {
     }
 }
 
+/// Accepts every tracked change of a part that stands for itself.
+pub(crate) fn accept_all(story: &mut [Story; 1]) {
+    let how = Settle {
+        accept: true,
+        author: None,
+        block: None,
+    };
+    let prompts = Prompts::of(story, &BTreeMap::new());
+    let mut settled = Settled::new();
+    if settle(story, &how, None, &prompts, None, &mut settled).is_ok() {
+        finish(story, &mut settled);
+    }
+}
+
 /// Does what settling has left for the end.
 pub(crate) fn finish(stories: &mut [Story], settled: &mut Settled) {
     for (i, Rest { ranges, empty }) in std::mem::take(settled) {
@@ -2590,7 +2604,7 @@ fn unused_comments(root: &mut Element) {
 }
 
 /// Whether an element is the mark of a tracked change.
-fn is_change(name: &str) -> bool {
+pub(crate) fn is_change(name: &str) -> bool {
     change_kind(name).is_some()
 }
 

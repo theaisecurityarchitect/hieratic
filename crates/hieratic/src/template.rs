@@ -13,7 +13,6 @@ use std::sync::Arc;
 use crate::model::{
     BUILTIN_STYLES, ColumnWidth, FontName, PageColumns, PageSetup, StyleKind, Theme,
 };
-use crate::picture::{self, Format};
 use crate::values::{Color, Length, Sides, Size};
 use crate::xml::{self, Element, Node, XmlLimits};
 use crate::zip::{self, ZipLimits};
@@ -450,6 +449,9 @@ pub enum Target {
     Media(usize),
     /// A web address a reader may click on.
     Address(String),
+    /// A chart, a diagram or something that belongs to one, by its place in
+    /// [`Template::parts`].
+    Part(usize),
 }
 
 /// Which pages a header or footer is for.
@@ -502,6 +504,89 @@ pub struct Media {
     pub data: Arc<[u8]>,
 }
 
+/// A chart or a diagram in a header or footer of the template, or a part
+/// that belongs to one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    /// Its name, seen from the folder of the document.
+    pub name: String,
+    /// The content type.
+    pub content_type: &'static str,
+    /// The bytes.
+    pub data: Vec<u8>,
+    /// Its relationships.
+    pub links: Vec<Link>,
+}
+
+/// The kinds of such parts: how their relationships end, the folder they go
+/// to, and their content types.
+const PART_KINDS: &[(&str, &str, &str)] = &[
+    (
+        "/relationships/chart",
+        "charts/template",
+        "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
+    ),
+    (
+        "/relationships/chartEx",
+        "charts/templateEx",
+        "application/vnd.ms-office.chartex+xml",
+    ),
+    (
+        "/relationships/chartStyle",
+        "charts/templateStyle",
+        "application/vnd.ms-office.chartstyle+xml",
+    ),
+    (
+        "/relationships/chartColorStyle",
+        "charts/templateColors",
+        "application/vnd.ms-office.chartcolorstyle+xml",
+    ),
+    (
+        "/relationships/chartUserShapes",
+        "drawings/template",
+        "application/vnd.openxmlformats-officedocument.drawingml.chartshapes+xml",
+    ),
+    (
+        "/relationships/themeOverride",
+        "theme/templateOverride",
+        "application/vnd.openxmlformats-officedocument.themeOverride+xml",
+    ),
+    (
+        "/relationships/package",
+        "embeddings/template",
+        crate::docx::WORKBOOK,
+    ),
+    (
+        "/relationships/diagramData",
+        "diagrams/templateData",
+        "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml",
+    ),
+    (
+        "/relationships/diagramLayout",
+        "diagrams/templateLayout",
+        "application/vnd.openxmlformats-officedocument.drawingml.diagramLayout+xml",
+    ),
+    (
+        "/relationships/diagramQuickStyle",
+        "diagrams/templateStyle",
+        "application/vnd.openxmlformats-officedocument.drawingml.diagramStyle+xml",
+    ),
+    (
+        "/relationships/diagramColors",
+        "diagrams/templateColors",
+        "application/vnd.openxmlformats-officedocument.drawingml.diagramColors+xml",
+    ),
+    (
+        "/relationships/diagramDrawing",
+        "diagrams/templateDrawing",
+        "application/vnd.ms-office.drawingml.diagramDrawing+xml",
+    ),
+];
+/// The most such parts of a template.
+const MAX_TEMPLATE_PARTS: usize = 300;
+/// The most bytes they have together.
+const MAX_PARTS_BYTES: usize = 32 << 20;
+
 /// What is taken over from a template.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Template {
@@ -551,6 +636,13 @@ pub struct Template {
     pub media: Vec<Media>,
     /// How many of them came as bullets.
     bullet_media: usize,
+    /// The charts and diagrams of the headers and footers, with all that
+    /// belongs to them.
+    pub parts: Vec<Part>,
+    /// Where those stand that were taken, by the names they had.
+    part_places: BTreeMap<String, usize>,
+    /// How many dots of pictures were read to write them anew.
+    dots: u64,
 }
 
 impl Eq for Template {}
@@ -939,47 +1031,21 @@ pub(crate) fn resolve(part: &str, target: &str) -> Option<String> {
     zip::safe_name(&name).then_some(name)
 }
 
-/// Looks at a picture of a template. Besides what a document may name,
-/// templates often hold the older Windows formats.
-fn media_kind(data: &[u8]) -> Result<(&'static str, &'static str), String> {
-    if data.len() > MAX_MEDIA_BYTES {
-        return Err(format!(
-            "it has {} bytes; the limit is {MAX_MEDIA_BYTES}",
-            data.len()
-        ));
-    }
-    if data.get(40..44) == Some(b" EMF") && data.starts_with(&[1, 0, 0, 0]) {
-        return if emf_sound(data) {
-            Ok(("emf", "image/x-emf"))
+/// Looks at a picture in one of the older Windows formats, which templates
+/// often hold: its extension and its content type.
+fn windows_picture(data: &[u8]) -> Option<Result<(&'static str, &'static str), String>> {
+    let (sound, name, kind) =
+        if data.get(40..44) == Some(b" EMF") && data.starts_with(&[1, 0, 0, 0]) {
+            (emf_sound(data), "EMF", ("emf", "image/x-emf"))
+        } else if data.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]) {
+            (wmf_sound(data), "WMF", ("wmf", "image/x-wmf"))
         } else {
-            Err("the EMF picture is damaged".into())
+            return None;
         };
-    }
-    if data.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]) {
-        return if wmf_sound(data) {
-            Ok(("wmf", "image/x-wmf"))
-        } else {
-            Err("the WMF picture is damaged".into())
-        };
-    }
-    if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") {
-        return Err(
-            "it is a TIFF picture; Hieratic takes PNG, JPEG, GIF, BMP, SVG, EMF and WMF, so store the picture in the template in one of those"
-                .into(),
-        );
-    }
-    let info = picture::probe(data, 30_000).map_err(|e| {
-        e.replace(
-            "PNG, JPEG, GIF, BMP or SVG",
-            "PNG, JPEG, GIF, BMP, SVG, EMF or WMF",
-        )
-    })?;
-    Ok(match info.format {
-        Format::Png => ("png", "image/png"),
-        Format::Jpeg => ("jpeg", "image/jpeg"),
-        Format::Gif => ("gif", "image/gif"),
-        Format::Bmp => ("bmp", "image/bmp"),
-        Format::Svg => ("svg", "image/svg+xml"),
+    Some(if sound {
+        Ok(kind)
+    } else {
+        Err(format!("the {name} picture is damaged"))
     })
 }
 
@@ -1576,6 +1642,46 @@ fn check_fields(root: &Element, what: &str) -> Result<(), String> {
             ));
         }
     }
+    check_foreign(root, what)?;
+    each(root, |e| {
+        let name = local(&e.name);
+        if e.name.starts_with("w:")
+            && (matches!(
+                name,
+                "ins"
+                    | "del"
+                    | "moveFrom"
+                    | "moveTo"
+                    | "cellIns"
+                    | "cellDel"
+                    | "cellMerge"
+                    | "delInstrText"
+                    | "delText"
+            ) || name.ends_with("Change"))
+        {
+            return Err(format!(
+                "{what} of the template holds tracked changes; accept or reject them in Word and save the template again"
+            ));
+        }
+        if matches!(
+            e.name.as_str(),
+            "w:commentReference"
+                | "w:commentRangeStart"
+                | "w:commentRangeEnd"
+                | "w:footnoteReference"
+                | "w:endnoteReference"
+        ) {
+            return Err(format!(
+                "{what} of the template holds a comment or a note in a place where none can stand; remove it in Word and save the template again"
+            ));
+        }
+        Ok(())
+    })
+}
+
+/// Checks that a part names no address and holds no object of a foreign
+/// program.
+fn check_foreign(root: &Element, what: &str) -> Result<(), String> {
     let mut order: Vec<&Element> = Vec::new();
     let mut stack = vec![root];
     while let Some(e) = stack.pop() {
@@ -1606,38 +1712,91 @@ fn check_fields(root: &Element, what: &str) -> Result<(), String> {
                 "{what} of the template holds an embedded object; such templates are not taken"
             ));
         }
-        if e.name.starts_with("w:")
-            && (matches!(
-                name,
-                "ins"
-                    | "del"
-                    | "moveFrom"
-                    | "moveTo"
-                    | "cellIns"
-                    | "cellDel"
-                    | "cellMerge"
-                    | "delInstrText"
-                    | "delText"
-            ) || name.ends_with("Change"))
-        {
-            return Err(format!(
-                "{what} of the template holds tracked changes; accept or reject them in Word and save the template again"
-            ));
-        }
-        if matches!(
-            e.name.as_str(),
+    }
+    Ok(())
+}
+
+/// Leaves in a header or footer what it shows once its tracked changes are
+/// accepted and its comments are gone. Those belong to whoever works on the
+/// template, not into a new document.
+fn as_shown(root: &mut Element) {
+    let mut changes = false;
+    let mut remarks = false;
+    let remark = |name: &str| {
+        matches!(
+            name,
             "w:commentReference"
                 | "w:commentRangeStart"
                 | "w:commentRangeEnd"
                 | "w:footnoteReference"
                 | "w:endnoteReference"
-        ) {
-            return Err(format!(
-                "{what} of the template holds a comment or a note; remove it in Word and save the template again"
-            ));
-        }
+        )
+    };
+    let _ = each(root, |e| {
+        remarks |= remark(&e.name);
+        changes |= crate::revision::is_change(&e.name);
+        Ok(())
+    });
+    if changes {
+        let mut story = [crate::places::Story {
+            name: String::new(),
+            root: std::mem::take(root),
+            touched: false,
+            braces: false,
+        }];
+        crate::revision::accept_all(&mut story);
+        let [done] = story;
+        *root = done.root;
     }
-    Ok(())
+    if remarks {
+        each_mut(root, &mut |e| {
+            e.children
+                .retain(|n| !matches!(n, Node::Element(c) if remark(&c.name)));
+        });
+    }
+}
+
+/// The kind of a part that belongs to a chart or a diagram: the folder it
+/// goes to, and its content type.
+fn part_kind(rel: &Rel) -> Option<(&'static str, &'static str)> {
+    let found = PART_KINDS
+        .iter()
+        .find(|(end, _, _)| rel.kind.ends_with(end));
+    found.map(|(_, folder, kind)| (*folder, *kind))
+}
+
+/// Whether the numbers behind a chart lie in a usual workbook, which runs
+/// and loads nothing.
+fn plain_workbook(data: &[u8]) -> bool {
+    let limits = ZipLimits {
+        max_entries: 2000,
+        max_entry_bytes: 64 << 20,
+        max_total_bytes: 128 << 20,
+    };
+    let Ok(entries) = zip::read(data, limits) else {
+        return false;
+    };
+    const ODD: [&str; 9] = [
+        "vba",
+        "externallink",
+        "connections",
+        "embeddings",
+        "activex",
+        "ctrlprops",
+        "macro",
+        "querytable",
+        "customui",
+    ];
+    let names = entries.iter().all(|e| {
+        let name = e.name.to_ascii_lowercase();
+        !ODD.iter().any(|word| name.contains(word))
+    });
+    let book = entries.iter().find(|e| e.name == "[Content_Types].xml");
+    let text = book.map(|e| String::from_utf8_lossy(&e.data).to_ascii_lowercase());
+    names
+        && text.is_some_and(|t| {
+            t.contains("spreadsheetml.sheet.main+xml") && !ODD.iter().any(|word| t.contains(word))
+        })
 }
 
 /// Takes out what old drawings carry besides themselves: a copy of the
@@ -1651,20 +1810,27 @@ fn drop_packed_copies(root: &mut Element) {
 /// as a link to click on. A picture that is loaded from an address is
 /// refused, however the address is dressed.
 fn check_uses(root: &Element, links: &[Link], what: &str) -> Result<(), String> {
-    let is = |id: &str, media: bool| {
-        links
-            .iter()
-            .any(|l| l.id == id && matches!(l.target, Target::Media(_)) == media)
+    let target = |id: &str| links.iter().find(|l| l.id == id).map(|l| &l.target);
+    let is = |id: &str, media: bool| match target(id) {
+        Some(Target::Media(_)) => media,
+        Some(Target::Address(_)) => !media,
+        _ => false,
     };
+    let part = |id: &str| matches!(target(id), Some(Target::Part(_)));
     each(root, |e| {
         for (key, value) in &e.attrs {
             let fine = match key.as_str() {
-                "r:embed" | "r:pict" | "o:relid" => is(value, true),
+                // The shapes of a diagram say that they show no picture.
+                "r:blip" if value.is_empty() => true,
+                "r:embed" | "r:pict" | "r:blip" | "o:relid" => is(value, true),
                 "r:id" => match e.name.as_str() {
                     "w:hyperlink" | "a:hlinkClick" | "a:hlinkHover" => is(value, false),
                     "v:imagedata" | "v:fill" | "v:stroke" => is(value, true),
+                    "c:chart" | "cx:chart" | "c:externalData" | "cx:externalData"
+                    | "c:userShapes" => part(value),
                     _ => false,
                 },
+                "r:dm" | "r:lo" | "r:qs" | "r:cs" if e.name == "dgm:relIds" => part(value),
                 "r:link" | "r:href" => {
                     return Err(format!(
                         "{what} of the template loads something from outside the file; such templates are not taken"
@@ -1674,7 +1840,7 @@ fn check_uses(root: &Element, links: &[Link], what: &str) -> Result<(), String> 
             };
             if !fine {
                 return Err(format!(
-                    "{what} of the template points at something that is not a picture or a web address, or uses one as the other; such templates are not taken"
+                    "{what} of the template points at something that is no picture, chart, diagram or web address, or uses one as the other; such templates are not taken"
                 ));
             }
         }
@@ -2653,7 +2819,7 @@ impl Template {
                 let around = Around::of(&files, &main, &main_rels, &document, info_of(&files));
                 return Ok((out, document, around));
             }
-            let links = out.links(&files, &name, "the theme", false, &mut seen)?;
+            let links = out.links(&files, &name, "the theme", false, 0, &mut seen)?;
             check_uses(&theme, &links, "the theme")?;
             let mut text = String::from(xml::DECLARATION);
             theme.write(&mut text);
@@ -2894,12 +3060,13 @@ impl Template {
                 ..Element::default()
             }));
         }
+        as_shown(&mut root);
         check_fields(&root, what)?;
         rename_styles(&mut root, renames);
         renumber(&mut root, next_id);
         free_controls(&mut root);
         drop_packed_copies(&mut root);
-        let links = self.links(files, part, what, true, seen)?;
+        let links = self.links(files, part, what, true, 0, seen)?;
         check_uses(&root, &links, what)?;
         let mut text = String::from(xml::DECLARATION);
         // Where the content starts: behind the first tag, which is the tag
@@ -3022,17 +3189,41 @@ impl Template {
         name: &str,
     ) -> Result<usize, String> {
         let data = files.get(name).ok_or("it is missing")?;
-        let (extension, content_type) = media_kind(data)?;
+        if data.len() > MAX_MEDIA_BYTES {
+            return Err(format!(
+                "it has {} bytes; the limit is {MAX_MEDIA_BYTES}",
+                data.len()
+            ));
+        }
         if self.media.len() - self.bullet_media >= MAX_TEMPLATE_MEDIA {
             return Err(format!(
                 "it is one of more than {MAX_TEMPLATE_MEDIA} pictures"
             ));
         }
+        let (extension, content_type, data) = match windows_picture(data) {
+            Some(kind) => {
+                let (extension, content_type) = kind?;
+                (extension, content_type, data.as_slice().into())
+            }
+            None => {
+                let mut left = crate::convert::ALL_DOTS.saturating_sub(self.dots);
+                let ready = crate::picture::ready(data, 30_000, &mut left);
+                self.dots = crate::convert::ALL_DOTS - left;
+                let ready = ready.map_err(|e| {
+                    e.replace("BMP, WebP, TIFF or SVG", "BMP, WebP, TIFF, SVG, EMF or WMF")
+                })?;
+                let format = ready.info.format;
+                (
+                    format.extension(),
+                    format.content_type(),
+                    ready.data.into_owned().into(),
+                )
+            }
+        };
         self.media.push(Media {
             extension,
             content_type,
-            data: crate::notes::without_notes(data)
-                .map_or_else(|| data.as_slice().into(), Into::into),
+            data,
         });
         Ok(self.media.len() - 1)
     }
@@ -3045,6 +3236,7 @@ impl Template {
         part: &str,
         what: &str,
         web: bool,
+        depth: usize,
         seen: &mut Seen,
     ) -> Result<Vec<Link>, String> {
         let mut links = Vec::new();
@@ -3081,13 +3273,31 @@ impl Template {
                     .medium(files, &name, seen)
                     .map_err(|e| format!("a picture of {what} of the template: {e}"))?;
                 Target::Media(index)
+            } else if let Some(kind) = part_kind(&rel).filter(|_| !rel.external) {
+                match self.part(files, part, &rel, kind, what, depth, seen)? {
+                    Some(place) => Target::Part(place),
+                    None => continue,
+                }
+            } else if depth > 0
+                && [
+                    "/package",
+                    "/oleObject",
+                    "/externalLink",
+                    "/externalLinkPath",
+                ]
+                .iter()
+                .any(|end| rel.kind.ends_with(end))
+            {
+                // The numbers of a chart that lie in another file: the
+                // chart goes on showing those it has.
+                continue;
             } else if rel.external {
                 return Err(format!(
                     "{what} of the template loads something from outside the file; such templates are not taken"
                 ));
             } else {
                 return Err(format!(
-                    "{what} of the template holds something other than text and pictures (an embedded object, a chart or a diagram); such templates are not taken yet"
+                    "{what} of the template holds something other than text, pictures, charts and diagrams, such as an embedded object; such templates are not taken"
                 ));
             };
             links.push(Link {
@@ -3097,6 +3307,82 @@ impl Template {
             });
         }
         Ok(links)
+    }
+
+    /// Takes over a chart, a diagram or a part that belongs to one, once:
+    /// its place among those that were. The workbook of a chart that is not
+    /// a plain one stays behind.
+    #[allow(clippy::too_many_arguments)]
+    fn part(
+        &mut self,
+        files: &BTreeMap<String, Vec<u8>>,
+        from: &str,
+        rel: &Rel,
+        (stem, content_type): (&str, &'static str),
+        what: &str,
+        depth: usize,
+        seen: &mut Seen,
+    ) -> Result<Option<usize>, String> {
+        let name = resolve(from, &rel.target)
+            .filter(|name| files.contains_key(name))
+            .ok_or_else(|| format!("a chart or a diagram of {what} of the template is missing"))?;
+        if let Some(place) = self.part_places.get(&name) {
+            // One place in the file is one kind of thing.
+            return match self.parts.get(*place) {
+                Some(p) if p.content_type == content_type => Ok(Some(*place)),
+                _ => Err(format!("a chart or a diagram of {what} is damaged")),
+            };
+        }
+        let data = &files[&name];
+        let book = rel.kind.ends_with("/package");
+        if book && (depth == 0 || !plain_workbook(data)) {
+            return if depth == 0 {
+                Err(format!(
+                    "{what} of the template holds an embedded object; such templates are not taken"
+                ))
+            } else {
+                Ok(None)
+            };
+        }
+        let held: usize = self.parts.iter().map(|p| p.data.len()).sum();
+        if self.parts.len() >= MAX_TEMPLATE_PARTS
+            || depth > 3
+            || held.saturating_add(data.len()) > MAX_PARTS_BYTES
+        {
+            return Err("the headers and footers of the template hold too many or too large charts and diagrams".into());
+        }
+        let place = self.parts.len();
+        let extension = if book { "xlsx" } else { "xml" };
+        self.parts.push(Part {
+            name: format!("{stem}{}.{extension}", place + 1),
+            content_type,
+            data: Vec::new(),
+            links: Vec::new(),
+        });
+        self.part_places.insert(name.clone(), place);
+        if book {
+            self.parts[place].data.clone_from(data);
+            return Ok(Some(place));
+        }
+        let about = format!("a chart or a diagram in {what}");
+        let mut root = xml::parse_bytes(data, limits())
+            .map_err(|e| format!("{about} of the template cannot be read: {e}"))?;
+        let links = self.links(files, &name, &about, true, depth + 1, seen)?;
+        // Where the numbers stayed behind, nothing may ask for them.
+        each_mut(&mut root, &mut |e| {
+            e.children.retain(|n| {
+                !matches!(n, Node::Element(c)
+                    if matches!(c.name.as_str(), "c:externalData" | "cx:externalData")
+                        && !links.iter().any(|l| c.attr("r:id") == Some(&l.id)))
+            });
+        });
+        check_foreign(&root, &about)?;
+        check_uses(&root, &links, &about)?;
+        let mut text = String::from(xml::DECLARATION);
+        root.write(&mut text);
+        self.parts[place].data = text.into_bytes();
+        self.parts[place].links = links;
+        Ok(Some(place))
     }
 }
 

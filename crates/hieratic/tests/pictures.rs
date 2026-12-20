@@ -287,7 +287,7 @@ fn what_is_wrong_with_a_picture_is_said() {
     );
     refused(
         r#"[{"type": "image", "src": "data:image/png;base64,aGVsbG8="}]"#,
-        "not PNG, JPEG, GIF, BMP or SVG",
+        "not PNG, JPEG, GIF, BMP, WebP, TIFF or SVG",
     );
     refused(
         r#"[{"type": "image", "src": "data:image/png,abc"}]"#,
@@ -328,7 +328,7 @@ fn what_is_wrong_with_a_picture_is_said() {
     files.insert("x.webp", b"RIFF\0\0\0\0WEBPVP8 ".to_vec());
     files.insert(
         "script.svg",
-        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><script>alert(1)</script></svg>"#.to_vec(),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><image href="http://x.example/a.png"/></svg>"#.to_vec(),
     );
     let options = Options {
         files,
@@ -339,8 +339,58 @@ fn what_is_wrong_with_a_picture_is_said() {
         &options,
     );
     assert!(
-        found[0].contains("WebP") && found[1].contains("<script>"),
+        found[0].contains("WebP") && found[1].contains("elsewhere"),
         "{found:?}"
+    );
+}
+
+/// Pictures Word does not show become ones it does, and what does not draw
+/// goes out of an SVG with a word about it.
+#[test]
+fn other_pictures_are_written_anew() {
+    let mut files = Files::new();
+    // One black and one white dot, as a TIFF without packing.
+    let mut tiff = b"II*\0\x08\0\0\0\x08\0".to_vec();
+    for (tag, kind, value) in [
+        (256u16, 4u16, 2u32),
+        (257, 4, 1),
+        (258, 3, 8),
+        (259, 3, 1),
+        (262, 3, 1),
+        (273, 4, 8 + 2 + 8 * 12 + 4),
+        (278, 4, 1),
+        (279, 4, 2),
+    ] {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(kind.to_le_bytes());
+        tiff.extend(1u32.to_le_bytes());
+        tiff.extend(value.to_le_bytes());
+    }
+    tiff.extend([0, 0, 0, 0, 0, 255]);
+    files.insert("scan.tif", tiff);
+    files.insert(
+        "script.svg",
+        br#"<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><script>alert(1)</script><a href="http://x.example"><path d="M0 0h1"/></a></svg>"#.to_vec(),
+    );
+    let options = Options {
+        files,
+        ..Options::default()
+    };
+    let json = br#"{"hieratic": 1, "content": [{"type": "image", "src": "scan.tif", "alt": "a"},
+        {"type": "image", "src": "script.svg", "alt": "b"}]}"#;
+    let (bytes, warnings) = hieratic::render_and_warn(json, &options).unwrap();
+    let p = common::Package::open(&bytes);
+    p.assert_sound();
+    let png = |n: &String| n.starts_with("word/media/") && n.ends_with(".png");
+    assert!(p.parts.keys().any(png));
+    let svg = p.parts.iter().find(|(n, _)| n.ends_with(".svg")).unwrap().1;
+    let svg = String::from_utf8_lossy(svg);
+    assert!(svg.contains("<path") && !svg.contains("alert") && !svg.contains("example"));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].path, "/content/1/src");
+    assert!(
+        warnings[0].message.contains("links, scripts"),
+        "{warnings:?}"
     );
 }
 

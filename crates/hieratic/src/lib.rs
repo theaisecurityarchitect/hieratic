@@ -28,6 +28,7 @@ mod bound;
 pub mod chart;
 mod charting;
 pub mod control;
+mod convert;
 pub mod curve;
 pub mod data;
 pub mod decode;
@@ -42,6 +43,7 @@ pub mod index;
 pub mod literature;
 mod lock;
 pub mod math;
+mod mend;
 mod merge;
 pub mod model;
 mod notes;
@@ -294,10 +296,12 @@ fn parse_until(
             limits.max_millis
         )));
     }
+    let mended = std::mem::take(&mut cx.pictures.mended);
     let problems = cx.finish();
     match doc {
         Some(mut doc) if problems.is_empty() => {
             doc.derived.warnings = warnings::of(&doc, &value);
+            doc.derived.warnings.extend(mended);
             Ok(doc)
         }
         _ => Err(invalid(problems)),

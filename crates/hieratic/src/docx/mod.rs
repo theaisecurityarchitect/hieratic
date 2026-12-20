@@ -296,24 +296,30 @@ pub fn write(
         !body.numbering.is_empty() || template.is_some_and(|t| t.numbering.is_some());
     // The pictures of the template that the file uses: those of its theme
     // and of the headers and footers that were taken.
-    let mut template_media = std::mem::take(&mut body.template_media);
+    let mut of_template = std::mem::take(&mut body.of_template);
     let theme_part = template.and_then(|t| t.theme.as_ref());
-    let theme_rels = theme_part.map(|(_, links)| {
-        Rels::of_template(body::template_links(
-            links,
-            template.map_or(&[], |t| &t.media),
-            "../media/",
-            &mut template_media,
-        ))
+    let theme_rels = theme_part.zip(template).map(|((_, links), t)| {
+        Rels::of_template(body::template_links(links, t, "../", &mut of_template))
     });
     let numbering_rels = template.filter(|t| !t.numbering_links.is_empty()).map(|t| {
         Rels::of_template(body::template_links(
             &t.numbering_links,
-            &t.media,
-            "media/",
-            &mut template_media,
+            t,
+            "",
+            &mut of_template,
         ))
     });
+    // Parts of the template can use others, which are found on the way.
+    let mut template_parts = Vec::new();
+    let mut written = std::collections::BTreeSet::new();
+    while let Some(next) = of_template.parts.difference(&written).next().copied() {
+        written.insert(next);
+        let Some((t, part)) = template.and_then(|t| Some((t, t.parts.get(next)?))) else {
+            continue;
+        };
+        let links = body::template_links(&part.links, t, "../", &mut of_template);
+        template_parts.push((part, Rels::of_template(links)));
+    }
     // The works, where Word looks for them.
     let sources = doc
         .derived
@@ -401,7 +407,8 @@ pub fn write(
         .collect();
     if let Some(t) = template {
         formats.extend(
-            template_media
+            of_template
+                .media
                 .iter()
                 .filter_map(|i| t.media.get(*i))
                 .map(|m| (m.extension, m.content_type)),
@@ -465,6 +472,9 @@ pub fn write(
     for extra in &body.extras {
         let kind = if extra.header { "header" } else { "footer" };
         overrides.push((format!("/{}", extra.name), format!("{CT_MAIN}.{kind}+xml")));
+    }
+    for (part, _) in &template_parts {
+        overrides.push((format!("/word/{}", part.name), part.content_type.to_owned()));
     }
     for n in 1..=body.charts.len() {
         overrides.push((
@@ -643,13 +653,24 @@ pub fn write(
         zip.add(&format!("word/{}", media.name), &media.data)?;
     }
     if let Some(t) = template {
-        for (i, media) in template_media
+        for (i, media) in of_template
+            .media
             .iter()
             .filter_map(|i| Some((i, t.media.get(*i)?)))
         {
             zip.add(
                 &format!("word/media/template{}.{}", i + 1, media.extension),
                 &media.data,
+            )?;
+        }
+    }
+    for (part, rels) in &template_parts {
+        zip.add(&format!("word/{}", part.name), &part.data)?;
+        if !rels.is_empty() {
+            let (folder, file) = part.name.split_once('/').unwrap_or(("", &part.name));
+            zip.add(
+                &format!("word/{folder}/_rels/{file}.rels"),
+                rels.write().as_bytes(),
             )?;
         }
     }
