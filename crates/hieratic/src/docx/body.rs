@@ -1310,7 +1310,8 @@ impl<'a> Body<'a> {
                 ],
             );
         }
-        if setup.numbering.is_some() || setup.number_start.is_some() && kept("w:pgNumType").is_none()
+        if setup.numbering.is_some()
+            || setup.number_start.is_some() && kept("w:pgNumType").is_none()
         {
             let fmt = setup.numbering.map_or("decimal", |n| n.0.fmt());
             match setup.number_start {
@@ -1349,10 +1350,7 @@ impl<'a> Body<'a> {
                 for (width, space) in uneven {
                     x.empty(
                         "w:col",
-                        &[
-                            ("w:w", &width.to_string()),
-                            ("w:space", &space.to_string()),
-                        ],
+                        &[("w:w", &width.to_string()), ("w:space", &space.to_string())],
                     );
                 }
                 x.close("w:cols");

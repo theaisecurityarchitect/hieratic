@@ -3342,6 +3342,7 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
             order.push(entry.name);
         }
     }
+    crate::usual::settle(&mut files, limits());
     let not_word = || one(Trouble::new("the file is not a Word document (.docx)"));
     // Word finds the parts that say what belongs together whatever the
     // case of their names; here they are found by their usual names.

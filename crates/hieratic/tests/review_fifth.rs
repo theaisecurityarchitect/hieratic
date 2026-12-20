@@ -168,7 +168,7 @@ fn no_name_twice(p: &Package) {
 
 #[test]
 fn another_short_name_for_words_language_hides_nothing() {
-    let odd = "written in a way Hieratic does not read";
+    let odd = "fields that load, run or ask something are not taken over";
     // The element under another name.
     one_problem(
         header_with(&format!(
@@ -204,28 +204,28 @@ fn another_short_name_for_words_language_hides_nothing() {
     one_problem(
         header_with(&format!(r#"<x:altChunk xmlns:x="{W}" r:id="rId1"/>"#)),
         CONTENT,
-        odd,
+        "holds an embedded object",
     );
     one_problem(
         header_with(r#"<w:r><x:object xmlns:x="urn:schemas-microsoft-com:office:office"/></w:r>"#),
         CONTENT,
-        odd,
+        "holds an embedded object",
     );
     one_problem(
         header_with(&format!(
             r#"<w:r><w:pict><v:shape><v:imagedata xmlns:q="{R}" q:id="rId55"/></v:shape></w:pict></w:r>"#
         )),
         CONTENT,
-        odd,
+        "points at something that is not a picture",
     );
     // The usual short name for something else.
     one_problem(
         header_with(r#"<w:r xmlns:w="urn:something-else"><w:t>x</w:t></w:r>"#),
         CONTENT,
-        odd,
+        "written in a way Hieratic does not read",
     );
     // The same in the lists and the styles.
-    one_problem(
+    let p = render_on(
         in_part("word/numbering.xml", |t| {
             t.replacen(
                 "<w:abstractNum ",
@@ -236,19 +236,13 @@ fn another_short_name_for_words_language_hides_nothing() {
             )
         }),
         CONTENT,
-        "the lists of the template are written in a way",
     );
-    one_problem(
-        in_part("word/styles.xml", |t| {
-            t.replacen(
-                "<w:style ",
-                &format!(r#"<x:style xmlns:x="{W}"/><w:style "#),
-                1,
-            )
-        }),
-        CONTENT,
-        "the styles of the template are written in a way",
-    );
+    for (name, data) in &p.parts {
+        assert!(
+            !String::from_utf8_lossy(data).contains("evil.example"),
+            "{name}"
+        );
+    }
     // A language of its own under a name of its own does no harm: Word
     // passes it over.
     render_on(
@@ -609,7 +603,7 @@ fn messages_name_the_template_and_show_no_hidden_signs() {
         found.len() == 1 && !found[0].contains(['\u{9b}', '\u{202e}']),
         "{found:?}"
     );
-    // A part in another encoding.
+    // A part in another encoding is read, and here says nothing.
     let utf16: Vec<u8> = [0xFF, 0xFE]
         .into_iter()
         .chain("<w:hdr/>".encode_utf16().flat_map(u16::to_le_bytes))
@@ -617,7 +611,7 @@ fn messages_name_the_template_and_show_no_hidden_signs() {
     one_problem(
         with_part(&letterhead(), "word/header1.xml", &utf16),
         CONTENT,
-        "stored as UTF-16; open the template in Word and save it again",
+        "written in a way Hieratic does not read",
     );
     // Relationships that cannot be read are told as those of the file.
     one_problem(
@@ -641,7 +635,7 @@ fn messages_name_the_template_and_show_no_hidden_signs() {
         "EMF or WMF",
     );
     one_problem(
-        header_with(&format!(r#"<x:p xmlns:x="{W}"/>"#)),
+        header_with(r#"<w:p xmlns:w="urn:x"/>"#),
         CONTENT,
         "a header of the template is written",
     );

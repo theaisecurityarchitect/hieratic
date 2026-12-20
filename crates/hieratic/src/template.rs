@@ -48,7 +48,7 @@ const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 /// elements apart by these names, so a part that gives one of the
 /// languages another short name, or one of the names to another language,
 /// is not read: it could hide a field or an object from every check.
-const PREFIXES: &[(&str, &str)] = &[
+pub(crate) const PREFIXES: &[(&str, &str)] = &[
     ("w", W),
     ("a", A),
     (
@@ -2176,10 +2176,7 @@ fn off(value: &str) -> bool {
 /// What a section says about its pages besides their size and columns, with
 /// the attributes that are taken over. None of them names another part.
 const KEPT: &[(&str, &[&str])] = &[
-    (
-        "w:pgBorders",
-        &["w:zOrder", "w:display", "w:offsetFrom"],
-    ),
+    ("w:pgBorders", &["w:zOrder", "w:display", "w:offsetFrom"]),
     (
         "w:lnNumType",
         &["w:countBy", "w:start", "w:distance", "w:restart"],
@@ -2207,7 +2204,9 @@ fn plain_copy(e: &Element, allowed: &[&str]) -> Option<Element> {
         if allowed.contains(&key.as_str()) {
             let plain = !value.is_empty()
                 && value.len() <= 40
-                && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-');
             if !plain {
                 return None;
             }
@@ -2306,8 +2305,9 @@ impl Template {
             },
         )
         .map_err(|e| format!("the template cannot be read: {e}"))?;
-        let files: BTreeMap<String, Vec<u8>> =
+        let mut files: BTreeMap<String, Vec<u8>> =
             entries.into_iter().map(|e| (e.name, e.data)).collect();
+        crate::usual::settle(&mut files, limits());
         let parse = |name: &str| -> Result<Option<Element>, String> {
             match files.get(name) {
                 None => Ok(None),

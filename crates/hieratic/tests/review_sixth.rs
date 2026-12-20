@@ -294,7 +294,7 @@ fn macros_are_found_by_what_the_file_says_they_are() {
 #[test]
 fn the_strict_form_of_the_format_hides_nothing() {
     let body = r#"<w:p><s:fldSimple xmlns:s="http://purl.oclc.org/ooxml/wordprocessingml/main" s:instr="DDEAUTO x"/></w:p>"#;
-    refused(form(body).file(), "written in a way Hieratic does not read");
+    refused(form(body).file(), "DDEAUTO");
 }
 
 // -- D: what is written -------------------------------------------------------
@@ -569,7 +569,7 @@ fn a_template_in_the_strict_form_hides_nothing() {
         header_with(
             r#"<s:fldSimple xmlns:s="http://purl.oclc.org/ooxml/wordprocessingml/main" s:instr="DDEAUTO x"/>"#,
         ),
-        "written in a way Hieratic does not read",
+        "DDEAUTO",
     );
 }
 

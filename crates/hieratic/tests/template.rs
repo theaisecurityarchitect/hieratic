@@ -582,22 +582,21 @@ fn styles_are_known_by_the_name_word_gives_them() {
 }
 
 #[test]
-fn files_written_another_way_are_told_so() {
-    let strict = changed(&letterhead(), |name, text| {
-        Some(if name == "word/styles.xml" {
+fn files_written_another_way_are_read() {
+    // The strict form, other short names and UTF-16 say the same.
+    let usual = render_on(letterhead(), CONTENT);
+    let strict = changed(&letterhead(), |_, text| {
+        Some(
             text.replace(
                 "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
                 "http://purl.oclc.org/ooxml/wordprocessingml/main",
             )
-        } else {
-            text.to_owned()
-        })
+            .replace(
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                "http://purl.oclc.org/ooxml/officeDocument/relationships",
+            ),
+        )
     });
-    let found = problems_on(strict, CONTENT);
-    assert!(
-        found.len() == 1 && found[0].contains("Strict Open XML"),
-        "{found:?}"
-    );
     let prefixed = changed(&letterhead(), |name, text| {
         Some(if name == "word/styles.xml" {
             text.replace("w:", "ns0:")
@@ -605,11 +604,12 @@ fn files_written_another_way_are_told_so() {
             text.to_owned()
         })
     });
-    let found = problems_on(prefixed, CONTENT);
-    assert!(
-        found.len() == 1 && found[0].contains("save it again"),
-        "{found:?}"
-    );
+    for file in [strict, prefixed] {
+        let p = render_on(file, CONTENT);
+        for name in ["word/styles.xml", "word/document.xml", "word/header1.xml"] {
+            assert_eq!(p.xml(name), usual.xml(name), "{name}");
+        }
+    }
     // Broken XML, and an entity that grows.
     let broken = changed(&letterhead(), |name, text| {
         Some(if name == "word/styles.xml" {
@@ -1016,7 +1016,11 @@ fn the_pages_of_a_template_keep_their_borders_numbers_and_columns() {
             return Some(text.to_owned());
         }
         let at = text.rfind("<w:cols").unwrap();
-        Some(format!("{}{more}{}", &text[..at], &text[text.rfind("</w:sectPr>").unwrap() + 11..]))
+        Some(format!(
+            "{}{more}{}",
+            &text[..at],
+            &text[text.rfind("</w:sectPr>").unwrap() + 11..]
+        ))
     };
     let p = render_on(three_sections(change), CONTENT);
     let document = p.document();
@@ -1039,7 +1043,10 @@ fn the_pages_of_a_template_keep_their_borders_numbers_and_columns() {
     let p = render_on(three_sections(change), own);
     let mut xml = String::new();
     p.document().write(&mut xml);
-    assert!(!xml.contains("lnNumType") && !xml.contains("<w:col "), "{xml}");
+    assert!(
+        !xml.contains("lnNumType") && !xml.contains("<w:col "),
+        "{xml}"
+    );
     assert!(!xml.contains("FF0000"), "{xml}");
     assert_eq!(xml.matches(r#"w:start="3""#).count(), 1, "{xml}");
     assert_eq!(xml.matches(r#"w:fmt="upperRoman""#).count(), 2, "{xml}");

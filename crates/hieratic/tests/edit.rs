@@ -429,7 +429,7 @@ fn values_cannot_bring_markup_or_fields() {
 #[test]
 fn another_short_name_for_words_language_hides_nothing() {
     let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-    let odd = "written in a way Hieratic does not read";
+    let odd = "which loads, runs or asks something";
     for xml in [
         format!(
             r#"<w:p><x:fldSimple xmlns:x="{w}" x:instr=' INCLUDEPICTURE "http://evil.example/x.png" \d '/></w:p>"#
@@ -440,7 +440,6 @@ fn another_short_name_for_words_language_hides_nothing() {
         format!(
             r#"<p xmlns="{w}"><r><fldChar w:fldCharType="begin"/></r><r><instrText> DDEAUTO cmd </instrText></r><r><fldChar w:fldCharType="end"/></r></p>"#
         ),
-        r#"<w:p xmlns:w="urn:something-else"/>"#.to_owned(),
     ] {
         let file = changed(&form(), |name, text| {
             if name == "word/document.xml" {
@@ -452,6 +451,11 @@ fn another_short_name_for_words_language_hides_nothing() {
         assert_ne!(file, form());
         one_problem(file, DATA, odd);
     }
+    // The short name of one language for another.
+    let file = changed(&form(), |_, text| {
+        text.replacen("<w:p>", r#"<w:p xmlns:w="urn:something-else"/><w:p>"#, 1)
+    });
+    one_problem(file, DATA, "written in a way Hieratic does not read");
     // The same in a part that is only passed on: a header without a
     // placeholder.
     let header = changed(&form(), |name, text| {
