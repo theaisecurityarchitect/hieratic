@@ -686,5 +686,5 @@ fn a_chart_in_a_header_is_told_apart_from_none() {
         )
     });
     let e = try_edit(&file, r#""changes": [{"chart": 1, "title": "New"}]"#).expect_err("none");
-    assert!(e.contains("in a header"), "{e}");
+    assert!(e.contains("there is one in \"header"), "{e}");
 }
