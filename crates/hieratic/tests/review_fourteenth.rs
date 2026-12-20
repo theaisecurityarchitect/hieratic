@@ -541,9 +541,15 @@ fn a_drawing_in_an_old_picture_needs_a_picture_beside_it() {
             r#"<w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" alt="Logo" style="width:40pt;height:20pt"><v:imagedata r:id="{id}"/></v:shape></w:pict></w:r></w:p>"#
         ),
     );
-    let error = try_edit(
+    // It is drawn as a bitmap where that can be done.
+    edit(
         &file,
         r#""changes": [{"image": "Logo", "src": "mark.svg"}]"#,
+    );
+    // One filled with a pattern cannot be drawn.
+    let error = try_edit(
+        &file,
+        r#""changes": [{"image": "Logo", "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCA5IDknPjxkZWZzPjxwYXR0ZXJuIGlkPSdwJyB3aWR0aD0nMicgaGVpZ2h0PScyJz48cGF0aCBkPSdNMCAwaDF2MXonLz48L3BhdHRlcm4+PC9kZWZzPjxwYXRoIGQ9J00wIDBoOXY5eicgZmlsbD0ndXJsKCNwKScvPjwvc3ZnPg=="}]"#,
     )
     .unwrap_err();
     assert!(error.contains("fallback"), "{error}");

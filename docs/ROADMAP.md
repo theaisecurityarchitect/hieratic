@@ -111,7 +111,7 @@ Templates
 Fonts and pictures
 - [x] Collections, fonts for web pages (WOFF, WOFF2), PostScript outlines, variable fonts, long names of families
 - [x] WebP and TIFF; SVG with a document type, links, scripts or `@` rules cleaned instead of refused (tried with 755 SVG and 303 TIFF files found on the machine)
-- [ ] The bitmap for an SVG drawn by Hieratic itself
+- [x] The bitmap for an SVG drawn by Hieratic itself
 
 Charts and diagrams
 - [x] Charts in headers, footers, notes and text boxes; shapes without text in notes; large first letters in headers (shapes with text in notes, and shapes in shapes, make Word fail: tried)

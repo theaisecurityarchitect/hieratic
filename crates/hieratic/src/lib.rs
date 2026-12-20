@@ -24,6 +24,7 @@
 mod access;
 pub mod arrange;
 pub mod bib;
+mod bitmap;
 mod bound;
 pub mod chart;
 mod charting;

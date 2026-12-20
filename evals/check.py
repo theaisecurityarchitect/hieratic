@@ -23,6 +23,7 @@ SPACES = {
     "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
     "w14": "http://schemas.microsoft.com/office/word/2010/wordml",
     "wps": "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+    "wpc": "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
     "wpg": "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
     "wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
@@ -454,7 +455,8 @@ def chart_faults(d, wanted):
 def arrow_faults(d, wanted):
     """In a flow chart the words beside an arrow stand closer to the shape it
     leads to than to the other one."""
-    for group in d.root.iter(name("wpg:wgp")):
+    # On a canvas, or in a group where no line holds on to a shape.
+    for group in [*d.root.iter(name("wpc:wpc")), *d.root.iter(name("wpg:wgp"))]:
         places = {}
         for shape in group.iter(name("wps:wsp")):
             box = shape.find(f".//{name('a:xfrm')}")

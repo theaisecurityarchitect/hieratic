@@ -170,6 +170,8 @@ pub struct Pictures {
     pub dots: u64,
     /// What was taken out of pictures, as warnings.
     pub mended: Vec<Problem>,
+    /// The bitmaps of the SVG pictures, for older programs.
+    pub(crate) bitmaps: crate::bitmap::Bitmaps,
 }
 
 impl Cx {

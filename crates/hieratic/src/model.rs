@@ -2471,6 +2471,10 @@ pub(crate) fn decode_image(
     if !ok {
         return None;
     }
+    let fallback = match info.format {
+        crate::picture::Format::Svg if fallback.is_none() && !cx.full() => bitmap_of(&data, cx),
+        _ => fallback,
+    };
     let par = image.place.paragraph(image.align, image.above, image.below);
     Some((
         Picture {
@@ -2481,6 +2485,35 @@ pub(crate) fn decode_image(
         },
         par,
     ))
+}
+
+/// A bitmap of an SVG for programs that cannot show it, or a warning that
+/// there is none.
+fn bitmap_of(svg: &std::sync::Arc<[u8]>, cx: &mut Cx) -> Option<crate::decode::Found> {
+    if cx.check_time() {
+        return None;
+    }
+    let (drawn, first) = cx.pictures.bitmaps.of(svg);
+    let ready = drawn.and_then(|data| {
+        let info = crate::picture::probe(&data, u32::MAX)?;
+        Ok((data, info))
+    });
+    match ready {
+        Ok(found) => Some(found),
+        Err(why) => {
+            if first && cx.told.len() < 100 {
+                let path = cx.pointer();
+                cx.told.push(crate::Problem {
+                    path,
+                    message: format!(
+                        "programs that cannot show an SVG show nothing in its place: no bitmap of it could be drawn: {why}"
+                    ),
+                    hint: Some("give a PNG of it as \"fallback\"".into()),
+                });
+            }
+            None
+        }
+    }
 }
 
 /// The address schemes a link may use.

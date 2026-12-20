@@ -545,7 +545,7 @@ of a paragraph it stands in the line like a letter.
 | `link` | Where a click on the picture leads: a web address, or `"#"` and a label of this document. |
 | `rotate` | A turn clockwise, in degrees. |
 | `opacity` | How much of the picture shows, from 0 to 1. Less lets what lies behind shine through. |
-| `fallback` | For an SVG: a PNG or JPEG for programs that cannot show SVG (Word before 2016), named like `src`. Without it they show nothing in its place. |
+| `fallback` | For an SVG: a PNG or JPEG for programs that cannot show SVG (Word before 2016), named like `src`. Without it Hieratic draws one itself, 1600 pixels long, or 512 for a drawing with gradients, masks, filters or pictures. What it cannot draw (patterns, markers, text along a path) is told as a warning, and those programs show nothing in its place. |
 
 A picture floats, with the text around it, when it says how the text meets
 it:
@@ -2014,7 +2014,7 @@ title or its name; every picture that is called so is exchanged, wherever it
 stands. `hieratic inspect` lists them. A picture in a
 note has no number and is called by its texts. `src` and `fallback` are those
 of a [picture](#pictures) in a new document. A picture written by an old
-program shows an SVG only with a `fallback`.
+program shows the bitmap of an SVG: the `fallback`, or the one Hieratic draws.
 
 A picture in a text box is exchanged in both copies Word keeps of it. One in a
 picture control that is locked is left alone with an error; if the control

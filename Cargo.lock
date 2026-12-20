@@ -333,7 +333,7 @@ dependencies = [
 [[package]]
 name = "iteru"
 version = "0.0.1"
-source = "git+file://~/Projekte/iteru?rev=23b5c63f0bd37b220f072768788e187ff4342c39#23b5c63f0bd37b220f072768788e187ff4342c39"
+source = "git+file://~/Projekte/iteru?rev=a2e4f49635ff985d081f2a1bce72bb82ae4f95dd#a2e4f49635ff985d081f2a1bce72bb82ae4f95dd"
 dependencies = [
  "harfrust",
  "png",

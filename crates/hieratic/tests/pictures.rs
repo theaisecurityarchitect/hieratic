@@ -223,7 +223,7 @@ fn svg_with_and_without_a_bitmap() {
         {"type": "image", "src": "mark.svg"}
         ]"#,
     );
-    // The SVG, the fallback, and a clear pixel where none was given.
+    // The SVG, the fallback, and a bitmap Hieratic drew where none was given.
     assert_eq!(media(&p).len(), 3);
     let doc = p.document();
     assert_eq!(doc.descendants("asvg:svgBlip").len(), 2);
@@ -441,4 +441,48 @@ fn pictures_have_limits() {
     let p = render(&many);
     assert!(start.elapsed() < std::time::Duration::from_secs(20));
     assert_eq!(media(&p).len(), 2);
+}
+
+/// An SVG comes with a bitmap for programs that cannot show one.
+#[test]
+fn an_svg_is_drawn_for_older_programs() {
+    let svg = |inner: &str| {
+        format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 20'>{inner}</svg>")
+    };
+    let shown = |svg: String| {
+        let mut files = Files::new();
+        files.insert("a.svg", svg.into_bytes());
+        let options = Options {
+            files,
+            ..Options::default()
+        };
+        let json = r#"{"hieratic": 1, "content": [{"type": "image", "src": "a.svg", "decorative": true}, {"type": "image", "src": "a.svg", "decorative": true}]}"#;
+        let (bytes, told) = hieratic::render_and_warn(json.as_bytes(), &options).unwrap();
+        let p = Package::open(&bytes);
+        p.assert_sound();
+        let pngs: Vec<Vec<u8>> = p
+            .parts
+            .iter()
+            .filter(|(n, _)| n.ends_with(".png"))
+            .map(|(_, d)| d.clone())
+            .collect();
+        assert_eq!(pngs.len(), 1);
+        let side = |at: usize| u32::from_be_bytes(pngs[0][at..at + 4].try_into().unwrap());
+        ((side(16), side(20)), told.len())
+    };
+    // Plain outlines, at any size, and what has to be painted.
+    assert_eq!(
+        shown(svg("<rect width='9' height='9' fill='red'/>")).0,
+        (1600, 800)
+    );
+    let shades = "<defs><linearGradient id='g'><stop offset='0' stop-color='red'/><stop offset='1'/></linearGradient></defs><rect width='40' height='20' fill='url(#g)'/>";
+    assert_eq!(shown(svg(shades)), ((512, 256), 0));
+    // What cannot be drawn is told, once.
+    let pattern = "<defs><pattern id='p' width='2' height='2'><path d='M0 0h1v1z'/></pattern></defs><rect width='9' height='9' fill='url(#p)'/>";
+    assert_eq!(shown(svg(pattern)), ((1, 1), 1));
+    // Neither do dashes without end cost much time.
+    let line = "<path d='M0 0H40' stroke='red' stroke-dasharray='0.0009'/>".repeat(400);
+    let begun = std::time::Instant::now();
+    shown(svg(&line));
+    assert!(begun.elapsed().as_secs() < 20);
 }
