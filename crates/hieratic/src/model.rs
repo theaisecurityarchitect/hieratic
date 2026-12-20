@@ -1764,7 +1764,7 @@ keyword! {
     pub enum RefForm {
         /// The number of a numbered heading, the text of another heading, the name and number of a figure, and the page for anything else.
         Normal = "normal" | "auto",
-        /// The number of a heading. Otherwise as "normal".
+        /// The number alone: of a heading, a figure or an equation. Otherwise as "normal".
         Number = "number",
         /// The text of the element: the heading, the paragraph, or the name and number of a figure.
         Text = "text",
@@ -1781,6 +1781,8 @@ object! {
         pub to: String,
         /// What is shown: "normal", "number", "text" or "page".
         pub form: RefForm,
+        /// The word in front of what is shown, such as "Section"; for a figure or an equation in place of its own. An empty text leaves it out.
+        pub supplement: Option<String>,
     }
     flatten(props: TextProps)
     required(to)
@@ -1819,6 +1821,16 @@ keyword! {
         Contain = "contain",
         /// The picture is distorted to fill the area.
         Stretch = "stretch",
+    }
+}
+
+keyword! {
+    /// How the dots of a picture look when it is enlarged.
+    pub enum ImageScaling {
+        /// Their colours run into each other.
+        Smooth = "smooth",
+        /// They stay square, as for pixel art or a code.
+        Pixelated = "pixelated",
     }
 }
 
@@ -2092,6 +2104,8 @@ object! {
         pub height: Option<Size>,
         /// What happens when width and height do not match the picture's shape: "cover" (the default) fills the area and cuts off the rest, "contain" shows all of it, "stretch" distorts.
         pub fit: Option<ImageFit>,
+        /// How the picture is drawn when it is enlarged: "smooth" (the default), or "pixelated" to keep its dots square.
+        pub scaling: Option<ImageScaling>,
         /// The name Word shows for the picture. In a group lines can lead to it by this name.
         pub name: Option<String>,
         /// A description for those who cannot see the picture.
@@ -2508,7 +2522,17 @@ pub(crate) fn decode_image(
     if image.fallback.is_some() && fallback.is_none() {
         ok = false;
     }
-    let (data, info) = found?;
+    let (mut data, mut info) = found?;
+    if image.scaling == Some(ImageScaling::Pixelated) && ok {
+        let pictures = &mut cx.pictures;
+        match pictures.pixels.of(&data, info, &mut pictures.dots) {
+            Ok(new) => (data, info) = new,
+            Err(why) => {
+                cx.key("scaling", |cx| cx.error(why, None));
+                ok = false;
+            }
+        }
+    }
     if fallback.is_some() && info.format != crate::picture::Format::Svg {
         cx.key("fallback", |cx| {
             cx.error_hint(
@@ -3060,6 +3084,12 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
             if map.contains_key("to") {
                 cx.key("to", |cx| cx.refer(&label));
             }
+            if r.supplement.is_some() || r.form == RefForm::Number {
+                cx.number_refs.insert(label.clone());
+            }
+            if let Some(word) = r.supplement.as_deref().filter(|w| !w.is_empty()) {
+                check_supplement(Some(word), "Section", cx);
+            }
             Some(Inl::Ref(Box::new(Ref { to: label, ..r })))
         }
         "image" => decode_image(map, cx, false).map(|(p, _)| Inl::Image(Box::new(p))),
@@ -3072,8 +3102,8 @@ fn decode_inline_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
             crate::shape::decode_shape(shape, map, cx, false).map(|(s, _)| Inl::Shape(Box::new(s)))
         }
         "math" => {
-            let skip = formula_keys(map, &["alt"], cx);
-            let m: InlineMath = decode_map(map, cx, &skip);
+            let m: InlineMath = decode_map(map, cx, &["type"]);
+            check_formula_alt(m.alt.as_deref(), cx);
             let formula = read_formula(&m.tex, map, cx)?;
             Some(Inl::Math(Box::new(m), Box::new(formula)))
         }
@@ -3656,6 +3686,10 @@ object! {
         pub tight: bool = true,
         /// The space between the entries, in place of that of the style.
         pub spacing: Option<Size>,
+        /// The space above.
+        pub above: Option<Size>,
+        /// The space below.
+        pub below: Option<Size>,
     }
     flatten(props: TextProps)
 }
@@ -3681,6 +3715,10 @@ object! {
         pub tight: bool = true,
         /// The space between the entries, in place of that of the style.
         pub spacing: Option<Size>,
+        /// The space above.
+        pub above: Option<Size>,
+        /// The space below.
+        pub below: Option<Size>,
     }
     flatten(props: TextProps)
 }
@@ -3733,10 +3771,20 @@ object! {
         pub supplement: Option<String>,
         /// How the figure is numbered: "1" by default, "i", "I", "a" or "A"; "none" leaves the number out.
         pub numbering: Option<FigureNumbering>,
+        /// How many levels of heading numbers stand before the number, which then starts anew with each of these headings: with 1 the figures of chapter 2 are 2.1, 2.2 and so on. By default what the style "figure" says.
+        pub within: Option<Within>,
         /// Where the caption stands: "bottom", or "top", which is the default for tables.
         pub caption_position: Option<CaptionPosition>,
         /// A name by which the figure can be referred to.
         pub label: Option<Label>,
+        /// The space between content and caption.
+        pub gap: Option<Size>,
+        /// Whether the figure appears in lists of figures.
+        pub outlined: bool = true,
+        /// The space above.
+        pub above: Option<Size>,
+        /// The space below.
+        pub below: Option<Size>,
     }
     required(content)
 }
@@ -3753,6 +3801,8 @@ object! {
         pub size: Option<Size>,
         /// The colour of the formula. By default that of the text around.
         pub color: Option<Color>,
+        /// The formula in words, for those who cannot see it. Without it Word reads the formula itself aloud.
+        pub alt: Option<String>,
     }
     required(tex)
 }
@@ -3764,6 +3814,10 @@ object! {
         pub tex: String,
         /// The numbering pattern, such as "(1)". An equation with a label is numbered unless this is "none".
         pub numbering: Option<String>,
+        /// How many levels of heading numbers stand before the number, which then starts anew with each of these headings. By default what the style "equation" says.
+        pub within: Option<Within>,
+        /// The formula in words, for those who cannot see it. Without it Word reads the formula itself aloud.
+        pub alt: Option<String>,
         /// A name by which the equation can be referred to.
         pub label: Option<Label>,
         /// The word in front of the number in references, such as "Equation". By default it follows from the language.
@@ -3780,32 +3834,6 @@ object! {
         pub below: Option<Size>,
     }
     required(tex)
-}
-
-/// Keys that Medu knows for formulas and Word has no place for. They are
-/// reported here, with the reason, and passed over afterwards.
-fn formula_keys(
-    map: &Map<String, Value>,
-    names: &[&'static str],
-    cx: &mut Cx,
-) -> Vec<&'static str> {
-    let mut skip = vec!["type"];
-    for name in names {
-        if map.contains_key(*name) {
-            cx.key(name, |cx| match *name {
-                "alt" => cx.error_hint(
-                    "a formula in Word takes no description",
-                    "leave it out: Word reads the formula itself aloud",
-                ),
-                _ => cx.error_hint(
-                    "equations are counted through the whole document",
-                    "leave it out",
-                ),
-            });
-            skip.push(name);
-        }
-    }
-    skip
 }
 
 /// Reads the formula of an element.
@@ -3835,6 +3863,17 @@ fn read_formula(tex: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option<crat
 }
 
 impl Equation {
+    /// The description, if there is one.
+    pub fn said(&self) -> Option<&str> {
+        self.alt.as_deref().map(str::trim).filter(|a| !a.is_empty())
+    }
+
+    /// Whether it stands in a table without lines, which holds its number
+    /// or its description.
+    pub fn in_table(&self) -> bool {
+        self.pattern().is_some() || self.said().is_some()
+    }
+
     /// The pattern of the number, or `None` for an equation without one.
     pub fn pattern(&self) -> Option<&str> {
         match self.numbering.as_deref().map(str::trim) {
@@ -3877,6 +3916,40 @@ impl Equation {
             }
         }
         check_supplement(self.supplement.as_deref(), "Equation", cx);
+        check_formula_alt(self.alt.as_deref(), cx);
+    }
+}
+
+/// Checks the description of a formula. It becomes the title of the control
+/// around it.
+fn check_formula_alt(alt: Option<&str>, cx: &mut Cx) {
+    if alt.is_some_and(|a| a.chars().any(char::is_control)) {
+        cx.key("alt", |cx| {
+            cx.error_hint(
+                "the description of a formula stands in one line, without tabs or line breaks",
+                "write it as one sentence",
+            );
+        });
+    }
+}
+
+/// How many levels of headings a number is counted within: 0 to 9.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Within(pub u8);
+
+impl Decode for Within {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v.as_u64() {
+            Some(n @ 0..=9) => Some(Self(n as u8)),
+            _ => {
+                cx.expected("a level of headings from 0 to 9", v);
+                None
+            }
+        }
+    }
+
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "type": "integer", "minimum": 0, "maximum": 9 })
     }
 }
 
@@ -5327,7 +5400,7 @@ object! {
         pub line_numbers: Option<LineNumbersSpec>,
         /// A border around the page.
         pub stroke: Option<Sides<Stroke>>,
-        /// The colour of the paper. It holds for the whole document, so it is not set in a section. Word shows it on screen and prints it only if told to.
+        /// The colour of the paper. That of the document is shown by Word on screen and printed only if told to; that of a section is drawn behind its pages and always printed.
         pub fill: Option<Color>,
         /// What lies behind the text of every page: a text such as "DRAFT", an object with "text" or "src", or false for none.
         pub watermark: Option<Watermark>,
@@ -5976,7 +6049,7 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             }
             cx.in_figure = false;
             f.check(cx);
-            if f.number_format().is_some() {
+            if f.outlined && f.number_format().is_some() {
                 cx.figure_kinds.insert(f.kind().to_owned());
             }
             Block::Figure(Box::new(f))
@@ -6023,8 +6096,7 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             })
         }
         "equation" => {
-            let skip = formula_keys(map, &["alt", "within"], cx);
-            let e: Equation = decode_map(map, cx, &skip);
+            let e: Equation = decode_map(map, cx, &["type"]);
             let formula = read_formula(&e.tex, map, cx)?;
             e.check(cx);
             Block::Equation(Box::new(e), Box::new(formula))
@@ -6040,6 +6112,23 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
 }
 
 impl PageSetup {
+    /// Whether something stands behind the text that hangs on the header: a
+    /// watermark, a background or a colour other than that of the `document`.
+    pub(crate) fn has_behind(&self, document: Option<Color>) -> bool {
+        matches!(&self.watermark, Some(w) if *w != Watermark::None)
+            || self.background.as_ref().is_some_and(|b| !b.0.0.is_empty())
+            || self.own_fill(document).is_some()
+    }
+
+    /// The colour of its pages, if it is not that of the `document`.
+    pub(crate) fn own_fill(&self, document: Option<Color>) -> Option<Color> {
+        let plain = |c: Option<Color>| c.filter(|c| *c != Color::Auto);
+        if self.fill.is_none() || plain(self.fill) == plain(document) {
+            return None;
+        }
+        Some(plain(self.fill).unwrap_or(Color::hex(0x00FF_FFFF)))
+    }
+
     /// Checks the setup of a section that goes into an existing file.
     fn check_in_file(&self, cx: &mut Cx) {
         let mut wrong = |key: &str, on: bool, message: &str, hint: &str| {
@@ -6068,6 +6157,12 @@ impl PageSetup {
             "give the section a \"header\" of its own as well",
         );
         wrong(
+            "fill",
+            self.header.is_none() && self.fill.is_some(),
+            behind,
+            "give the section a \"header\" of its own as well",
+        );
+        wrong(
             "two_sided",
             self.two_sided.is_some(),
             "whether pages mirror each other holds for the whole file",
@@ -6077,14 +6172,6 @@ impl PageSetup {
 
     /// Checks a setup that may still take values from the document.
     fn check_partial(&self, cx: &mut Cx) {
-        if self.fill.is_some() {
-            cx.key("fill", |cx| {
-                cx.error_hint(
-                    "the colour of the paper holds for the whole document",
-                    "set \"fill\" in \"page\" of the document, not in a section",
-                );
-            });
-        }
         if let Some(n) = self.columns.as_ref().map(|c| c.count)
             && !(1..=45).contains(&n)
         {
@@ -6360,12 +6447,26 @@ object! {
         pub next: Option<String>,
         /// For the style "heading": how headings are numbered, for example "1.1" or "1.a)".
         pub numbering: Option<String>,
+        /// For the styles "figure" and "equation": how many levels of heading numbers stand before the number, which then starts anew with each of these headings.
+        pub within: Option<Within>,
         /// For a table style: lines, backgrounds, stripes and the looks of the header, the last row and the outer columns.
         pub table: Option<TableLook>,
         /// For a list style: the marks of its levels, from the outside in. Levels that are not named repeat the last one.
         pub levels: Vec<ListLevel>,
     }
     flatten(props: TextProps, par: ParProps)
+}
+
+impl Style {
+    /// Whether it says no more than how something is counted: then it is no
+    /// style of Word.
+    pub fn only_counts(&self) -> bool {
+        let rest = Self {
+            within: None,
+            ..self.clone()
+        };
+        self.within.is_some() && rest == Self::default()
+    }
 }
 
 object! {
@@ -6980,6 +7081,8 @@ pub struct Derived {
     pub marks: BTreeMap<String, String>,
     /// The data that controls are bound to.
     pub store: Option<std::sync::Arc<crate::control::Store>>,
+    /// The labels whose number alone is referred to.
+    pub(crate) number_refs: std::collections::BTreeSet<String>,
     /// For a chart of a file that is drawn anew: the colours its parts have.
     pub(crate) kept: crate::tree::Kept,
     /// What the document says without any effect.
@@ -8632,6 +8735,7 @@ impl Document {
             );
         }
         doc.read_literature(cx);
+        doc.derived.number_refs = std::mem::take(&mut cx.number_refs);
         doc.derived.store = crate::control::settle(cx, None).map(std::sync::Arc::new);
         // A list of figures names a kind that the document has.
         let lists = std::mem::take(&mut cx.figure_lists);
@@ -8825,6 +8929,7 @@ impl Document {
             new.derived.pieces.push((end, ground.room(step)));
         }
         new.read_literature(cx);
+        new.derived.number_refs = std::mem::take(&mut cx.number_refs);
         new.derived.store =
             crate::control::settle(cx, ground.data.as_ref()).map(std::sync::Arc::new);
         new.derived.marks = std::mem::take(&mut marks);
@@ -9113,7 +9218,10 @@ impl Document {
                 });
             }
         }
-        for name in self.styles.keys() {
+        for (name, style) in &self.styles {
+            if style.only_counts() {
+                continue;
+            }
             let builtin = BUILTIN_STYLES.iter().find(|(k, ..)| k == name);
             let taken = match builtin {
                 Some((_, id, ..)) => template.style_ids.contains(*id),
@@ -9208,6 +9316,14 @@ impl Document {
                         cx.error_hint(
                             "only the style \"heading\" has a numbering",
                             "set \"numbering\" in the style \"heading\"; lists take theirs from the element",
+                        );
+                    });
+                }
+                if style.within.is_some() && !matches!(name.as_str(), "figure" | "equation") {
+                    cx.key("within", |cx| {
+                        cx.error_hint(
+                            "only the styles \"figure\" and \"equation\" count within headings",
+                            "set \"within\" in one of them, or at the element",
                         );
                     });
                 }

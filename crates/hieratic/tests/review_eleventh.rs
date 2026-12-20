@@ -231,7 +231,7 @@ fn nothing_new_keeps_tables_apart() {
 
 // 5
 #[test]
-fn an_odd_sequence_is_left_to_word_alone() {
+fn a_sequence_counted_by_chapter_is_counted_on() {
     let caption = |seq: &str, n: u32| {
         format!(
             r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> {seq} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{n}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
@@ -256,13 +256,13 @@ fn an_odd_sequence_is_left_to_word_alone() {
             figure("figure")
         ),
     );
-    assert_eq!(shape(&done), "Table 1: c|#||#|Figure 1: c|1|2|3|S");
+    assert_eq!(shape(&done), "Table 1: c|#||#|Figure 1: c|2|2|3|S");
     let odd: Vec<bool> = fields(&done.document())
         .into_iter()
         .filter(|(code, _)| code.starts_with("SEQ Figure"))
         .map(|(_, dirty)| dirty)
         .collect();
-    assert_eq!(odd, [true, true]);
+    assert_eq!(odd, [false, false]);
 }
 
 // 6

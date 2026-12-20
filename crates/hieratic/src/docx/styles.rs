@@ -141,6 +141,10 @@ impl Styles {
             if crate::model::is_builtin_style(key) {
                 continue;
             }
+            if style.only_counts() {
+                ids.insert(key.clone(), "Normal".to_owned());
+                continue;
+            }
             let ascii: String = key
                 .chars()
                 .filter(char::is_ascii_alphanumeric)

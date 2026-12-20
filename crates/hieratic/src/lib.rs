@@ -56,6 +56,7 @@ pub mod numbering;
 mod pages;
 mod parts;
 pub mod picture;
+mod pixels;
 pub mod places;
 mod registers;
 mod reshape;

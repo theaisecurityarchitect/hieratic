@@ -70,10 +70,12 @@ fn the_paper_has_a_colour() {
             .attr("w:themeColor"),
         Some("accent1")
     );
-    refused(
-        r#"{"hieratic": 1, "content": [{"type": "section", "page": {"fill": "red"}, "content": []}]}"#,
-        "holds for the whole document",
+    // A section has a sheet of its own behind its pages.
+    let own = render(
+        r##"{"hieratic": 1, "content": [{"type": "section", "page": {"fill": "#FF0000"}, "content": []}]}"##,
     );
+    assert!(own.document().child("w:background").is_none());
+    assert!(format!("{:?}", own.xml("word/header1.xml")).contains("FF0000"));
 }
 
 /// The watermark shapes of a header, with their text.

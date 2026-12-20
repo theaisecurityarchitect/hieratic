@@ -123,9 +123,14 @@ impl Info {
     /// The size the picture has by itself, in points: by the resolution
     /// the file states, or at 72 pixels to the inch if it states none.
     pub fn size_pt(&self) -> (f64, f64) {
+        // More than 10 000 dots to the inch are believed where something to be
+        // seen is left: a small picture whose dots were enlarged has them.
+        let sound = |dpi: f64, dots: u32| {
+            dpi >= 10.0 && (dpi <= 10_000.0 || f64::from(dots) * 72.0 / dpi >= 0.5)
+        };
         let (dx, dy) = self
             .dpi
-            .filter(|(x, y)| (10.0..=10_000.0).contains(x) && (10.0..=10_000.0).contains(y))
+            .filter(|(x, y)| sound(*x, self.width) && sound(*y, self.height))
             .unwrap_or((72.0, 72.0));
         (
             f64::from(self.width) * 72.0 / dx,

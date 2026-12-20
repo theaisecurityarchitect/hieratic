@@ -4268,10 +4268,16 @@ pub fn edit(
     // put in its place.
     let mut captions = BTreeSet::new();
     let mut brought_marks: BTreeSet<String> = BTreeSet::new();
-    if job.steps.iter().any(|(step, _)| step.moves())
-        && let Some(document) = stories.first_mut()
-    {
-        captions = crate::graft::steady_captions(&mut document.root);
+    let mut headings = BTreeMap::new();
+    if job.steps.iter().any(|(step, _)| step.moves()) {
+        let graft = graft!();
+        let levels =
+            crate::registers::Levels::of(graft.styles().as_ref(), graft.numbering().as_ref());
+        headings.clone_from(levels.of_headings());
+        work = graft.work;
+        if let Some(document) = stories.first_mut() {
+            captions = crate::graft::steady_captions(&mut document.root, &headings);
+        }
     }
     if let Some(new) = job.new
         && troubles.is_empty()
@@ -4438,6 +4444,8 @@ pub fn edit(
                     graft.even_pages(true)?;
                 }
             }
+            crate::registers::chapters(&mut document, &levels);
+            headings.clone_from(levels.of_headings());
             // Those of the file are written anew, if what they list is
             // another now.
             let old = listed
@@ -4464,6 +4472,14 @@ pub fn edit(
         }
         if let Some(story) = graft.stories.first_mut() {
             story.root = document;
+        }
+        // Captions in notes and boxes leave it to Word which heading it is.
+        if job.new.is_some() {
+            for story in graft.stories.iter_mut() {
+                crate::template::each_mut(&mut story.root, &mut |e| {
+                    e.attrs.retain(|(k, _)| k != crate::docx::body::WITHIN);
+                });
+            }
         }
         graft.finish();
         said.append(&mut graft.work.said);
@@ -4536,7 +4552,7 @@ pub fn edit(
     if !captions.is_empty()
         && let Some(document) = stories.first_mut()
     {
-        recounted = crate::graft::count_captions(&mut document.root, &captions);
+        recounted = crate::graft::count_captions(&mut document.root, &captions, &headings);
     }
     if recounted || job.steps.iter().any(|(step, _)| step.moves()) {
         for story in stories.iter_mut().take(live) {

@@ -24,6 +24,7 @@ use crate::xml::Xml;
 
 mod index;
 pub mod literature;
+mod round;
 mod shapes;
 
 pub use shapes::{WPC, WPG, WPS};
@@ -65,6 +66,170 @@ pub struct BlockCx {
     pub flush_end: bool,
     /// In a cell whose width is fixed: the style of its table.
     pub cell: Option<String>,
+    /// The space that what is around wants above the first of the blocks
+    /// and below the last.
+    pub edge: Edge,
+}
+
+/// The space above the first and below the last of some blocks.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Edge {
+    pub above: Option<Size>,
+    pub below: Option<Size>,
+    /// Whether the last block stays on the page of what follows.
+    pub keep: bool,
+}
+
+impl Edge {
+    /// The part that counts for one of the blocks.
+    fn at(self, first: bool, last: bool) -> Self {
+        Self {
+            above: self.above.filter(|_| first),
+            below: self.below.filter(|_| last),
+            keep: self.keep && last,
+        }
+    }
+
+    /// What an element says itself, together with what is around it.
+    fn with(self, above: Option<Size>, below: Option<Size>) -> Self {
+        Self {
+            above: larger(self.above, above),
+            below: larger(self.below, below),
+            ..self
+        }
+    }
+}
+
+/// The larger of two spaces, where both are given.
+fn larger(a: Option<Size>, b: Option<Size>) -> Option<Size> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if b.0.0 > a.0.0 { b } else { a }),
+        (a, b) => a.or(b),
+    }
+}
+
+/// A number that Word counts, such as that of a figure.
+#[derive(Debug, Clone)]
+struct Number {
+    /// The sequence it is counted in.
+    seq: String,
+    /// As it is shown, without the number of a heading.
+    shown: String,
+    /// The name of its format in a field.
+    switch: &'static str,
+    /// The number of a heading before it: the code of its field, and what
+    /// it shows.
+    chapter: Option<(String, String)>,
+    /// The level of headings it begins anew with.
+    within: u8,
+    /// Where Word would count on from another number.
+    set: Option<u32>,
+}
+
+impl Number {
+    /// The whole number.
+    fn whole(&self) -> String {
+        match &self.chapter {
+            Some((_, chapter)) => format!("{chapter}.{}", self.shown),
+            None => self.shown.clone(),
+        }
+    }
+}
+
+/// On the parts of the number of a heading in a caption that goes into a file:
+/// how many levels there may be. What they are is known once all of the file
+/// is changed.
+pub(crate) const WITHIN: &str = "hieratic:within";
+
+/// Counts headings, and the captions within them.
+#[derive(Default)]
+struct Chapters {
+    /// The numbers of the headings that the place is under, by level, and
+    /// the bookmark at each.
+    under: [Option<(String, Option<String>)>; 9],
+    /// The number of the last heading of each level; `None` inside for one
+    /// without a number. Word looks back for it.
+    last: [Option<Option<String>>; 9],
+    /// How many numbered headings came up to each level.
+    begun: [u32; 9],
+    /// The same for all headings, as Word counts.
+    seen: [u32; 9],
+    /// What each sequence has counted to.
+    sequences: BTreeMap<String, Sequence>,
+}
+
+/// Where a sequence stands.
+#[derive(Default)]
+struct Sequence {
+    count: u32,
+    /// What Word would have counted to.
+    word: u32,
+    /// The headings there were at its last number.
+    begun: [u32; 9],
+    seen: [u32; 9],
+}
+
+impl Chapters {
+    /// A heading of Word, with its number alone if it has one.
+    fn heading(&mut self, level: usize, number: Option<String>, mark: Option<String>) {
+        let at = level - 1;
+        for n in &mut self.seen[at..] {
+            *n += 1;
+        }
+        self.last[at] = Some(number.clone());
+        if let Some(number) = number {
+            for n in &mut self.begun[at..] {
+                *n += 1;
+            }
+            for lower in &mut self.under[at..] {
+                *lower = None;
+            }
+            self.under[at] = Some((number, mark));
+        }
+    }
+
+    /// Counts the next number of a sequence.
+    fn next(&mut self, seq: &str, counter: crate::numbering::Counter, within: u8) -> Number {
+        let of = self.sequences.entry(seq.to_owned()).or_default();
+        let mut set = None;
+        if within > 0 {
+            let at = usize::from(within.min(9)) - 1;
+            if of.begun[at] != self.begun[at] {
+                of.count = 0;
+            }
+            if of.seen[at] != self.seen[at] {
+                of.word = 0;
+            }
+        }
+        of.begun = self.begun;
+        of.seen = self.seen;
+        of.count += 1;
+        of.word += 1;
+        if of.word != of.count {
+            of.word = of.count;
+            set = Some(of.count);
+        }
+        let shown = counter.format(of.count);
+        let chapter = (1..=usize::from(within.min(9))).rev().find_map(|level| {
+            let (number, mark) = self.under[level - 1].clone()?;
+            let found = self.last[level - 1].as_ref();
+            let code = match (found, mark) {
+                // Word finds the heading itself.
+                (Some(Some(last)), _) if *last == number => format!("STYLEREF {level} \\s"),
+                (_, Some(mark)) => format!("REF {mark} \\w \\t"),
+                _ => format!("STYLEREF {level} \\s"),
+            };
+            Some((code, number))
+        });
+        Number {
+            seq: seq.to_owned(),
+            shown,
+            switch: counter.switch(),
+            chapter,
+            within,
+            set,
+        }
+    }
 }
 
 /// The room of the section being written, in twips.
@@ -98,8 +263,9 @@ pub struct TocEntry {
 enum Target {
     /// A heading, with its number if it has one, and its text.
     Heading(Option<String>, String),
-    /// A figure: its name and number, such as "Figure 3".
-    Figure(String),
+    /// A figure: its name and number, such as "Figure 3", the number alone
+    /// and the bookmark at that.
+    Figure(String, String, Option<String>),
     /// An equation: the word before its number, and the number.
     Equation(String, String),
     /// A figure without a number: the text of its caption.
@@ -127,13 +293,13 @@ fn brief(text: &str) -> String {
 struct FigureInfo {
     /// The word before the number.
     supplement: String,
-    /// The name of the sequence Word counts the figures of this kind in.
-    seq: String,
-    /// The number as it is shown and the name of its format in a field,
-    /// if the figure is numbered.
-    number: Option<(String, &'static str)>,
+    /// The number, if the figure has one.
+    number: Option<Number>,
+    /// The bookmark at the number alone, if something refers to it.
+    number_mark: Option<String>,
     /// The bookmark at the caption, for lists of figures. A caption
-    /// without a number is in no list, as in Word.
+    /// without a number is in no list, as in Word, nor is one that wants
+    /// to be in none.
     bookmark: Option<String>,
 }
 
@@ -222,7 +388,7 @@ pub struct Body<'a> {
     targets: BTreeMap<String, Target>,
     figure_info: BTreeMap<*const Figure, FigureInfo>,
     /// The numbers of the equations, and how their fields write them.
-    equations: BTreeMap<*const Equation, (String, &'static str)>,
+    equations: BTreeMap<*const Equation, Number>,
     figures: Vec<FigureEntry>,
     heading_marks: BTreeMap<*const Heading, String>,
     heading_pattern: Option<Pattern>,
@@ -581,7 +747,11 @@ impl<'a> Body<'a> {
         let mut figure_info = BTreeMap::new();
         let mut equations = BTreeMap::new();
         let mut figures: Vec<FigureEntry> = Vec::new();
-        let mut figure_counts: BTreeMap<String, u32> = BTreeMap::new();
+        let mut chapters = Chapters::default();
+        let within = |own: Option<crate::model::Within>, style: &str| {
+            own.or_else(|| doc.styles.get(style)?.within)
+                .map_or(0, |w| w.0)
+        };
         let lang = doc.props.lang.as_ref().map(|l| l.0.as_str());
         let cite_words = |c: &crate::literature::Cited, out: &mut String| {
             literature::words(doc, c, out);
@@ -624,8 +794,6 @@ impl<'a> Body<'a> {
                 let number = g.number_format().map(|format| {
                     use crate::model::PageNumbering as P;
                     use crate::numbering::Counter as C;
-                    let n = figure_counts.entry(seq.clone()).or_insert(0);
-                    *n += 1;
                     let counter = match format {
                         P::Decimal => C::Decimal,
                         P::LowerRoman => C::LowerRoman,
@@ -633,19 +801,24 @@ impl<'a> Body<'a> {
                         P::LowerLetter => C::LowerLetter,
                         P::UpperLetter => C::UpperLetter,
                     };
-                    (counter.format(*n), counter.switch())
+                    chapters.next(&seq, counter, within(g.within, "figure"))
                 });
                 let name = match &number {
-                    Some((n, _)) => format!("{supplement} {n}"),
+                    Some(n) => format!("{supplement} {}", n.whole()),
                     None => supplement.clone(),
                 };
+                let number_mark = g
+                    .label
+                    .as_ref()
+                    .filter(|l| number.is_some() && doc.derived.number_refs.contains(&l.0))
+                    .map(|l| names.name(&format!("{}_n", l.0)));
                 let caption = g
                     .caption
                     .as_ref()
                     .map(|c| brief(&c.plain_with(&cite_words)));
                 // Word builds its lists from the numbers of the captions:
                 // a caption without one is in no list.
-                let bookmark = number.is_some().then(|| {
+                let bookmark = (number.is_some() && g.outlined).then(|| {
                     let bookmark = format!("_Toc{:09}", toc.len() + figures.len() + 1);
                     figures.push(FigureEntry {
                         seq: seq.clone(),
@@ -659,7 +832,7 @@ impl<'a> Body<'a> {
                 });
                 if let Some(label) = &g.label {
                     let target = match (&number, caption) {
-                        (Some(_), _) => Target::Figure(name),
+                        (Some(n), _) => Target::Figure(name, n.whole(), number_mark.clone()),
                         (None, Some(caption)) => Target::Caption(caption),
                         (None, None) => Target::Other,
                     };
@@ -669,8 +842,8 @@ impl<'a> Body<'a> {
                     std::ptr::from_ref::<Figure>(g),
                     FigureInfo {
                         supplement,
-                        seq,
                         number,
+                        number_mark,
                         bookmark,
                     },
                 );
@@ -679,37 +852,36 @@ impl<'a> Body<'a> {
                 && let Some(pattern) = e.pattern().and_then(|p| Pattern::parse(p).ok())
             {
                 let seq = crate::model::sequence_name("equation", lang);
-                let n = figure_counts.entry(seq).or_insert(0);
-                *n += 1;
-                let counter = pattern.counter(0);
-                let number = counter.format(*n);
+                let number = chapters.next(&seq, pattern.counter(0), within(e.within, "equation"));
                 if let Some(label) = &e.label {
                     targets.insert(
                         label.0.clone(),
-                        Target::Equation(e.supplement(lang), number.clone()),
+                        Target::Equation(e.supplement(lang), number.whole()),
                     );
                 }
-                equations.insert(
-                    std::ptr::from_ref::<Equation>(e),
-                    (number, counter.switch()),
-                );
+                equations.insert(std::ptr::from_ref::<Equation>(e), number);
             }
             if let Block::Heading(h) = block {
                 let level = usize::from(h.level.clamp(1, 9));
-                let number = match &heading_pattern {
+                let usual = h.outlined && h.style.is_none();
+                let (number, bare) = match &heading_pattern {
                     // A heading with a style of its own is not in the
                     // numbering of the heading styles.
-                    Some(pattern) if h.numbered && h.outlined && h.style.is_none() => {
+                    Some(pattern) if h.numbered && usual => {
                         counters[level - 1] += 1;
                         for c in &mut counters[level..] {
                             *c = 0;
                         }
-                        Some(pattern.display(&counters[..level]))
+                        let counters = &counters[..level];
+                        (
+                            Some(pattern.display(counters)),
+                            Some(pattern.bare(counters)),
+                        )
                     }
-                    None if h.numbered && h.outlined && h.style.is_none() => {
-                        counting.next(&Lists::in_style(&format!("Heading{level}")))
-                    }
-                    _ => None,
+                    None if h.numbered && usual => counting
+                        .whole_and_bare(&Lists::in_style(&format!("Heading{level}")))
+                        .unzip(),
+                    _ => (None, None),
                 };
                 if let Some(label) = &h.label {
                     targets.insert(
@@ -717,8 +889,13 @@ impl<'a> Body<'a> {
                         Target::Heading(number.clone(), brief(&h.text.plain_with(&cite_words))),
                     );
                 }
-                if h.outlined {
-                    let bookmark = format!("_Toc{:09}", toc.len() + figures.len() + 1);
+                let bookmark = h
+                    .outlined
+                    .then(|| format!("_Toc{:09}", toc.len() + figures.len() + 1));
+                if usual {
+                    chapters.heading(level, bare, bookmark.clone());
+                }
+                if let Some(bookmark) = bookmark {
                     heading_marks.insert(std::ptr::from_ref(h), bookmark.clone());
                     toc.push(TocEntry {
                         level: h.level,
@@ -786,10 +963,7 @@ impl<'a> Body<'a> {
             of_template: OfTemplate::default(),
             marked: std::iter::once(&doc.page)
                 .chain(doc.sections().into_iter().map(|s| &s.page))
-                .any(|p| {
-                    matches!(&p.watermark, Some(w) if *w != Watermark::None)
-                        || p.background.as_ref().is_some_and(|b| !b.0.0.is_empty())
-                }),
+                .any(|p| p.has_behind(doc.page.fill)),
             media: Vec::new(),
             charts: Vec::new(),
             in_extra: false,
@@ -1044,11 +1218,7 @@ impl<'a> Body<'a> {
                     let setup = page.merged(&s.page);
                     self.even_headers =
                         s.page.even_header.is_some() || s.page.even_footer.is_some();
-                    self.marked = matches!(&s.page.watermark, Some(w) if *w != Watermark::None)
-                        || s.page
-                            .background
-                            .as_ref()
-                            .is_some_and(|b| !b.0.0.is_empty());
+                    self.marked = s.page.has_behind(None);
                     self.margins_seen = [false; 6];
                     let sect = self.sect_pr(&setup, rels, false, false);
                     let mark =
@@ -1108,16 +1278,21 @@ impl<'a> Body<'a> {
 
     /// Writes what lies behind the page, at the head of its header.
     fn background(&mut self, x: &mut Xml, rels: &mut Rels, setup: &PageSetup) {
-        let Some(layer) = &setup.background else {
-            return;
-        };
+        let in_file = !self.doc.derived.pieces.is_empty();
+        let of_document = self.doc.page.fill.filter(|_| !in_file);
+        let paper = setup.own_fill(of_document).map(|fill| paper(fill, setup));
         let section = std::mem::replace(&mut self.section, section_room(setup));
         let cx = BlockCx {
             style: Some("Header".to_owned()),
             avail: setup.text_width(),
             ..BlockCx::default()
         };
-        self.blocks(x, rels, &layer.0.0, &cx, None);
+        if let Some(paper) = paper {
+            self.blocks(x, rels, &[paper], &cx, None);
+        }
+        if let Some(layer) = &setup.background {
+            self.blocks(x, rels, &layer.0.0, &cx, None);
+        }
         self.section = section;
     }
 
@@ -1652,7 +1827,27 @@ impl<'a> Body<'a> {
         sect: Option<&str>,
     ) {
         let count = blocks.len();
+        let around = cx;
+        let middle;
+        let mut outer;
+        let cx = if cx.edge == Edge::default() {
+            cx
+        } else {
+            middle = BlockCx {
+                edge: Edge::default(),
+                ..cx.clone()
+            };
+            &middle
+        };
         for (i, block) in blocks.iter().enumerate() {
+            let edge = around.edge.at(i == 0, i + 1 == count);
+            let cx = if edge == Edge::default() {
+                cx
+            } else {
+                outer = cx.clone();
+                outer.edge = edge;
+                &outer
+            };
             let sect = if i + 1 == count { sect } else { None };
             if self.tick(x) {
                 return;
@@ -1662,7 +1857,7 @@ impl<'a> Body<'a> {
             // Blocks that write nothing may stand between the two.
             let table = match block {
                 Block::Table(_) => true,
-                Block::Equation(e, _) => e.pattern().is_some(),
+                Block::Equation(e, _) => e.in_table(),
                 _ => false,
             };
             let table = table || starts_with_table(block);
@@ -1671,7 +1866,7 @@ impl<'a> Body<'a> {
                 // It carries the space below the first. What the second
                 // wants above it counts towards that.
                 let own = match block {
-                    Block::Table(t) => t.above.map(|a| a.0.0.max(0.0)),
+                    Block::Table(t) => larger(t.above, edge.above).map(|a| a.0.0.max(0.0)),
                     _ => None,
                 };
                 let space = match (self.after_table.take().filter(|_| behind_table), own) {
@@ -1699,7 +1894,7 @@ impl<'a> Body<'a> {
                 Block::Terms(t) => self.terms(x, rels, t, cx),
                 Block::Table(t) => {
                     self.flush_breaks(x);
-                    if let Some(above) = t.above
+                    if let Some(above) = larger(t.above, edge.above)
                         && above.0.0 > 0.0
                     {
                         // A table has no space of its own in Word: a
@@ -1716,9 +1911,10 @@ impl<'a> Body<'a> {
                         Self::bookmark_end(x, id);
                     }
                     self.table(x, rels, t, cx);
+                    let below = larger(t.below, edge.below);
                     self.after_table = Some(After {
-                        space: t.below.map_or(8.0, |b| b.0.0),
-                        given: t.below.is_some(),
+                        space: below.map_or(8.0, |b| b.0.0),
+                        given: below.is_some(),
                     });
                     self.bare = false;
                     continue;
@@ -1855,6 +2051,10 @@ impl<'a> Body<'a> {
         let page_break = std::mem::take(&mut self.page_break);
         let fit = |par: &ParProps, style: Option<&str>| {
             let mut par = par.clone();
+            if cx.edge != Edge::default() {
+                par.above = larger(par.above, cx.edge.above);
+                par.below = larger(par.below, cx.edge.below);
+            }
             if par.alignment().is_none() {
                 par.align = cx.align;
             }
@@ -1865,7 +2065,7 @@ impl<'a> Body<'a> {
             if cx.tight && par.tight.is_none() {
                 par.tight = Some(true);
             }
-            if cx.sticky && par.sticky.is_none() {
+            if (cx.sticky || cx.edge.keep) && par.sticky.is_none() {
                 par.sticky = Some(true);
             }
             if par.tabs.is_none() {
@@ -2256,8 +2456,14 @@ impl<'a> Body<'a> {
     }
 
     fn quote(&mut self, x: &mut Xml, rels: &mut Rels, q: &Quote, cx: &BlockCx) {
+        let signed = q.attribution.is_some();
         let inner = BlockCx {
             style: Some("Quote".into()),
+            edge: cx.edge.at(true, !signed),
+            ..cx.clone()
+        };
+        let cx = &BlockCx {
+            edge: cx.edge.at(false, signed),
             ..cx.clone()
         };
         self.blocks(x, rels, &q.content.0, &inner, None);
@@ -2290,6 +2496,7 @@ impl<'a> Body<'a> {
         }
         let further = (t.indent.twips() + t.hanging.twips()).max(0);
         let count = t.items.len();
+        let edge = cx.edge.with(t.above, t.below);
         for (i, item) in t.items.iter().enumerate() {
             let inner = BlockCx {
                 style: Some(self.styles.id("list").to_owned()),
@@ -2306,6 +2513,7 @@ impl<'a> Body<'a> {
                 tabs: None,
                 flush_end: cx.flush_end && i + 1 == count,
                 cell: None,
+                edge: edge.at(i == 0, i + 1 == count),
             };
             self.blocks(x, rels, &item.0, &inner, None);
         }
@@ -2417,11 +2625,12 @@ impl<'a> Body<'a> {
         items: &[crate::model::Item],
         cx: &BlockCx,
     ) {
-        let (tight, gap, props) = match block {
-            Block::List(l) => (l.tight, l.spacing, &l.props),
-            Block::Enum(e) => (e.tight, e.spacing, &e.props),
+        let (tight, gap, props, edge) = match block {
+            Block::List(l) => (l.tight, l.spacing, &l.props, (l.above, l.below)),
+            Block::Enum(e) => (e.tight, e.spacing, &e.props, (e.above, e.below)),
             _ => return,
         };
+        let edge = cx.edge.with(edge.0, edge.1);
         let gap = gap.or(cx.gap);
         // A space of its own between the entries wins over "tight".
         let tight = tight && gap.is_none();
@@ -2549,7 +2758,11 @@ impl<'a> Body<'a> {
         for (i, item) in items.iter().enumerate() {
             let last = cx.flush_end && i + 1 == count;
             self.sublists.remove(&(num_id, depth as u8));
-            let inner = BlockCx {
+            let mut blocks = item.0.as_slice();
+            let sole = blocks.len() <= 1;
+            let edge = edge.at(i == 0, i + 1 == count);
+            let mut inner = BlockCx {
+                edge: edge.at(true, sole),
                 style: Some(style.clone()),
                 text: list_text.clone(),
                 align: cx.align,
@@ -2565,19 +2778,23 @@ impl<'a> Body<'a> {
                 flush_end: last,
                 cell: None,
             };
-            let mut blocks = item.0.as_slice();
-            self.no_gap = last && blocks.len() <= 1;
+            self.no_gap = last && sole;
             // The first paragraph carries the marker. An item that starts
             // with something else gets an empty paragraph for it.
             match blocks.first() {
                 Some(Block::Par(p)) => {
                     self.marked_par(x, rels, p, &inner);
                     blocks = &blocks[1..];
+                    inner.edge = edge.at(false, true);
                 }
                 // The paragraph stands in a control.
-                Some(block) if leads(block) => self.lead = true,
+                Some(block) if leads(block) => {
+                    self.lead = true;
+                    inner.edge = edge;
+                }
                 _ => {
                     let text = inner.text.clone();
+                    inner.edge = edge.at(true, blocks.is_empty());
                     self.open_par(
                         x,
                         Some(&style),
@@ -2588,6 +2805,7 @@ impl<'a> Body<'a> {
                         None,
                     );
                     x.close("w:p");
+                    inner.edge = edge.at(false, true);
                 }
             }
             self.blocks(x, rels, blocks, &inner, None);
@@ -2768,7 +2986,9 @@ impl<'a> Body<'a> {
                 Inl::Group(g) => self.group(x, rels, g),
                 Inl::Math(m, formula) => {
                     let props = formula_props(base, m.size, m.color);
+                    let said = self.said_start(x, m.alt.as_deref());
                     Formulas::new(x, &props, m.font.as_ref(), false, theme).write(&formula.body);
+                    Self::said_end(x, said);
                 }
                 Inl::Footnote(n) => self.note(x, n, "footnote"),
                 Inl::Endnote(n) => self.note(x, n, "endnote"),
@@ -3132,7 +3352,13 @@ impl<'a> Body<'a> {
         cx: &BlockCx,
     ) {
         let hint = self.control_start(x, c, cx);
-        for part in c.parts() {
+        let count = c.parts().count();
+        let edge = cx.edge;
+        for (i, part) in c.parts().enumerate() {
+            let cx = &BlockCx {
+                edge: edge.at(i == 0, i + 1 == count),
+                ..cx.clone()
+            };
             if c.items.is_some() {
                 self.part_start(x);
             }
@@ -3660,8 +3886,30 @@ impl<'a> Body<'a> {
             .close("w:r");
     }
 
+    /// Opens what carries the description of a formula: a control that is
+    /// not seen, whose title is read aloud. A formula itself has no place
+    /// for one.
+    fn said_start(&mut self, x: &mut Xml, alt: Option<&str>) -> bool {
+        let Some(alt) = alt.map(str::trim).filter(|a| !a.is_empty()) else {
+            return false;
+        };
+        let id = self.id().to_string();
+        x.open("w:sdt", &[]).open("w:sdtPr", &[]);
+        x.val("w:alias", alt).val("w:id", &id);
+        x.empty("w15:appearance", &[("w15:val", "hidden")]);
+        x.close("w:sdtPr").open("w:sdtContent", &[]);
+        true
+    }
+
+    fn said_end(x: &mut Xml, said: bool) {
+        if said {
+            x.close("w:sdtContent").close("w:sdt");
+        }
+    }
+
     /// Writes an equation. Returns whether it ends in a table: an equation
-    /// with a number stands in one without lines, the number at its right.
+    /// with a number stands in one without lines, the number at its right, and
+    /// so does one with a description.
     fn equation(
         &mut self,
         x: &mut Xml,
@@ -3678,8 +3926,8 @@ impl<'a> Body<'a> {
         let pattern = e.pattern().and_then(|p| Pattern::parse(p).ok());
         let usual = Size(Length::pt(6.0));
         let par = ParProps {
-            above: Some(e.above.unwrap_or(usual)),
-            below: Some(e.below.unwrap_or(usual)),
+            above: larger(Some(e.above.unwrap_or(usual)), cx.edge.above),
+            below: larger(Some(e.below.unwrap_or(usual)), cx.edge.below),
             ..ParProps::default()
         };
         let theme = &self.doc.theme;
@@ -3690,7 +3938,7 @@ impl<'a> Body<'a> {
             Formulas::new(x, &props, e.font.as_ref(), true, theme).write(&formula.body);
             x.close("m:oMathPara");
         };
-        let (Some((number, switch)), Some(pattern)) = (number, pattern) else {
+        if !e.in_table() {
             let style = cx.style.clone();
             self.open_par(x, style.as_deref(), &cx.text, &par, cx, None, None);
             if let Some(name) = mark {
@@ -3700,18 +3948,25 @@ impl<'a> Body<'a> {
             write(x);
             x.close("w:p");
             return false;
-        };
+        }
         self.flush_breaks(x);
         self.after_table = None;
-        let (before, after) = pattern.around();
+        let number = number.zip(pattern.as_ref());
         // The place for the number, and as much on the other side, so that
         // the formula stands in the middle.
-        let signs = before.chars().count() + number.chars().count() + after.chars().count();
+        let signs = number.as_ref().map(|(n, pattern)| {
+            let (before, after) = pattern.around();
+            before.chars().count() + n.whole().chars().count() + after.chars().count()
+        });
         let size = cx.text.size.map_or(11.0, |s| s.0.0);
-        let wanted = ((signs as f64 * 0.62 + 1.0) * size * 20.0).round() as i32;
+        let wanted = ((signs.unwrap_or(0) as f64 * 0.62 + 1.0) * size * 20.0).round() as i32;
         let total = cx.avail.max(60);
         let side = wanted.clamp(1, (total / 4).max(1));
-        let widths = [side, total - 2 * side, side];
+        let widths = match signs {
+            Some(_) => vec![side, total - 2 * side, side],
+            None => vec![total],
+        };
+        let middle = widths.len() / 2;
         x.open("w:tbl", &[]).open("w:tblPr", &[]);
         x.empty("w:tblW", &[("w:w", &total.to_string()), ("w:type", "dxa")]);
         if cx.indent != 0 {
@@ -3727,8 +3982,12 @@ impl<'a> Body<'a> {
         }
         x.close("w:tblCellMar");
         x.empty("w:tblLook", &[("w:val", "0000")]);
+        // A formula has no place for a description, a table has.
+        if let Some(alt) = e.said() {
+            x.val("w:tblDescription", alt);
+        }
         x.close("w:tblPr").open("w:tblGrid", &[]);
-        for w in widths {
+        for &w in &widths {
             x.empty("w:gridCol", &[("w:w", &w.to_string())]);
         }
         x.close("w:tblGrid").open("w:tr", &[]);
@@ -3754,17 +4013,21 @@ impl<'a> Body<'a> {
             };
             let style = cx.style.clone();
             self.open_par(x, style.as_deref(), &text, &par, &inner, None, None);
-            match i {
-                1 => write(x),
-                2 => {
+            match (i, &number) {
+                (i, _) if i == middle => {
+                    if let Some(name) = mark.as_ref().filter(|_| number.is_none()) {
+                        let id = self.bookmark_start(x, name);
+                        Self::bookmark_end(x, id);
+                    }
+                    write(x);
+                }
+                (2, Some((number, pattern))) => {
+                    let (before, after) = pattern.around();
                     run_text(x, before, &text, RunExtra::default(), theme);
                     // The label covers the number alone; the reference says
                     // the word before it.
                     let id = mark.as_ref().map(|name| self.bookmark_start(x, name));
-                    let lang = self.doc.props.lang.as_ref().map(|l| l.0.as_str());
-                    let seq = crate::model::sequence_name("equation", lang);
-                    let code = format!("SEQ {seq} \\* {switch}");
-                    field(x, &code, &number, false, &text, RunExtra::default(), theme);
+                    self.counted(x, number, true, &text);
                     if let Some(id) = id {
                         Self::bookmark_end(x, id);
                     }
@@ -3782,6 +4045,58 @@ impl<'a> Body<'a> {
         true
     }
 
+    /// Writes a number that Word counts. One that is not `listed` is found by
+    /// no list of figures: Word looks for fields that stand by themselves.
+    fn counted(&self, x: &mut Xml, n: &Number, listed: bool, text: &TextProps) {
+        let theme = &self.doc.theme;
+        let none = RunExtra::default;
+        let mut code = format!("SEQ {} \\* {}", n.seq, n.switch);
+        // In a file that is changed the headings are not known yet.
+        let in_file = !self.doc.derived.pieces.is_empty();
+        let chapter = if in_file && n.within > 0 {
+            Some((format!("STYLEREF {} \\s", n.within), "1".to_owned()))
+        } else {
+            n.chapter.clone()
+        };
+        if let Some((code, shown)) = chapter {
+            let mut part = Xml::fragment();
+            field(&mut part, &code, &shown, false, text, none(), theme);
+            run_text(&mut part, ".", text, none(), theme);
+            let part = part.finish();
+            if in_file {
+                let marked = format!("<w:r {WITHIN}=\"{}\">", n.within);
+                x.raw(&part.replace("<w:r>", &marked));
+            } else {
+                x.raw(&part);
+            }
+        }
+        // Where Word would begin anew, it does not look at the number given.
+        match n.set.filter(|_| !in_file) {
+            Some(set) => code.push_str(&format!(" \\r {set}")),
+            None if n.within > 0 => code.push_str(&format!(" \\s {}", n.within)),
+            None => {}
+        }
+        if listed {
+            field(x, &code, &n.shown, false, text, none(), theme);
+            return;
+        }
+        let sign = |x: &mut Xml, kind: &str| {
+            x.open("w:r", &[]);
+            rpr(x, text, none(), theme);
+            x.empty("w:fldChar", &[("w:fldCharType", kind)]);
+            x.close("w:r");
+        };
+        sign(x, "begin");
+        x.open("w:r", &[]);
+        rpr(x, text, none(), theme);
+        x.leaf("w:instrText", &[("xml:space", "preserve")], " QUOTE ");
+        x.close("w:r");
+        field(x, &code, &n.shown, false, text, none(), theme);
+        sign(x, "separate");
+        run_text(x, &n.shown, text, none(), theme);
+        sign(x, "end");
+    }
+
     /// Writes a reference to a labelled element as a field.
     fn reference(&mut self, x: &mut Xml, r: &crate::model::Ref, base: &TextProps, extra: RunExtra) {
         use crate::model::RefForm as S;
@@ -3789,7 +4104,20 @@ impl<'a> Body<'a> {
         let Some(mark) = self.bookmarks.get(&r.to) else {
             return;
         };
-        let (code, shown) = match (r.form, self.targets.get(&r.to)) {
+        // A word of its own takes the place of the one that goes with the
+        // number.
+        let own = r.supplement.as_deref();
+        let before = |x: &mut Xml, word: &str| {
+            if !word.is_empty() {
+                let word = format!("{word}\u{a0}");
+                run_text(x, &word, &props, extra, &self.doc.theme);
+            }
+        };
+        let target = self.targets.get(&r.to);
+        if !matches!(target, Some(Target::Equation(..))) {
+            before(x, own.unwrap_or_default());
+        }
+        let (code, shown) = match (r.form, target) {
             // A bookmark of the file this goes into: Word knows its number.
             (S::Number, Some(Target::Mark(_))) => (format!("REF {mark} \\n \\h"), String::new()),
             (S::Normal | S::Text, Some(Target::Mark(text))) if !text.is_empty() => {
@@ -3801,22 +4129,33 @@ impl<'a> Body<'a> {
                 format!("REF {mark} \\n \\h"),
                 number.trim_end_matches('.').to_owned(),
             ),
+            (S::Normal | S::Number | S::Text, Some(Target::Figure(_, number, Some(mark))))
+                if own.is_some() || r.form == S::Number =>
+            {
+                (format!("REF {mark} \\h"), number.clone())
+            }
             (S::Normal | S::Number | S::Text, Some(Target::Heading(_, text)))
             | (
                 S::Normal | S::Number | S::Text,
-                Some(Target::Figure(text) | Target::Caption(text)),
+                Some(Target::Figure(text, ..) | Target::Caption(text)),
             )
             | (S::Text, Some(Target::Text(text))) => (format!("REF {mark} \\h"), text.clone()),
             (S::Normal | S::Number | S::Text, Some(Target::Equation(word, number))) => {
-                if r.form != S::Number {
-                    let word = format!("{word}\u{a0}");
-                    run_text(x, &word, &props, extra, &self.doc.theme);
+                match own {
+                    Some(own) => before(x, own),
+                    None if r.form != S::Number => before(x, word),
+                    None => {}
                 }
                 (format!("REF {mark} \\h"), number.clone())
             }
             // What has no text of its own, such as a table, is named by
             // its page.
-            _ => (format!("PAGEREF {mark} \\h"), String::new()),
+            (_, target) => {
+                if matches!(target, Some(Target::Equation(..))) {
+                    before(x, own.unwrap_or_default());
+                }
+                (format!("PAGEREF {mark} \\h"), String::new())
+            }
         };
         field(x, &code, &shown, true, &props, extra, &self.doc.theme);
     }
@@ -3828,6 +4167,11 @@ impl<'a> Body<'a> {
         };
         let captioned = g.caption.is_some() || info.number.is_some();
         let above = g.caption_above();
+        let edge = cx.edge.with(g.above, g.below);
+        let gap = g.gap.filter(|_| captioned);
+        // With a space of its own between them, the content and the caption
+        // keep none.
+        let none = gap.map(|_| Size(Length::ZERO));
         if !captioned
             && let Some(name) = g
                 .label
@@ -3839,16 +4183,33 @@ impl<'a> Body<'a> {
             Self::bookmark_end(x, id);
         }
         if captioned && above {
-            self.caption(x, rels, g, &info, cx, true);
+            let cx = BlockCx {
+                edge: edge.at(true, false).with(None, gap),
+                ..cx.clone()
+            };
+            self.caption(x, rels, g, &info, &cx, true);
         }
         let inner = BlockCx {
             sticky: cx.sticky || (captioned && !above),
+            edge: Edge {
+                above: if captioned && above { none } else { edge.above },
+                below: if captioned && !above {
+                    none
+                } else {
+                    edge.below
+                },
+                keep: edge.keep,
+            },
             ..cx.clone()
         };
         self.blocks(x, rels, &g.content.0, &inner, None);
         if captioned && !above {
             self.flush_breaks(x);
-            self.caption(x, rels, g, &info, cx, false);
+            let cx = BlockCx {
+                edge: edge.at(false, true).with(gap, None),
+                ..cx.clone()
+            };
+            self.caption(x, rels, g, &info, &cx, false);
         }
     }
 
@@ -3884,7 +4245,7 @@ impl<'a> Body<'a> {
         // shows "Figure 3"; without a number it covers the caption.
         let label_id = label.map(|name| self.bookmark_start(x, &name));
         let mut label_open = label_id;
-        if let Some((n, switch)) = &info.number {
+        if let Some(number) = &info.number {
             run_text(
                 x,
                 &format!("{} ", info.supplement),
@@ -3892,15 +4253,12 @@ impl<'a> Body<'a> {
                 RunExtra::default(),
                 theme,
             );
-            field(
-                x,
-                &format!("SEQ {} \\* {switch}", info.seq),
-                n,
-                false,
-                &text,
-                RunExtra::default(),
-                theme,
-            );
+            let mark = info.number_mark.as_deref();
+            let alone = mark.map(|name| self.bookmark_start(x, name));
+            self.counted(x, number, g.outlined, &text);
+            if let Some(id) = alone {
+                Self::bookmark_end(x, id);
+            }
             if let Some(id) = label_open.take() {
                 Self::bookmark_end(x, id);
             }
@@ -4120,7 +4478,31 @@ impl<'a> Body<'a> {
     fn table(&mut self, x: &mut Xml, rels: &mut Rels, t: &Table, cx: &BlockCx) {
         let theme = &self.doc.theme;
         let (grid, ncols) = t.layout();
-        let (widths, table_width) = column_widths(t, ncols, cx.avail);
+        let (mut widths, mut table_width) = column_widths(t, ncols, cx.avail);
+        // What reaches beyond its place is wider, and begins further left.
+        let reach = t.role.reach;
+        let reaches = reach != (0, 0);
+        let mut indent = cx.indent;
+        if let (true, Some(width), [only]) = (reaches, &mut table_width, &mut widths[..]) {
+            let free = (cx.avail - *width).max(0);
+            indent += match t.align {
+                Some(HAlign::Center) => free / 2,
+                Some(HAlign::Right | HAlign::End) => free,
+                _ => 0,
+            };
+            indent -= reach.0;
+            *width = width.saturating_add(reach.0 + reach.1).min(31_680);
+            *only = *width;
+        }
+        // In a note a drawing stands in the line and is cut off at the edge of
+        // its cell: the strips of a round box are wider than it by its lines.
+        let in_note = cx.note_size.is_some();
+        let round = t.role.round.as_deref();
+        let margin = round.filter(|_| in_note).map_or(0, |r| r.margin());
+        if margin > 0 {
+            indent -= margin;
+            table_width = table_width.map(|w| w + 2 * margin);
+        }
         let header_rows = t.header.len();
         x.open("w:tbl", &[]).open("w:tblPr", &[]);
         // The style of tables sets text close together. What only arranges
@@ -4134,7 +4516,7 @@ impl<'a> Body<'a> {
             Some(w) => x.empty("w:tblW", &[("w:w", &w.to_string()), ("w:type", "dxa")]),
             None => x.empty("w:tblW", &[("w:w", "0"), ("w:type", "auto")]),
         };
-        if let Some(align) = t.align {
+        if let Some(align) = t.align.filter(|_| !reaches) {
             x.val(
                 "w:jc",
                 match align {
@@ -4144,10 +4526,10 @@ impl<'a> Body<'a> {
                 },
             );
         }
-        if cx.indent != 0 {
+        if indent != 0 {
             x.empty(
                 "w:tblInd",
-                &[("w:w", &cx.indent.to_string()), ("w:type", "dxa")],
+                &[("w:w", &indent.to_string()), ("w:type", "dxa")],
             );
         }
         // Lines: the style draws thin grey ones. A grid has none; "stroke"
@@ -4253,7 +4635,8 @@ impl<'a> Body<'a> {
         );
         x.close("w:tblPr");
         x.open("w:tblGrid", &[]);
-        for w in &widths {
+        let sides = (margin > 0).then_some(margin);
+        for w in sides.iter().chain(&widths).chain(&sides) {
             x.empty("w:gridCol", &[("w:w", &w.to_string())]);
         }
         x.close("w:tblGrid");
@@ -4334,7 +4717,18 @@ impl<'a> Body<'a> {
             }
             let start = x.len();
             x.open("w:tr", &[]);
+            let strip = round.and_then(|round| {
+                let (top, bottom) = (round.top() > 0.0, round.bottom() > 0.0);
+                let is = (top && r == 0) || (bottom && r + 1 == rows.len());
+                is.then_some((round, top && r == 0))
+            });
+            let wider = if strip.is_some() { margin } else { 0 };
             let mut trpr = Xml::fragment();
+            if margin > 0 && strip.is_none() {
+                trpr.val("w:gridBefore", 1).val("w:gridAfter", 1);
+                let side = [("w:w", &*margin.to_string()), ("w:type", "dxa")];
+                trpr.empty("w:wBefore", &side).empty("w:wAfter", &side);
+            }
             if !t.breakable || row.breakable == Some(false) {
                 trpr.empty("w:cantSplit", &[]);
             }
@@ -4389,14 +4783,16 @@ impl<'a> Body<'a> {
                     Slot::Empty | Slot::Covered => (None, 1, None),
                 };
                 let span = span.min(ncols - c);
-                let width: i32 = widths[c..c + span].iter().sum();
+                let width: i32 = widths[c..c + span].iter().sum::<i32>() + 2 * wider;
                 x.open("w:tc", &[]).open("w:tcPr", &[]);
                 if fits(c, span) {
                     x.empty("w:tcW", &[("w:w", "0"), ("w:type", "auto")]);
                 } else {
                     x.empty("w:tcW", &[("w:w", &width.to_string()), ("w:type", "dxa")]);
                 }
-                if span > 1 {
+                if wider > 0 {
+                    x.val("w:gridSpan", 3);
+                } else if span > 1 {
                     x.val("w:gridSpan", span);
                 }
                 match merge {
@@ -4493,8 +4889,18 @@ impl<'a> Body<'a> {
                             markers: Vec::new(),
                             tabs: None,
                             flush_end: t.role.plain,
+                            edge: Edge {
+                                keep: t.role.round.as_ref().is_some_and(|r| r.bottom() > 0.0),
+                                ..Edge::default()
+                            },
                             cell: table_width.is_some().then(|| of_table.to_owned()),
                         };
+                        if let Some((round, top)) = strip {
+                            self.strip(x, rels, round, top, width - 2 * wider, in_note);
+                            x.close("w:tc");
+                            c += span;
+                            continue;
+                        }
                         let breaks = (self.page_break, self.col_break);
                         self.page_break = false;
                         self.col_break = false;
@@ -4714,7 +5120,7 @@ fn ends_without_paragraph(blocks: &[Block]) -> bool {
         Some(Block::Quote(q)) => q.attribution.is_none() && ends_without_paragraph(&q.content.0),
         Some(Block::Section(s)) => ends_without_paragraph(&s.content.0),
         Some(Block::Change(c)) => ends_without_paragraph(&c.content.0),
-        Some(Block::Equation(e, _)) => e.pattern().is_some(),
+        Some(Block::Equation(e, _)) => e.in_table(),
         Some(Block::Figure(g)) => !caption_below(g) && ends_without_paragraph(&g.content.0),
         Some(_) => false,
     }
@@ -4776,8 +5182,17 @@ fn tiny_par(x: &mut Xml) {
 
 /// A paragraph without text, this many points high.
 fn gap_par(x: &mut Xml, height: f64) {
+    gap_par_with(x, height, false, |_| {});
+}
+
+/// The same with something in it, which stays on the page of what follows if
+/// it is `sticky`.
+fn gap_par_with(x: &mut Xml, height: f64, sticky: bool, inner: impl FnOnce(&mut Xml)) {
     let line = Length::pt(height.max(1.0)).twips().to_string();
     x.open("w:p", &[]).open("w:pPr", &[]);
+    if sticky {
+        x.empty("w:keepNext", &[]);
+    }
     x.empty(
         "w:spacing",
         &[
@@ -4787,7 +5202,9 @@ fn gap_par(x: &mut Xml, height: f64) {
             ("w:lineRule", "exact"),
         ],
     );
-    x.close("w:pPr").close("w:p");
+    x.close("w:pPr");
+    inner(x);
+    x.close("w:p");
 }
 
 pub(super) fn cell_margins(x: &mut Xml, inset: Sides<Size>) {
@@ -5367,6 +5784,35 @@ fn cover_page(doc: &PageSetup, own: &PageSetup) -> PageSetup {
     page.watermark = own.watermark.clone();
     page.background = own.background.clone();
     page
+}
+
+/// A sheet in the colour of a section, behind everything on its pages.
+fn paper(fill: Color, setup: &PageSetup) -> Block {
+    use crate::shape::{Fill, Form, Shape, ShapeSpec};
+    let (w, h) = setup.size();
+    let side = |v: i32| Some(Width::Fixed(Length::pt(f64::from(v) / 20.0)));
+    let place = crate::model::behind_the_page();
+    let par = place.paragraph(None, None, None);
+    let sheet = Shape {
+        tag: "rect",
+        spec: ShapeSpec {
+            width: side(w),
+            height: side(h),
+            fill: Some(Fill::Color(fill)),
+            stroke: Stroke::None,
+            decorative: true,
+            place,
+            ..ShapeSpec::default()
+        },
+        form: Form::Preset("rect"),
+        glue: None,
+        mark: None,
+    };
+    Block::Par(Par {
+        text: Inline(vec![Inl::Shape(Box::new(sheet))]),
+        par,
+        ..Par::default()
+    })
 }
 
 fn section_room(setup: &PageSetup) -> SectionRoom {

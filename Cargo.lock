@@ -276,11 +276,13 @@ dependencies = [
  "kheru-ooxml",
  "medu-template",
  "miniz_oxide 0.9.1",
+ "png",
  "serde",
  "serde_json",
  "sha2",
  "skrifa",
  "tiff",
+ "zune-jpeg",
 ]
 
 [[package]]

@@ -238,6 +238,8 @@ code blocks.
 | `width` | A length or a share of the width available; all of it by default. |
 | `height` | The least height, a length. With `"clip": true` it is exact, and what does not fit is cut off. The distance to the content is part of it. Without a `height`, `clip` changes nothing. |
 | `fill`, `stroke`, `inset` | The background, the lines (one for all sides, or one for each) and the distance to the content. |
+| `radius` | How round the corners are, at the outer edge of the lines: one length, or an object with `top_left`, `top_right`, `bottom_right`, `bottom_left`, `top`, `bottom`, `left`, `right` and `rest`. |
+| `outset` | How far background and lines reach beyond the place of the box, while its content stays where it is. |
 | `align` | Where the box stands, and how its content is aligned. |
 | `breakable` | `false` keeps the box on one page. |
 | `sticky` | Keeps the box on the page of what follows. |
@@ -253,9 +255,13 @@ side the entries are as wide as their content. The element `space` between
 two entries takes the place of `spacing` there.
 
 Word has none of these elements. They become tables without lines, which run
-over pages and can be changed like any other table. Round corners (`radius`)
-and `outset` are refused: a `rect` with `content` is drawn and can have round
-corners. What Word does not allow in a table, such as page breaks, has no
+over pages and can be changed like any other table. A table has no round
+corners: for a `radius` a strip with the corners is drawn above and below the
+content, in rows of its own, so that the box still grows with what is written
+into it and runs over pages. The content begins no higher than the corners end,
+whatever the `inset` says. Inside the text of a shape Word draws nothing, so
+there a block has no `radius`; the shape can have one. Above and below, an
+`outset` takes of the `above` and `below` of the box. What Word does not allow in a table, such as page breaks, has no
 place in them.
 
 ### Lists of terms
@@ -270,7 +276,8 @@ place in them.
 Each entry is a paragraph in the style `list` that starts with the bold term.
 `separator` stands between the term and its description, a wide space by
 default. `hanging_indent` is how far everything after the first line is
-indented (22pt), and `indent` how far the whole list is. `tight`, `spacing`
+indented (22pt), and `indent` how far the whole list is. `tight`, `spacing`,
+`above`, `below`
 and the text properties are those of a `list`. The first paragraph of a
 description goes on in the line of the term, so it has no `drop_cap` and no
 `first_line_indent`.
@@ -329,7 +336,7 @@ is the next level, up to nine levels; bulleted and numbered lists can be mixed.
 `start` sets the first number. Every `enum` starts counting again, also a
 second one in the same entry; with `full` it goes on showing the numbers of the
 entries around it. `spacing`
-sets the space between the entries; text properties such as `size` reach all
+sets the space between the entries, `above` and `below` that around the list; text properties such as `size` reach all
 entries, also those of lists inside. `style` names a [list
 style](#list-styles). Lists are real Word lists: pressing Enter in Word
 continues them.
@@ -493,11 +500,19 @@ are added or moved in Word, and the lists of figures find it.
 | `kind` | What is counted together: `"figure"`, `"table"`, or a word of your own such as `"listing"` (small letters, digits and `_`). A figure that holds nothing but a table is a `"table"`. All figures of a kind share one row of numbers, whatever word stands before them. |
 | `supplement` | The word before the number. By default the word for the kind in the language of the document (`lang`); known for English, German, French, Spanish, Italian, Portuguese, Dutch, Polish, Swedish and Danish. A kind of your own is written with a capital: "Listing". |
 | `numbering` | `"1"` (default), `"i"`, `"I"`, `"a"`, `"A"`, or `"none"` for a caption without a number. |
+| `within` | How many levels of heading numbers stand before the number, which then starts anew with each of these headings: with 1 the figures of chapter 2 are 2.1, 2.2 and so on. `"styles": {"figure": {"within": 1}}` sets it for all figures. |
 | `caption_position` | `"bottom"`, or `"top"`, which is the default for tables. |
+| `gap` | The space between content and caption. |
+| `above`, `below` | The space around the figure. |
+| `outlined` | `false` keeps it out of the lists of figures. It is counted all the same. |
 | `label` | A name for references. |
 
 The caption is kept on the page of its content. A figure without a number
 is in no list of figures, because Word builds these lists from the numbers.
+With `within` the number of the heading is a field of its own, as Word writes it
+for captions with chapter numbers; it needs headings with a
+[`numbering`](#headings). Before the first of them, or for levels that have
+none yet, it is left out.
 A figure stands in the text of the document: not in a header or a footer,
 and not inside another figure, which Word would count in the wrong order.
 
@@ -540,6 +555,7 @@ of a paragraph it stands in the line like a letter.
 | --- | --- |
 | `width`, `height` | A length; the width also as a share of the space, such as `"50%"`. Without a size a picture has its own, by the resolution the file states (72 dpi if it states none), and is made smaller if it does not fit. With one of the two the other follows. |
 | `fit` | With both: `"cover"` (default) fills the area and cuts off what is too much, `"contain"` shows everything, `"stretch"` distorts. |
+| `scaling` | `"smooth"` (default), or `"pixelated"` to keep the dots square when the picture is enlarged, as for pixel art. Word always smooths, so the picture is written anew as a PNG with each dot repeated, up to 3600 dots along its longer side. An SVG stays as it is. |
 | `crop` | What is cut off first, in percent of the picture: `{"left": 10, "top": 5}`. Word keeps the whole picture, so the cut can be undone there. |
 | `alt` | A description for those who cannot see the picture. `"decorative": true` marks a picture that is passed over when the document is read aloud; such a picture has no `alt`. |
 | `name` | The name Word shows for the picture; in a [group](#groups) lines can lead to it. |
@@ -952,6 +968,8 @@ two braces are meant.
 | --- | --- |
 | `tex` | The formula. `&` aligns several lines at a sign, also in more than one pair of columns. |
 | `font`, `size`, `color` | The font is "Cambria Math", which every Word brings; another one must be a font for formulas. Size and colour are those of the text around. |
+| `alt` | The formula in words, for those who cannot see it. Without it Word reads the formula itself aloud. A formula has no place for a description in Word: that of an `equation` stands at the table it is in, that of a `math` is the title of an invisible control around it. |
+| `within` | Only `equation`: counts within headings, as for a [figure](#figures); for all with `"styles": {"equation": {"within": 1}}`. |
 | `numbering` | Only `equation`: a pattern with one counting sign such as `"(1)"` or `"[a]"`. Word counts the equations. One with a `label` has a number anyway, unless this is `"none"`. |
 | `label` | Only `equation`: a name for references. A `ref` shows "Equation 1" in the language of the document. |
 | `supplement` | Only `equation`: another word for "Equation" in references. |
@@ -979,8 +997,8 @@ Word sets formulas in its own way, and some things are left to it:
 - More than six growing brackets inside one another: the inner ones keep the
   size of the text.
 
-An equation with a number stands in a table without lines, the number in its
-last column, because only so every program shows it at the margin; `inspect`
+An equation with a number or a description stands in a table without lines, the
+number in its last column, because only so every program shows it at the margin; `inspect`
 lists it as a table. In a header or footer an equation has no number. A
 formula in an existing file is not changed.
 
@@ -1004,7 +1022,7 @@ formula in an existing file is not changed.
 | `running_heading` | | `level`, `numbered`, and text properties. See [Fields](#fields). |
 | `index_entry` | | A mark for the index. See [Index](#index). |
 | `cite` | | A citation. See [Literature](#literature). |
-| `ref` | `reference` | `to`, `form`, and text properties. See [References](#references). |
+| `ref` | `reference` | `to`, `form`, `supplement`, and text properties. See [References](#references). |
 | `image` | `img`, `picture` | A picture in the line. See [Pictures](#pictures). |
 | `chart` | | A small chart in the line. See [Charts](#charts). |
 | `rect`, `circle`, `shape`, `line`, `group` and the others | | A drawing in the line. See [Shapes and text boxes](#shapes-and-text-boxes). |
@@ -1238,9 +1256,13 @@ except by its page.
 | `form` | Shows |
 | --- | --- |
 | `"normal"` (default) | The number of a numbered heading ("2.1"), the text of a heading without a number, the name and number of a figure or an equation ("Table 1"), the caption of a figure without a number, and the page for anything else. |
-| `"number"` | The number of a heading or an equation; otherwise as `"normal"`. |
+| `"number"` | The number alone, of a heading, a figure or an equation; otherwise as `"normal"`. |
 | `"text"` | The text of the heading or the paragraph, or what `"normal"` shows for a figure. For an element without text of its own, such as a table, the page. |
 | `"page"` | The page the element is on. |
+
+`supplement` is the word in front: `{"type": "ref", "to": "limits",
+"supplement": "Section"}` shows "Section 2.1". For a figure or an equation it
+takes the place of its own word, and an empty text leaves that out.
 
 ## Tables
 
@@ -1318,7 +1340,7 @@ first page of the document alone.
 | `numbering`, `number_start`, `number_align` | How pages are numbered (`"1"`, `"i"`, `"I"`, `"a"`, `"A"`) and from which number. Without a footer, the page gets one with the page number. |
 | `line_numbers` | `true`, or an object with `every`, `start`, `distance` and `restart` (`"page"`, `"section"`, `"never"`). |
 | `stroke` | A border around the page. |
-| `fill` | The colour of the paper. It holds for the whole document, so a section cannot set it. Word shows it on screen; it prints it, and puts it into a PDF, only when "Print background colors and images" is switched on in Word. |
+| `fill` | The colour of the paper. Word shows that of the document on screen; it prints it, and puts it into a PDF, only when "Print background colors and images" is switched on in Word. A section can have another colour: that one is a sheet drawn behind its pages, which is always printed. |
 | `watermark` | What lies behind the text of every page, see below. `false` in a section takes it away there. |
 | `background` | What is drawn behind every page, see [Backgrounds](#backgrounds). An empty array in a section takes it away there. |
 | `valign` | Where the text stands between top and bottom: `"top"`, `"middle"`, `"bottom"`. |
@@ -2532,29 +2554,21 @@ Word document is:
 - `rect`, `ellipse`, `circle`, `line`, `polygon` and `curve` say the same in
   both. Here they can float, turn and carry a name, a shadow or a link.
   `shape`, `textbox` and `group` are only here.
-- A `block` has no `radius` and `outset`, and its `height` is a length. `box`
+- The `height` of a `block` is a length, and so is its `radius`. `box`
   is another name for it and stands between paragraphs, not in a line of text.
   A `stack` takes lengths between its entries, not shares such as `"1fr"`. A
-  `repeat` knows the signs Word can repeat. `terms` has no `above` and
-  `below`, like the other lists.
+  `repeat` knows the signs Word can repeat.
 - `background` is in both. `foreground` is not here, since Word draws what
-  repeats on every page behind the text. The paper colour is `fill` in
-  `page`, as in Medu, but for the whole document only.
-- A `ref` has no `supplement` of its own: Word shows the caption's own
-  words ("Table 1"). Its `form` knows `"number"` and `"text"` besides
+  repeats on every page behind the text.
+- The `form` of a `ref` knows `"number"` and `"text"` besides
   `"normal"` and `"page"`.
-- A `figure` has no `gap`, `above`, `below` and `outlined`: the caption is a
-  paragraph in the style `caption`, and Word's lists of figures take every
-  numbered caption of a kind.
-- An `image` may be BMP, SVG or TIFF here as well. It has no `scaling`. Only here it can float
-  (`wrap`, `x`, `y`), be cut (`crop`), turned and framed.
+- An `image` may be BMP, SVG or TIFF here as well. Only here it can float (`wrap`, `x`, `y`), be cut (`crop`), turned and framed.
 - A `diagram` is the same as in Kheru, the sibling for slides.
 - A `chart` says the same in both. Only here are `"bubble"` and `"radar"`,
   forms combined in one chart, a second axis, trend lines, and the axis may
   begin elsewhere than at zero (`min`) also for columns.
-- Formulas have the same notation in both. Here they take no `alt`, since
-  Word reads a formula aloud itself, no `within`, and of the text properties
-  only `font`, `size` and `color`.
+- Formulas have the same notation in both. Here they take of
+  the text properties only `font`, `size` and `color`.
 - A `quote` is always a block.
 - A `footnote` is in both. Here it also takes `text` for a note of one
   paragraph, and its numbering is set once for the document in `footnotes`.

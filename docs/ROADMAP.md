@@ -132,7 +132,7 @@ Changing a file
 - [x] Fields over several paragraphs changed and taken out as a tracked change
 
 Words of Medu
-- [ ] `above` and `below` for `terms`, `gap`, `above`, `below` and `outlined` for `figure`, `supplement` for `ref`, `radius` and `outset` for `block`, `alt` and `within` for formulas, `scaling` for pictures, the paper colour by section
+- [x] `above` and `below` for lists and `terms`, `gap`, `above`, `below` and `outlined` for `figure`, `supplement` for `ref`, `radius` and `outset` for `block`, `alt` for formulas, `within` for figures and formulas, `scaling` for pictures, the paper colour by section
 
 Other programs
 - [ ] What LibreOffice and Pages show otherwise, mended where Word does not suffer from it

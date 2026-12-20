@@ -7,7 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::counts::{Counting, Lists};
-use crate::edit::{Trouble, new_text, text_of};
+use crate::docx::body::WITHIN;
+use crate::edit::{Trouble, new_text, set_text, text_of};
 use crate::index::{IndexEntry, Term, lines};
 use crate::places::{at_mut, set_attr, val};
 use crate::xml::{Element, Node};
@@ -25,7 +26,7 @@ const MAX_ENTRIES: usize = 20_000;
 pub(crate) struct Levels {
     outline: BTreeMap<String, usize>,
     /// The headings of Word itself.
-    headings: BTreeSet<String>,
+    headings: BTreeMap<String, usize>,
     /// The identifier of the style of each level of a table of contents.
     toc: BTreeMap<usize, String>,
     /// What numbers the headings.
@@ -35,7 +36,7 @@ pub(crate) struct Levels {
 impl Levels {
     pub fn of(styles: Option<&Element>, numbering: Option<&Element>) -> Self {
         let mut own: BTreeMap<&str, (Option<usize>, Option<&str>)> = BTreeMap::new();
-        let mut headings = BTreeSet::new();
+        let mut headings = BTreeMap::new();
         let mut toc = BTreeMap::new();
         for e in styles.into_iter().flat_map(Element::elements) {
             let Some(id) = e.attr("w:styleId").filter(|_| e.name == "w:style") else {
@@ -51,8 +52,8 @@ impl Levels {
             }
             // The headings of Word have their levels by name.
             let by_name = numbered("heading ");
-            if by_name.is_some() {
-                headings.insert(id.to_owned());
+            if let Some(level) = by_name {
+                headings.insert(id.to_owned(), level);
             }
             let level = level_of(e.child("w:pPr")).or(by_name);
             own.entry(id).or_insert((level, val(e, "w:basedOn")));
@@ -77,6 +78,20 @@ impl Levels {
             toc,
             lists: Lists::of(numbering, styles),
         }
+    }
+}
+
+impl Levels {
+    /// The level of a paragraph in a heading style of Word itself.
+    fn of_word(&self, p: &Element) -> Option<usize> {
+        let style = p.child("w:pPr").and_then(|pr| val(pr, "w:pStyle"))?;
+        let known = self.headings.get(style)?;
+        Some(*known)
+    }
+
+    /// The heading styles of Word itself with their levels.
+    pub fn of_headings(&self) -> &BTreeMap<String, usize> {
+        &self.headings
     }
 }
 
@@ -112,11 +127,14 @@ fn paragraphs<'e>(e: &'e Element, way: &mut Vec<usize>, f: &mut impl FnMut(&'e E
     }
 }
 
+/// The code of a field, and whether it stands in the code of another.
+type Code = (String, bool);
+
 /// The text of a paragraph and the codes of the fields in it.
-fn read(p: &Element) -> (String, Vec<String>) {
+fn read(p: &Element) -> (String, Vec<Code>) {
     struct Reading {
         text: String,
-        codes: Vec<String>,
+        codes: Vec<Code>,
         /// The fields that are open: whether each shows something by now.
         open: Vec<(usize, bool)>,
     }
@@ -128,15 +146,15 @@ fn read(p: &Element) -> (String, Vec<String>) {
             "w:noBreakHyphen" if shown => r.text.push('-'),
             "w:instrText" => {
                 if let Some((i, false)) = r.open.last()
-                    && r.codes[*i].len() < 2000
+                    && r.codes[*i].0.len() < 2000
                 {
-                    r.codes[*i].push_str(&text_of(e));
+                    r.codes[*i].0.push_str(&text_of(e));
                 }
             }
             "w:fldChar" => match e.attr("w:fldCharType") {
                 Some("begin") => {
                     r.open.push((r.codes.len(), false));
-                    r.codes.push(String::new());
+                    r.codes.push((String::new(), !shown));
                 }
                 Some("separate") => {
                     if let Some(field) = r.open.last_mut() {
@@ -160,7 +178,7 @@ fn read(p: &Element) -> (String, Vec<String>) {
             _ => {
                 if e.name == "w:fldSimple" {
                     r.codes
-                        .push(e.attr("w:instr").unwrap_or_default().to_owned());
+                        .push((e.attr("w:instr").unwrap_or_default().to_owned(), !shown));
                 }
                 for c in e.elements() {
                     walk(c, r);
@@ -185,9 +203,10 @@ fn first_word(code: &str) -> String {
     word.to_ascii_uppercase()
 }
 
-/// The sequence a field counts in, in lower case.
-fn sequence(code: &str) -> Option<String> {
-    (first_word(code) == "SEQ")
+/// The sequence a field counts in, in lower case. Lists do not look into the
+/// codes of other fields.
+fn sequence((code, nested): &Code) -> Option<String> {
+    (!nested && first_word(code) == "SEQ")
         .then(|| code.split_whitespace().nth(1))
         .flatten()
         .map(|s| s.trim_matches('"').to_lowercase())
@@ -215,8 +234,8 @@ impl Listed {
                 if let Some(seq) = sequence(&code) {
                     out.captions.push((seq, text.clone()));
                 }
-                if first_word(&code) == "XE" {
-                    out.terms.insert(code);
+                if first_word(&code.0) == "XE" {
+                    out.terms.insert(code.0);
                 }
             }
         });
@@ -236,6 +255,128 @@ impl Listed {
             "INDEX" => index,
             _ => false,
         })
+    }
+}
+
+/// The headings of Word above a place: the number alone of the last one of
+/// each level.
+#[derive(Default, Clone)]
+struct Above {
+    /// Those the place is under. One without a number ends those below it.
+    under: [Option<String>; 9],
+    /// The last ones: `None` inside for one without a number.
+    last: [Option<Option<String>>; 9],
+}
+
+/// Reads `STYLEREF 1 \\s`: the level of the headings whose number it takes.
+fn chapter_of(code: &str) -> Option<usize> {
+    let mut words = code.split_whitespace();
+    let is = words.next()?.eq_ignore_ascii_case("STYLEREF");
+    let level: usize = words.next()?.trim_matches('"').parse().ok()?;
+    let switch = words.next()? == "\\s" && words.next().is_none();
+    (is && switch && (1..=9).contains(&level)).then_some(level)
+}
+
+/// The fields of a paragraph that take the number of a heading: which of the
+/// children begins each, and the level.
+fn chapter_fields(p: &Element) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut open: Vec<(usize, String)> = Vec::new();
+    for (i, node) in p.children.iter().enumerate() {
+        let Node::Element(run) = node else { continue };
+        for e in run.elements() {
+            match (e.name.as_str(), e.attr("w:fldCharType")) {
+                ("w:fldChar", Some("begin")) => open.push((i, String::new())),
+                ("w:fldChar", Some("end")) => {
+                    if let Some((at, code)) = open.pop()
+                        && let Some(level) = chapter_of(&code)
+                    {
+                        out.push((at, level));
+                    }
+                }
+                ("w:instrText", _) => {
+                    if let Some((_, code)) = open.last_mut().filter(|o| o.1.len() < 200) {
+                        code.push_str(&text_of(e));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Writes the numbers of headings into the captions that begin with one.
+/// New captions say how many levels there may be; here they learn which
+/// heading they stand under.
+pub(crate) fn chapters(document: &mut Element, levels: &Levels) {
+    let mut above = Above::default();
+    let mut counting = Counting::new(&levels.lists);
+    let mut found: Vec<(Vec<usize>, Above)> = Vec::new();
+    let marked = |p: &Element| p.elements().any(|e| e.attr(WITHIN).is_some());
+    paragraphs(document, &mut Vec::new(), &mut |p, way| {
+        let number = counting.whole_and_bare(p).map(|(_, bare)| bare);
+        if let Some(level) = levels.of_word(p) {
+            let at = level - 1;
+            above.last[at] = Some(number.clone());
+            for lower in &mut above.under[at..] {
+                *lower = None;
+            }
+            above.under[at] = number;
+        }
+        if marked(p) || !chapter_fields(p).is_empty() {
+            found.push((way.to_vec(), above.clone()));
+        }
+    });
+    for (way, above) in found {
+        if let Some(p) = at_mut(document, &way) {
+            settle_chapters(p, &above);
+        }
+    }
+}
+
+fn settle_chapters(p: &mut Element, above: &Above) {
+    let within = |e: &Element| e.attr(WITHIN).and_then(|n| n.parse::<usize>().ok());
+    let level_of = |n: usize| (1..=n.min(9)).rev().find(|l| above.under[l - 1].is_some());
+    // Without a heading above there is nothing to show.
+    p.children.retain(|node| match node {
+        Node::Element(e) => within(e).is_none_or(|n| level_of(n).is_some()),
+        Node::Text(_) => true,
+    });
+    for node in &mut p.children {
+        let Node::Element(run) = node else { continue };
+        let Some(level) = within(run).and_then(level_of) else {
+            continue;
+        };
+        run.attrs.retain(|(k, _)| k != WITHIN);
+        for e in run.children.iter_mut() {
+            if let Node::Element(e) = e
+                && e.name == "w:instrText"
+            {
+                set_text(e, format!(" STYLEREF {level} \\s "));
+            }
+        }
+    }
+    for (at, level) in chapter_fields(p) {
+        let Some(Some(number)) = &above.last[level - 1] else {
+            continue;
+        };
+        let mut shows = false;
+        let mut new = Some(number.as_str());
+        'runs: for node in &mut p.children[at..] {
+            let Node::Element(run) = node else { continue };
+            for e in run.children.iter_mut() {
+                let Node::Element(e) = e else { continue };
+                match (e.name.as_str(), e.attr("w:fldCharType")) {
+                    ("w:fldChar", Some("separate")) => shows = true,
+                    ("w:fldChar", Some("end")) => break 'runs,
+                    ("w:t", _) if shows => {
+                        set_text(e, new.take().unwrap_or_default().to_owned());
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 }
 
@@ -605,7 +746,7 @@ pub(crate) fn fill(
     // Captions as they will be numbered.
     let counted = lists.iter().any(|l| l.code.contains("\\c")).then(|| {
         let mut copy = document.clone();
-        crate::graft::count_captions(&mut copy, captions);
+        crate::graft::count_captions(&mut copy, captions, &levels.headings);
         copy
     });
     let mut used = BTreeSet::new();
@@ -678,7 +819,7 @@ pub(crate) fn fill(
                         .then_some(1),
                     None => heading(p, levels).filter(|l| {
                         let style = p.child("w:pPr").and_then(|pr| val(pr, "w:pStyle"));
-                        let known = style.is_some_and(|s| levels.headings.contains(s));
+                        let known = style.is_some_and(|s| levels.headings.contains_key(s));
                         (from..=to).contains(l) && (known || outlined)
                     }),
                 };

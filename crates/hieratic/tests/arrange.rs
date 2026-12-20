@@ -80,16 +80,6 @@ fn a_block_has_a_size() {
         &format!("{at}/height"),
         "is a length",
     );
-    refused(
-        r#"{"type": "block", "radius": "3pt", "content": "x"}"#,
-        &format!("{at}/radius"),
-        "radius",
-    );
-    refused(
-        r#"{"type": "block", "outset": "3pt", "content": "x"}"#,
-        &format!("{at}/outset"),
-        "outset",
-    );
     document(r#"{"type": "block", "radius": 0, "outset": "0pt", "content": "x"}"#);
 }
 

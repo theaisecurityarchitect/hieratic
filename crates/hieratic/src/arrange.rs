@@ -12,7 +12,7 @@ use crate::model::{
     Block, Cell, CellSpec, Columns, Content, DropCap, Inl, Inline, Leader, MAX_COLUMNS, Par, Row,
     RowSpec, Slot, Space, Span, Table, TableStroke, TextProps,
 };
-use crate::values::{Color, HAlign, Length, Sides, Size, Stroke, Width};
+use crate::values::{Color, Corners, HAlign, Length, Sides, Size, Stroke, Width};
 use crate::{keyword, object};
 
 object! {
@@ -30,6 +30,10 @@ object! {
         pub stroke: Option<Sides<Stroke>>,
         /// The distance from the lines to the content.
         pub inset: Sides<Size>,
+        /// How round the corners are, measured at the outer edge of the lines.
+        pub radius: Corners<Size>,
+        /// How far background and lines reach beyond the place of the box.
+        pub outset: Sides<Size>,
         /// Whether the box may continue on the next page.
         pub breakable: bool = true,
         /// Whether what does not fit into the height is cut off.
@@ -128,6 +132,10 @@ object! {
         pub tight: bool = true,
         /// The space between the entries, in place of that of the style.
         pub spacing: Option<Size>,
+        /// The space above.
+        pub above: Option<Size>,
+        /// The space below.
+        pub below: Option<Size>,
     }
     flatten(props: TextProps)
     required(items)
@@ -216,6 +224,10 @@ pub struct Terms {
     pub tight: bool,
     /// The space between the entries.
     pub spacing: Option<Size>,
+    /// The space above.
+    pub above: Option<Size>,
+    /// The space below.
+    pub below: Option<Size>,
     /// How the text looks.
     pub props: TextProps,
 }
@@ -243,6 +255,35 @@ pub struct Role {
     pub gap: Option<Size>,
     /// The room all empty columns between the others take, in twips.
     pub room: i32,
+    /// How far it reaches beyond its place at the left and the right, in
+    /// twips.
+    pub reach: (i32, i32),
+    /// The corners, if they are round. Then the first row, the last one or
+    /// both are strips that are drawn.
+    pub round: Option<Box<Round>>,
+}
+
+/// A box with round corners.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Round {
+    /// In points.
+    pub radius: Corners<f64>,
+    /// The background.
+    pub fill: Option<Color>,
+    /// The lines.
+    pub stroke: Sides<Stroke>,
+}
+
+impl Round {
+    /// The height of the corners above.
+    pub fn top(&self) -> f64 {
+        self.radius.top_left.max(self.radius.top_right)
+    }
+
+    /// The height of the corners below.
+    pub fn bottom(&self) -> f64 {
+        self.radius.bottom_left.max(self.radius.bottom_right)
+    }
 }
 
 impl Object for Role {
@@ -285,25 +326,32 @@ fn is_zero(v: &Value) -> bool {
     }
 }
 
+/// The least height of a corner that is drawn round, in points: that of the
+/// lowest row Word knows.
+const LEAST_CORNER: f64 = 1.0;
+
 /// Reads a `block`.
 pub fn boxed(map: &Map<String, Value>, cx: &mut Cx) -> Table {
-    for (key, hint) in [
-        (
-            "radius",
-            "use the element \"rect\" with \"content\", which is drawn and can have round corners",
-        ),
-        ("outset", "use \"inset\", or a \"pad\" around the block"),
-    ] {
-        if map.get(key).is_some_and(|v| !is_zero(v)) {
-            cx.key(key, |cx| {
-                cx.error_hint(
-                    format!("Word has no \"{key}\" for a block that runs with the text"),
-                    hint,
-                );
-            });
-        }
+    let b: Boxed = in_cell(cx, |cx| decode_map(map, cx, &["type"]));
+    let radius = b.radius.map(|r| {
+        let r = r.0.0.clamp(0.0, 500.0);
+        if r < LEAST_CORNER { 0.0 } else { r }
+    });
+    let round = Round {
+        radius,
+        fill: b.fill,
+        stroke: b.stroke.clone().unwrap_or_default(),
+    };
+    let (top, bottom) = (round.top(), round.bottom());
+    let is_round = top > 0.0 || bottom > 0.0;
+    if is_round && cx.in_shape {
+        cx.key("radius", |cx| {
+            cx.error_hint(
+                "inside a drawing a block has no round corners: Word draws nothing within the text of a shape",
+                "give the shape itself a \"radius\"",
+            );
+        });
     }
-    let b: Boxed = in_cell(cx, |cx| decode_map(map, cx, &["type", "radius", "outset"]));
     let height = match b.height {
         Width::Auto => None,
         Width::Fixed(l) => Some(Size(l)),
@@ -317,10 +365,32 @@ pub fn boxed(map: &Map<String, Value>, cx: &mut Cx) -> Table {
             None
         }
     };
+    // The corners take of the distance to the content, and of the height.
+    let less = |s: Size, by: f64| Size(Length::pt((s.0.0 - by).max(0.0)));
+    let more = |a: Size, b: Size| Size(Length::pt(a.0.0 + b.0.0.clamp(0.0, MOST_SPACE)));
+    let mut inset = Sides {
+        left: more(b.inset.left, b.outset.left),
+        right: more(b.inset.right, b.outset.right),
+        top: more(b.inset.top, b.outset.top),
+        bottom: more(b.inset.bottom, b.outset.bottom),
+    };
+    inset.top = less(inset.top, top);
+    inset.bottom = less(inset.bottom, bottom);
+    let high = b.outset.top.0.0.max(0.0) + b.outset.bottom.0.0.max(0.0);
+    let height = height.map(|h| Size(Length::pt((h.0.0 + high - top - bottom).max(1.0))));
+    let mut stroke = b.stroke;
+    if let Some(stroke) = &mut stroke {
+        if top > 0.0 {
+            stroke.top = Stroke::None;
+        }
+        if bottom > 0.0 {
+            stroke.bottom = Stroke::None;
+        }
+    }
     let cell = Cell {
         content: b.content,
         fill: b.fill,
-        stroke: b.stroke,
+        stroke,
         align: b.align,
         ..Cell::default()
     };
@@ -335,11 +405,37 @@ pub fn boxed(map: &Map<String, Value>, cx: &mut Cx) -> Table {
         exact_height: b.clip && height.is_some(),
         ..Row::default()
     })];
-    table.inset = Some(b.inset);
+    let strip = |high: f64| {
+        RowSpec(Row {
+            cells: vec![CellSpec(Cell {
+                inset: Some(Sides::default()),
+                ..Cell::default()
+            })],
+            height: Some(Size(Length::pt(high))),
+            exact_height: true,
+            ..Row::default()
+        })
+    };
+    if top > 0.0 {
+        table.rows.insert(0, strip(top));
+    }
+    if bottom > 0.0 {
+        table.rows.push(strip(bottom));
+    }
+    table.role.round = is_round.then(|| Box::new(round));
+    table.role.reach = (
+        b.outset.left.0.twips().max(0),
+        b.outset.right.0.twips().max(0),
+    );
+    table.inset = Some(inset);
     table.breakable = b.breakable;
     table.align = b.align;
-    table.above = b.above;
-    table.below = b.below;
+    table.above = b.above.map(|s| less(s, b.outset.top.0.0));
+    // A little space is usual below a box.
+    table.below = match b.below {
+        None if b.outset.bottom.0.0 > 0.0 => Some(less(Size(Length::pt(8.0)), b.outset.bottom.0.0)),
+        below => below.map(|s| less(s, b.outset.bottom.0.0)),
+    };
     table.props = b.props;
     table.role.sticky = b.sticky;
     table.role.gap = b.spacing;
@@ -531,6 +627,8 @@ pub fn terms(map: &Map<String, Value>, cx: &mut Cx) -> Option<Terms> {
         hanging: hanging.0,
         tight: list.tight,
         spacing: list.spacing,
+        above: list.above,
+        below: list.below,
         props: list.props,
     })
 }

@@ -448,6 +448,11 @@ fn the_documents_in_the_description_work() {
             assert!(files.insert("new-logo.svg", read("logo.svg")));
             assert!(files.insert("desk.jpg", read("server-room.jpg")));
         }
+        if block.contains("letter.docx") {
+            let letter = br#"{"hieratic": 1, "content": [["Dear ", {"type": "field", "name": "merge", "column": "Last Name"}]]}"#;
+            let letter = hieratic::render(letter, &hieratic::Options::default());
+            files.insert("letter.docx", letter.expect("a letter"));
+        }
         if block.contains("report.docx") {
             let report = br#"{"hieratic": 1, "content": [
                 {"type": "chart", "kind": "column", "title": "Revenue by quarter", "labels": ["Q1", "Q2"],

@@ -1818,6 +1818,8 @@ struct Sequence {
     counter: Counter,
     /// The number it is set to.
     set: Option<u32>,
+    /// The level of headings it begins anew with.
+    within: usize,
     /// Whether it says more than that, which is left to Word.
     odd: bool,
 }
@@ -1832,6 +1834,7 @@ fn sequence(code: &str) -> Option<Sequence> {
         name: words.next()?.trim_matches('"').to_lowercase(),
         counter: Counter::Decimal,
         set: None,
+        within: 0,
         odd: false,
     };
     while let Some(word) = words.next() {
@@ -1867,7 +1870,20 @@ fn sequence(code: &str) -> Option<Sequence> {
                         Err(_) => out.odd = true,
                     }
                 }
-                None => out.odd = true,
+                None => match word.strip_prefix("\\s") {
+                    Some(n) => {
+                        let n = if n.is_empty() {
+                            words.next().unwrap_or_default()
+                        } else {
+                            n
+                        };
+                        match n.parse() {
+                            Ok(n @ 1..=9) => out.within = n,
+                            _ => out.odd = true,
+                        }
+                    }
+                    None => out.odd = true,
+                },
             },
         }
     }
@@ -1882,11 +1898,19 @@ struct Field {
     new: Option<String>,
     /// Its sequence.
     name: String,
+    /// The sequence and the number of a field in its code.
+    inner: Option<(String, String)>,
 }
+
 /// Counts the captions of a text.
 struct Count<'n> {
     names: &'n BTreeSet<String>,
-    numbers: BTreeMap<String, u32>,
+    /// The heading styles of Word, with their levels.
+    headings: &'n BTreeMap<String, usize>,
+    /// How many headings came by, by the level.
+    seen: [u32; 10],
+    /// What each sequence has counted to, and the headings there were then.
+    numbers: BTreeMap<String, (u32, [u32; 10])>,
     open: Vec<Field>,
     /// The sequences that showed another number.
     changed: BTreeSet<String>,
@@ -1905,7 +1929,11 @@ impl Count<'_> {
             self.odd.insert(seq.name);
             return None;
         }
-        let n = self.numbers.entry(seq.name.clone()).or_insert(0);
+        let (n, seen) = self.numbers.entry(seq.name.clone()).or_default();
+        if seq.within > 0 && seen[1..=seq.within] != self.seen[1..=seq.within] {
+            *n = 0;
+        }
+        *seen = self.seen;
         *n = seq.set.unwrap_or_else(|| n.saturating_add(1));
         Some((seq.name, seq.counter.format(*n)))
     }
@@ -1923,6 +1951,12 @@ impl Count<'_> {
         match e.name.as_str() {
             // The second copy of a drawing, and what is not there.
             "mc:Fallback" | "w:del" | "w:moveFrom" => return,
+            "w:p" => {
+                let style = e.child("w:pPr").and_then(|pr| val(pr, "w:pStyle"));
+                if let Some(level) = style.and_then(|s| self.headings.get(s)) {
+                    self.seen[*level] += 1;
+                }
+            }
             "w:fldSimple" => {
                 let code = e.attr("w:instr").unwrap_or_default().to_owned();
                 if let Some((name, new)) = self.number(&code) {
@@ -1931,6 +1965,7 @@ impl Count<'_> {
                         shows: true,
                         new: Some(new),
                         name,
+                        inner: None,
                     });
                     for child in &mut e.children {
                         if let Node::Element(child) = child {
@@ -1948,10 +1983,23 @@ impl Count<'_> {
                         shows: false,
                         new: None,
                         name: String::new(),
+                        inner: None,
                     }),
                     Some("separate") => {
                         if let Some(code) = self.open.last().map(|f| f.code.clone()) {
-                            let new = self.number(&code);
+                            let quoted = code.trim().eq_ignore_ascii_case("QUOTE");
+                            let inner = self.open.last_mut().and_then(|f| f.inner.take());
+                            let new = match inner.filter(|_| quoted) {
+                                Some(inner) => Some(inner),
+                                None => self.number(&code),
+                            };
+                            // A number in the code of another field, which
+                            // shows it.
+                            if let Some(i) = self.open.len().checked_sub(2)
+                                && !self.open[i].shows
+                            {
+                                self.open[i].inner.clone_from(&new);
+                            }
                             if let Some(field) = self.open.last_mut() {
                                 field.shows = true;
                                 if let Some((name, new)) = new {
@@ -2024,7 +2072,10 @@ fn not_in_a_margin(piece: &Element, captions: bool) -> Option<&'static str> {
 
 /// The sequences whose captions all show the number they stand at, so that
 /// they can be counted again when something is added or taken out.
-pub(crate) fn steady_captions(document: &mut Element) -> BTreeSet<String> {
+pub(crate) fn steady_captions(
+    document: &mut Element,
+    headings: &BTreeMap<String, usize>,
+) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let mut stack = vec![&*document];
     while let Some(e) = stack.pop() {
@@ -2043,6 +2094,8 @@ pub(crate) fn steady_captions(document: &mut Element) -> BTreeSet<String> {
     }
     let mut count = Count {
         names: &names,
+        headings,
+        seen: [0; 10],
         numbers: BTreeMap::new(),
         open: Vec::new(),
         changed: BTreeSet::new(),
@@ -2057,9 +2110,15 @@ pub(crate) fn steady_captions(document: &mut Element) -> BTreeSet<String> {
 /// Numbers the captions of these sequences anew, in the order they stand
 /// in: new ones have come between the old ones. Says whether a number may
 /// have changed.
-pub(crate) fn count_captions(document: &mut Element, names: &BTreeSet<String>) -> bool {
+pub(crate) fn count_captions(
+    document: &mut Element,
+    names: &BTreeSet<String>,
+    headings: &BTreeMap<String, usize>,
+) -> bool {
     let mut count = Count {
         names,
+        headings,
+        seen: [0; 10],
         numbers: BTreeMap::new(),
         open: Vec::new(),
         changed: BTreeSet::new(),
@@ -2070,6 +2129,7 @@ pub(crate) fn count_captions(document: &mut Element, names: &BTreeSet<String>) -
     // Sequences that start anew with every chapter, or the like.
     let odd = count.odd.clone();
     count.look = false;
+    count.seen = [0; 10];
     count.numbers.clear();
     count.open.clear();
     count.walk(document);

@@ -16,17 +16,17 @@ const MAX_DOTS: u64 = 50_000_000;
 pub(crate) const ALL_DOTS: u64 = 200_000_000;
 
 /// A picture as rows of dots.
-struct Dots {
-    width: usize,
-    height: usize,
+pub(crate) struct Dots {
+    pub width: usize,
+    pub height: usize,
     /// How many bytes a dot has: 1 grey, 2 grey and cover, 3 red, green and
     /// blue, 4 those and cover.
-    size: usize,
-    data: Vec<u8>,
+    pub size: usize,
+    pub data: Vec<u8>,
     /// What its colours mean.
-    profile: Option<Vec<u8>>,
+    pub profile: Option<Vec<u8>>,
     /// Dots per inch.
-    dpi: Option<(f64, f64)>,
+    pub dpi: Option<(f64, f64)>,
 }
 
 fn is_webp(data: &[u8]) -> bool {
@@ -63,7 +63,7 @@ pub(crate) fn shown<'a>(
 }
 
 /// Takes the dots of a picture from what may still be read.
-fn spend(width: u32, height: u32, max_side: u32, left: &mut u64) -> Result<(), String> {
+pub(crate) fn spend(width: u32, height: u32, max_side: u32, left: &mut u64) -> Result<(), String> {
     if width == 0 || height == 0 {
         return Err("the picture has no size".into());
     }
@@ -90,7 +90,7 @@ fn spend(width: u32, height: u32, max_side: u32, left: &mut u64) -> Result<(), S
 }
 
 /// A profile goes along if it has the form of one and is not too long.
-fn profile(data: Option<Vec<u8>>, colours: &[u8; 4]) -> Option<Vec<u8>> {
+pub(crate) fn profile(data: Option<Vec<u8>>, colours: &[u8; 4]) -> Option<Vec<u8>> {
     data.filter(|p| {
         (128..=4_000_000).contains(&p.len())
             && p.get(36..40) == Some(b"acsp")
@@ -428,7 +428,7 @@ impl Dots {
     }
 }
 
-fn png(dots: &Dots) -> Vec<u8> {
+pub(crate) fn png(dots: &Dots) -> Vec<u8> {
     let row = dots.width * dots.size;
     let mut raw = Vec::with_capacity((row + 1) * dots.height);
     let above_first = vec![0; row];

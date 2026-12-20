@@ -543,16 +543,12 @@ fn merge_fields_are_found_in_any_spelling() {
     ] {
         assert_eq!(texts(&fill(&merge(code_), data)), ["Ulm"], "{code_}");
     }
-    let refused = |code_: &str| {
-        try_edit(
-            &merge(code_),
-            r#""data": {"Ort": "Ulm"}, "changes": [{"fill": true}]"#,
-        )
-        .expect_err(code_)
-    };
-    // Both ways to write it are told the same.
-    assert_eq!(
-        refused(r" MERGEFIELD Ort \*Upper "),
-        refused(r" MERGEFIELD Ort \* Upper ")
-    );
+    // Both ways to write it are the same.
+    for code_ in [r" MERGEFIELD Ort \*Upper ", r" MERGEFIELD Ort \* Upper "] {
+        assert_eq!(
+            texts(&fill(&merge(code_), r#"{"Ort": "Ulm"}"#)),
+            ["ULM"],
+            "{code_}"
+        );
+    }
 }

@@ -226,6 +226,22 @@ impl Pattern {
     }
 }
 
+/// The numbers alone, as Word takes them over into a caption: without the text
+/// before the first and behind the last.
+impl Pattern {
+    pub fn bare(&self, numbers: &[u32]) -> String {
+        let mut out = String::new();
+        for (l, n) in numbers.iter().enumerate() {
+            let (prefix, counter) = self.piece(l);
+            if l > 0 {
+                out.push_str(prefix);
+            }
+            out.push_str(&counter.format(*n));
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

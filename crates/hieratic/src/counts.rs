@@ -222,6 +222,13 @@ impl<'l> Counting<'l> {
 
     /// Counts the next paragraph and gives the number it shows.
     pub fn next(&mut self, p: &Element) -> Option<String> {
+        self.whole_and_bare(p).map(|(whole, _)| whole)
+    }
+
+    /// Counts the next paragraph. Gives the number it shows, and the same
+    /// without the text before the first and behind the last number in it,
+    /// as Word takes it over into captions.
+    pub fn whole_and_bare(&mut self, p: &Element) -> Option<(String, String)> {
         let (id, list, depth) = self.lists.place(p)?;
         let own = list.levels[depth].as_ref()?;
         let counts = self.counts.entry(&list.definition).or_default();
@@ -246,6 +253,7 @@ impl<'l> Counting<'l> {
         }
         own.counter?;
         let mut out = String::new();
+        let (mut first, mut last) = (None, 0);
         let mut chars = own.text.chars();
         while let Some(c) = chars.next() {
             if c != '%' {
@@ -259,10 +267,13 @@ impl<'l> Counting<'l> {
             } else {
                 of.counter?
             };
+            first.get_or_insert(out.len());
             out.push_str(&counter.format((*counts.get(i)?)?));
+            last = out.len();
         }
+        let bare = out[first.unwrap_or(0)..last].to_owned();
         let out = out.trim().to_owned();
-        (!out.is_empty()).then_some(out)
+        (!out.is_empty()).then_some((out, bare))
     }
 }
 

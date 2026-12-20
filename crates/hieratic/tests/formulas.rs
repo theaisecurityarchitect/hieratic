@@ -281,10 +281,6 @@ fn what_cannot_be_is_said_where_it_stands() {
             "counting sign",
         ),
         (
-            r#"{"type": "equation", "tex": "x", "alt": "x"}"#,
-            "takes no description",
-        ),
-        (
             r#"{"type": "equation", "tex": "x", "supplement": " "}"#,
             "is empty",
         ),

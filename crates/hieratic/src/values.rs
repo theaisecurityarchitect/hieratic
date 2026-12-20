@@ -447,6 +447,104 @@ impl<T: Decode + Clone + Default> Decode for Sides<T> {
     }
 }
 
+/// A value for each corner.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Corners<T> {
+    pub top_left: T,
+    pub top_right: T,
+    pub bottom_right: T,
+    pub bottom_left: T,
+}
+
+impl<T> Corners<T> {
+    /// Applies a function to every corner.
+    pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> Corners<U> {
+        Corners {
+            top_left: f(self.top_left),
+            top_right: f(self.top_right),
+            bottom_right: f(self.bottom_right),
+            bottom_left: f(self.bottom_left),
+        }
+    }
+}
+
+/// The keys of corners, the general ones first: one named later wins.
+const CORNER_KEYS: &[&str] = &[
+    "rest",
+    "top",
+    "bottom",
+    "left",
+    "right",
+    "top_left",
+    "top_right",
+    "bottom_right",
+    "bottom_left",
+];
+
+impl<T: Decode + Clone + Default> Decode for Corners<T> {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let same = |x: T| Self {
+            top_left: x.clone(),
+            top_right: x.clone(),
+            bottom_right: x.clone(),
+            bottom_left: x,
+        };
+        let Value::Object(map) = v else {
+            return T::decode(v, cx).map(same);
+        };
+        for key in map.keys() {
+            if !CORNER_KEYS.contains(&key.replace('-', "_").as_str()) {
+                cx.key(key, |cx| {
+                    cx.error(
+                        format!("unknown corner \"{}\"", shorten(key)),
+                        suggest(key, CORNER_KEYS),
+                    );
+                });
+            }
+        }
+        let mut out = Self::default();
+        for key in CORNER_KEYS {
+            let dashed = key.replace('_', "-");
+            let Some((key, value)) = map
+                .get_key_value(*key)
+                .or_else(|| map.get_key_value(&dashed))
+            else {
+                continue;
+            };
+            let Some(x) = cx.key(key, |cx| T::decode(value, cx)) else {
+                continue;
+            };
+            let place = key.replace('-', "_");
+            let all = place == "rest";
+            if all || matches!(place.as_str(), "top" | "left" | "top_left") {
+                out.top_left = x.clone();
+            }
+            if all || matches!(place.as_str(), "top" | "right" | "top_right") {
+                out.top_right = x.clone();
+            }
+            if all || matches!(place.as_str(), "bottom" | "right" | "bottom_right") {
+                out.bottom_right = x.clone();
+            }
+            if all || matches!(place.as_str(), "bottom" | "left" | "bottom_left") {
+                out.bottom_left = x;
+            }
+        }
+        Some(out)
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        let one = T::schema(defs);
+        let keys: serde_json::Map<String, Value> = CORNER_KEYS
+            .iter()
+            .map(|k| ((*k).to_owned(), one.clone()))
+            .collect();
+        json!({
+            "description": "One value for all four corners, or an object with top_left, top_right, bottom_right, bottom_left, top, bottom, left, right and rest.",
+            "anyOf": [one, { "type": "object", "properties": keys, "additionalProperties": false }]
+        })
+    }
+}
+
 keyword! {
     /// The pattern of a line.
     pub enum Dash {

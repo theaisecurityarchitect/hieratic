@@ -109,6 +109,8 @@ pub struct Cx {
     pub comments: usize,
     /// The sequences the figures of the document are counted in.
     pub figure_kinds: std::collections::BTreeSet<String>,
+    /// The labels whose number alone is referred to.
+    pub number_refs: std::collections::BTreeSet<String>,
     /// The lists of figures: where each stands and the kind it names.
     pub figure_lists: Vec<(String, String)>,
     /// Where an index stands.
@@ -176,6 +178,8 @@ pub struct Pictures {
     pub mended: Vec<Problem>,
     /// The bitmaps of the SVG pictures, for older programs.
     pub(crate) bitmaps: crate::bitmap::Bitmaps,
+    /// The pictures whose dots stay square.
+    pub(crate) pixels: crate::pixels::Pixels,
 }
 
 impl Cx {
@@ -207,6 +211,7 @@ impl Cx {
             refs: Vec::new(),
             in_figure: false,
             figure_kinds: std::collections::BTreeSet::new(),
+            number_refs: std::collections::BTreeSet::new(),
             in_comment: false,
             in_tracked: None,
             comments: 0,
