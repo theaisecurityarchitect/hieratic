@@ -116,6 +116,8 @@ enum Kind {
     Holder,
     /// The start or the end of a bookmark or a comment.
     Mark,
+    /// A part of a field that goes on in other paragraphs. It stays.
+    Torn,
 }
 
 /// The smallest piece of a line.
@@ -554,7 +556,7 @@ impl<'a> Pen<'a> {
             old[head..old.len() - tail]
                 .iter()
                 .map(|n| Cow::Borrowed(*n)),
-        )?;
+        );
         // The marks of bookmarks and comments stand where the new text has
         // them; what goes keeps its side of them.
         let mut marks = BTreeMap::new();
@@ -567,8 +569,8 @@ impl<'a> Pen<'a> {
             marks.extend(t.mark().map(|key| (key, seen)));
             false
         });
-        let now = tokens(middle.into_iter().map(Cow::Owned))?;
-        let pairs = self.pairs(&was, &now);
+        let now = tokens(middle.into_iter().map(Cow::Owned));
+        let pairs = self.pairs_around(&was, &now)?;
 
         let mut out = vec![(Way::Same, new)];
         let (mut same, mut lost, mut added) = (Vec::new(), Vec::new(), Vec::new());
@@ -638,7 +640,44 @@ impl<'a> Pen<'a> {
         out.push((Way::New, join(new)));
     }
 
-    /// Which pieces of the new line are which of the old one.
+    /// Which pieces of the new line are which of the old one, between the
+    /// parts of fields that go on in other paragraphs: each of those is in
+    /// both lines.
+    fn pairs_around(
+        &mut self,
+        old: &[Token],
+        new: &[Token],
+    ) -> Result<BTreeMap<usize, usize>, Trouble> {
+        let torn = |list: &[Token]| -> Vec<usize> {
+            let all = list.iter().enumerate();
+            all.filter(|(_, t)| t.kind == Kind::Torn)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let (was, now) = (torn(old), torn(new));
+        if was.len() != now.len()
+            || was
+                .iter()
+                .zip(&now)
+                .any(|(a, b)| old[*a].key != new[*b].key)
+        {
+            return Err(torn_apart());
+        }
+        let mut out = BTreeMap::new();
+        let (mut a, mut b) = (0, 0);
+        let ends = was.iter().zip(&now).map(|(a, b)| (*a, *b));
+        for (to_a, to_b) in ends.chain([(old.len(), new.len())]) {
+            let inner = self.pairs(&old[a..to_a], &new[b..to_b]);
+            out.extend(inner.into_iter().map(|(j, i)| (j + b, i + a)));
+            if to_a < old.len() && to_b < new.len() {
+                out.insert(to_b, to_a);
+            }
+            (a, b) = (to_a + 1, to_b + 1);
+        }
+        Ok(out)
+    }
+
+    /// The same for lines without such parts.
     fn pairs(&mut self, old: &[Token], new: &[Token]) -> BTreeMap<usize, usize> {
         let places: Vec<usize> = (0..new.len())
             .filter(|i| new[*i].kind != Kind::Mark)
@@ -1185,8 +1224,21 @@ fn around_fields(old: &[&Node], new: &[Node], head: usize, tail: usize) -> (usiz
 }
 
 /// Takes a line apart into words and what stands between them.
-fn tokens<'n>(nodes: impl Iterator<Item = Cow<'n, Node>>) -> Result<Vec<Token<'n>>, Trouble> {
-    let mut out = Vec::new();
+///
+/// A field that goes over several paragraphs has only a part of it in a line:
+/// its beginning with its code, or its end. Each of these is one piece that
+/// has to stay, and what the field shows is text like any other.
+fn tokens<'n>(nodes: impl Iterator<Item = Cow<'n, Node>>) -> Vec<Token<'n>> {
+    let nodes: Vec<Cow<'n, Node>> = nodes.collect();
+    let torn = torn_signs(nodes.iter().filter_map(|n| el(n)));
+    let mut sign = 0usize;
+    let mut torn_next = || {
+        sign += 1;
+        torn.contains(&(sign - 1))
+    };
+    let mut out: Vec<Token<'n>> = Vec::new();
+    // Whether the code of a torn field is read.
+    let mut code = false;
     // The pieces of a field that has not ended yet, and how many began.
     let mut field: Vec<Cow<Node>> = Vec::new();
     let mut open = 0usize;
@@ -1214,24 +1266,28 @@ fn tokens<'n>(nodes: impl Iterator<Item = Cow<'n, Node>>) -> Result<Vec<Token<'n
             size,
         }
     };
-    let torn = || {
-        Trouble::hint(
-            "a change reaches into a field that goes over several paragraphs, which cannot be shown as tracked",
-            "leave \"track_changes\" out, or change the place in Word",
-        )
-    };
     for node in nodes {
         let Node::Element(e) = &*node else { continue };
         if e.name != "w:r" {
             let was = open;
+            let mut part = code;
             for sign in field_signs(e) {
                 match sign.attr("w:fldCharType") {
+                    _ if torn_next() => {
+                        part = true;
+                        code = sign.attr("w:fldCharType") == Some("begin");
+                    }
                     Some("begin") => open += 1,
-                    Some("end") => open = open.checked_sub(1).ok_or_else(torn)?,
+                    Some("end") => open = open.saturating_sub(1),
                     _ => {}
                 }
             }
-            if was > 0 || open > 0 {
+            if part {
+                field.push(node);
+                let mut token = whole(std::mem::take(&mut field), None);
+                token.kind = Kind::Torn;
+                out.push(token);
+            } else if was > 0 || open > 0 {
                 field.push(node);
                 if open == 0 {
                     out.push(whole(std::mem::take(&mut field), None));
@@ -1267,21 +1323,31 @@ fn tokens<'n>(nodes: impl Iterator<Item = Cow<'n, Node>>) -> Result<Vec<Token<'n
             }))
         };
         for inner in e.elements() {
+            let part = inner.name == "w:fldChar" && torn_next();
             match (inner.name.as_str(), inner.attr("w:fldCharType")) {
                 ("w:rPr" | "w:lastRenderedPageBreak", _) => {}
+                (_, kind) if part || code && open == 0 => {
+                    if part {
+                        code = kind == Some("begin");
+                    }
+                    let mut token = whole(vec![run(Node::Element(inner.clone()))], None);
+                    token.kind = Kind::Torn;
+                    out.push(token);
+                }
                 ("w:fldChar", Some("begin")) => {
                     open += 1;
                     field.push(run(Node::Element(inner.clone())));
                 }
                 ("w:fldChar", kind) => {
-                    if open == 0 {
-                        return Err(torn());
-                    }
                     field.push(run(Node::Element(inner.clone())));
                     if kind == Some("end") {
-                        open -= 1;
+                        open = open.saturating_sub(1);
                         if open == 0 {
-                            out.push(whole(std::mem::take(&mut field), None));
+                            let mut token = whole(std::mem::take(&mut field), None);
+                            if code {
+                                token.kind = Kind::Torn;
+                            }
+                            out.push(token);
                         }
                     }
                 }
@@ -1315,10 +1381,45 @@ fn tokens<'n>(nodes: impl Iterator<Item = Cow<'n, Node>>) -> Result<Vec<Token<'n
             }
         }
     }
-    if open > 0 {
-        return Err(torn());
+    out
+}
+
+/// The signs of fields, by their order in a line, that have no partner in
+/// it: beginnings without an end, ends without a beginning, and what divides
+/// their code from what they show.
+fn torn_signs<'e>(nodes: impl Iterator<Item = &'e Element>) -> BTreeSet<usize> {
+    let mut torn = BTreeSet::new();
+    let mut open: Vec<(usize, Option<usize>)> = Vec::new();
+    let signs = nodes.flat_map(field_signs);
+    for (i, sign) in signs.enumerate() {
+        match sign.attr("w:fldCharType") {
+            Some("begin") => open.push((i, None)),
+            Some("end") => {
+                if open.pop().is_none() {
+                    torn.insert(i);
+                }
+            }
+            _ => match open.last_mut() {
+                Some((_, divided)) => *divided = Some(i),
+                None => {
+                    torn.insert(i);
+                }
+            },
+        }
     }
-    Ok(out)
+    for (begin, divided) in open {
+        torn.insert(begin);
+        torn.extend(divided);
+    }
+    torn
+}
+
+/// What a change does that would take out a part of a field.
+fn torn_apart() -> Trouble {
+    Trouble::hint(
+        "a change takes out a part of a field that goes over several paragraphs",
+        "take out all of its paragraphs, or only change what it shows",
+    )
 }
 
 /// The words of a text, with every sign that is no letter or digit and all

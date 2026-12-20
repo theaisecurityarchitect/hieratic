@@ -2275,8 +2275,10 @@ Some things are not shown as tracked:
 A field that Word stores in one piece is written as a full one when it is
 marked, which shows and does the same.
 
-A field that goes on from one paragraph into the next cannot be taken out
-as a tracked change.
+A field that goes over several paragraphs, such as a table of contents that
+was written by hand, is taken out by taking out all of its blocks; the same is
+true of a bookmark or a comment that goes over several. What such a field shows
+can be changed like any other text.
 
 A row whose cells start a join downwards and that is taken out leaves a copy of
 their text in the row below, as without tracking. Bookmarks, comments and the

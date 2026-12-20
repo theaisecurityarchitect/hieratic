@@ -129,7 +129,7 @@ Changing a file
 - [x] New content with a table of contents, an index, sections, citations, bound controls, fields of properties, and references to bookmarks of the file
 - [x] Notes and comments in parts that repeat; placeholders in comments; charts of their own in repeated parts; bookmarks in text boxes
 - [x] Mail merge: address blocks, greeting lines, fields inside `IF`, formulas, the looks of numbers and dates, and a file written once for each entry of a list (letters, labels)
-- [ ] Fields over several paragraphs taken out as a tracked change
+- [x] Fields over several paragraphs changed and taken out as a tracked change
 
 Words of Medu
 - [ ] `above` and `below` for `terms`, `gap`, `above`, `below` and `outlined` for `figure`, `supplement` for `ref`, `radius` and `outset` for `block`, `alt` and `within` for formulas, `scaling` for pictures, the paper colour by section

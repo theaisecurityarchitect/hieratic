@@ -9,7 +9,7 @@
 //! attribute whose name cannot stand in XML. The marks are taken out
 //! again before the file is written.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
@@ -1188,7 +1188,7 @@ fn behind(list: &[Node], at: usize, number: usize) -> usize {
 pub(crate) struct Places {
     /// How many blocks and tables each part had that was numbered, by its
     /// place among the parts.
-    counts: std::collections::BTreeMap<usize, (usize, usize)>,
+    counts: BTreeMap<usize, (usize, usize)>,
     /// Those of the part that is being changed.
     blocks: usize,
     tables: usize,
@@ -1196,6 +1196,12 @@ pub(crate) struct Places {
     nodes: usize,
     /// How many bytes of text may still be written.
     bytes: usize,
+    /// The blocks that are taken out together with all that begins or ends
+    /// in them, by their part and number, and whether no field goes on
+    /// around them.
+    together: BTreeMap<(usize, usize), bool>,
+    /// The part that is being changed.
+    part: usize,
     /// Whether a block was taken out.
     removed: bool,
     /// When the work must be done.
@@ -1218,11 +1224,13 @@ pub(crate) struct Places {
 impl Places {
     pub fn new(nodes: usize, bytes: usize, deadline: Option<std::time::Instant>) -> Self {
         Self {
-            counts: std::collections::BTreeMap::new(),
+            counts: BTreeMap::new(),
             blocks: 0,
             tables: 0,
             nodes,
             bytes,
+            together: BTreeMap::new(),
+            part: 0,
             removed: false,
             deadline,
             pieces: Vec::new(),
@@ -1264,6 +1272,53 @@ impl Places {
                 crate::imagery::mark(&mut story.root);
                 crate::charting::mark(&mut story.root);
                 story.touched = true;
+            }
+        }
+        self.group(stories, steps);
+    }
+
+    /// Finds the blocks that stand behind one another and are all taken
+    /// out: what one of them holds a part of may go with the others.
+    fn group(&mut self, stories: &[Story], steps: &[(Step, String)]) {
+        let mut going: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        for (step, _) in steps {
+            let (at, step) = match step {
+                Step::In(part, step) => (part.find(stories).ok(), &**step),
+                step => (Some(0), step),
+            };
+            if let (Some(at), Step::RemoveBlock { block }) = (at, step) {
+                going.entry(at).or_default().insert(*block);
+            }
+        }
+        for (at, going) in going {
+            let Some(story) = stories.get(at) else {
+                continue;
+            };
+            let mut found: Vec<(usize, &Element)> = Vec::new();
+            let mut stack = vec![&story.root];
+            while let Some(e) = stack.pop() {
+                let block = e.attr(BLOCK).and_then(|n| n.parse().ok());
+                if let Some(n) = block.filter(|n| going.contains(n)) {
+                    found.push((n, e));
+                } else {
+                    stack.extend(e.elements());
+                }
+            }
+            found.sort_by_key(|(n, _)| *n);
+            for group in found.chunk_by(|a, b| a.0 + 1 == b.0) {
+                let all = Element {
+                    children: group
+                        .iter()
+                        .map(|(_, e)| Node::Element((*e).clone()))
+                        .collect(),
+                    ..Element::default()
+                };
+                if group.len() > 1 && held_by_others(&all).is_none() {
+                    let first = group[0].1.attr(FIELD);
+                    let free = first.is_none_or(|sides| !sides.contains('s'));
+                    self.together
+                        .extend(group.iter().map(|(n, _)| ((at, *n), free)));
+                }
             }
         }
     }
@@ -1458,6 +1513,7 @@ impl Places {
         part: Option<usize>,
     ) -> Result<(), Trouble> {
         let at_story = part.unwrap_or(0);
+        self.part = at_story;
         (self.blocks, self.tables) = self.counts.get(&at_story).copied().unwrap_or_default();
         self.holder = match stories.get(at_story).map(|s| story_kind(&s.root)) {
             Some("header") => "header",
@@ -2070,10 +2126,12 @@ impl Places {
                 "give it an empty text instead: {\"block\": …, \"text\": \"\"}",
             ));
         }
-        if let Some(what) = held_by_others(e) {
+        let together = self.together.get(&(self.part, block)).copied();
+        let alone = replaced || together.is_none();
+        if let Some(what) = held_by_others(e).filter(|_| alone) {
             return Err(Trouble::hint(
                 format!("block {block} holds {what} that goes on outside it"),
-                "give it an empty text instead, or take it out in Word",
+                "take out all the blocks it goes over as well, give this one an empty text instead, or take it out in Word",
             ));
         }
         // Two tables with nothing between them become one.
@@ -2096,7 +2154,9 @@ impl Places {
         if let (Some(table), Some(left)) = (e.attr(TABLE).map(str::to_owned), el_mut(&mut left)) {
             set_attr(left, TABLE, table);
         }
-        if let (Some(sides), Some(left)) = (e.attr(FIELD).map(str::to_owned), el_mut(&mut left)) {
+        if together != Some(true)
+            && let (Some(sides), Some(left)) = (e.attr(FIELD).map(str::to_owned), el_mut(&mut left))
+        {
             set_attr(left, FIELD, sides);
         }
         list[i] = left;
@@ -3666,12 +3726,12 @@ pub(crate) fn story_kind(root: &Element) -> &'static str {
 }
 
 /// The blocks of a part with the way to each, for what stands in them.
-fn block_ways(root: &Element) -> std::collections::BTreeMap<Vec<usize>, usize> {
+fn block_ways(root: &Element) -> BTreeMap<Vec<usize>, usize> {
     fn walk(
         e: &Element,
         path: &mut Vec<usize>,
         number: &mut usize,
-        out: &mut std::collections::BTreeMap<Vec<usize>, usize>,
+        out: &mut BTreeMap<Vec<usize>, usize>,
     ) {
         for (i, child) in e.children.iter().enumerate() {
             let Some(child) = el(child) else { continue };
@@ -3685,7 +3745,7 @@ fn block_ways(root: &Element) -> std::collections::BTreeMap<Vec<usize>, usize> {
             path.pop();
         }
     }
-    let mut out = std::collections::BTreeMap::new();
+    let mut out = BTreeMap::new();
     if blocks_of(root).is_some() {
         walk(root, &mut Vec::new(), &mut 0, &mut out);
     }
@@ -3718,7 +3778,7 @@ pub(crate) struct Section<'a> {
     /// What says how its pages look.
     pub element: &'a Element,
     /// Whether it is a footer, the kind of pages and the relationship.
-    pub margins: std::collections::BTreeMap<(bool, &'a str), &'a str>,
+    pub margins: BTreeMap<(bool, &'a str), &'a str>,
 }
 
 pub(crate) fn sections(document: &Element) -> Vec<Section<'_>> {
@@ -3762,10 +3822,10 @@ pub(crate) fn sections(document: &Element) -> Vec<Section<'_>> {
 /// the file tells even pages from odd ones.
 pub(crate) fn shown_on(
     document: &Element,
-    parts: &std::collections::BTreeMap<String, String>,
+    parts: &BTreeMap<String, String>,
     even: bool,
-) -> std::collections::BTreeMap<String, Vec<String>> {
-    let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = Default::default();
     for (i, section) in sections(document).iter().enumerate() {
         let first = section
             .element
@@ -3791,7 +3851,7 @@ pub(crate) fn shown_on(
 
 fn describe_blocks(
     e: &Element,
-    styles: &std::collections::BTreeMap<String, String>,
+    styles: &BTreeMap<String, String>,
     block: &mut usize,
     table: &mut usize,
     blocks: &mut Vec<Value>,
@@ -3853,9 +3913,9 @@ fn describe_blocks(
 
 /// For the place of each start of a bookmark in a list the place of its
 /// end behind it, if the end is in the same list.
-fn bookmark_ends(list: &[Node]) -> std::collections::BTreeMap<usize, usize> {
-    let mut out = std::collections::BTreeMap::new();
-    let mut next = std::collections::BTreeMap::new();
+fn bookmark_ends(list: &[Node]) -> BTreeMap<usize, usize> {
+    let mut out = BTreeMap::new();
+    let mut next = BTreeMap::new();
     for (i, node) in list.iter().enumerate().rev() {
         let Some(e) = el(node) else { continue };
         let id = e.attr("w:id").unwrap_or_default();
@@ -3880,8 +3940,8 @@ pub(crate) fn describe<'t>(
     stories: &[Story],
     part: &dyn Fn(&str, &str) -> Option<Element>,
     drawn: impl Iterator<Item = &'t String>,
-    styles: &std::collections::BTreeMap<String, String>,
-    pages: &std::collections::BTreeMap<String, Vec<String>>,
+    styles: &BTreeMap<String, String>,
+    pages: &BTreeMap<String, Vec<String>>,
     deadline: Option<std::time::Instant>,
 ) -> Option<Value> {
     let mut seen = 0usize;
@@ -3891,7 +3951,7 @@ pub(crate) fn describe<'t>(
     let mut bookmarks = Vec::new();
     let mut controls = Vec::new();
     let mut placeholders: Vec<String> = Vec::new();
-    let mut parts = std::collections::BTreeMap::new();
+    let mut parts = BTreeMap::new();
     let (mut headers, mut footers) = (Vec::new(), Vec::new());
     let mut images = Vec::new();
     let mut charts = Vec::new();
