@@ -256,7 +256,7 @@ code blocks.
 | `content` | The blocks inside. |
 | `width` | A length or a share of the width available; all of it by default. |
 | `height` | The least height, a length. With `"clip": true` it is exact, and what does not fit is cut off. The distance to the content is part of it. Without a `height`, `clip` changes nothing. |
-| `fill`, `stroke`, `inset` | The background, the lines (one for all sides, or one for each) and the distance to the content. |
+| `fill`, `stroke`, `inset` | The background (a colour or any [fill](#fills)), the lines (one for all sides, or one for each) and the distance to the content. |
 | `radius` | How round the corners are, at the outer edge of the lines: one length, or an object with `top_left`, `top_right`, `bottom_right`, `bottom_left`, `top`, `bottom`, `left`, `right` and `rest`. |
 | `outset` | How far background and lines reach beyond the place of the box, while its content stays where it is. |
 | `align` | Where the box stands, and how its content is aligned. |
@@ -748,18 +748,48 @@ A share as `height` goes with a drawing that floats and has `"y_from"`
 `"page"` or `"margin"`: with `"width": "100%"`, `"height": "100%"` and both
 measured from the page, a shape covers the paper.
 
-A fill as an object is one of these:
+<a id="fills"></a>A fill as an object is one of these:
 
 ```json
 { "gradient": "linear", "stops": ["white", { "color": "accent1", "at": "70%" }], "angle": 90 }
-{ "gradient": "radial", "stops": ["white", "red"] }
-{ "pattern": "stripes", "color": "navy", "background": "white" }
+{ "gradient": "radial", "stops": ["white", "red"], "focus": ["35%", "35%"] }
+{ "gradient": "conic", "stops": ["red", "yellow", "red"] }
+{ "pattern": "stripes", "color": "navy", "background": "white", "gap": "3mm", "angle": 45 }
+{ "tile": [{ "type": "paragraph", "text": "DRAFT" }], "gap": "4mm" }
 { "image": "server-room.jpg", "fit": "cover" }
 ```
 
-Patterns are `"stripes"`, `"grid"`, `"dots"` and `"checks"`; Word gives them
-their size. A picture covers the shape, or is distorted with
-`"fit": "stretch"`; it cannot be an SVG.
+| Property of a gradient | Meaning |
+| --- | --- |
+| `stops` | The colours, each alone or as an object with `color` and the place `at`. |
+| `angle` | The direction of a linear gradient, or where a conic one begins. |
+| `center`, `radius` | The middle of a radial or conic gradient and how far a radial one reaches, as shares of the shape. |
+| `focus`, `focus_radius` | Where a radial gradient begins. |
+| `space` | The colour space the colours are mixed in, such as `"oklab"`, `"oklch"`, `"hsl"` or `"linear-rgb"`. |
+| `steps` | A number of even colours in place of a smooth change. |
+| `repeat`, `mirror` | How often it is repeated, and whether every second time backwards. |
+
+Patterns are `"stripes"`, `"grid"`, `"dots"` and `"checks"`. With only a
+`color` and a `background` Word draws them in a size of its own; with a `gap`,
+`thickness` or `angle` they look as asked. A `tile` is content that is
+repeated over the whole shape, with a `gap` between and an `angle`; it takes
+the same drawings and texts as a shape. A picture covers the shape, or is
+distorted with `"fit": "stretch"`; it cannot be an SVG.
+
+Word has linear and radial gradients from the middle and a few small patterns.
+Everything else is drawn here, as a picture in the size of the shape. Where
+Word takes only one colour (cells of a table, the shade behind a paragraph,
+lines of boxes), the middle colour is used, and a warning says so. LibreOffice
+shows gradients in lines and letters in one colour.
+
+A `stroke` as an object takes `thickness`, `paint` (a colour, or for lines that
+are drawn a gradient), `dash`, `cap` (`"butt"`, `"round"`, `"square"`), `join`
+(`"miter"`, `"round"`, `"bevel"`) and `miter_limit`. A `dash` is `"solid"`,
+`"dotted"`, `"dashed"`, `"dash-dotted"`, each of the last three also with
+`densely-` or `loosely-` before it, or a list of lengths, in which `"dot"` is
+as long as the line is thick: `{"array": ["6pt", "2pt", "dot", "2pt"],
+"phase": "3pt"}`. This holds for drawings, dividers and inline boxes; borders
+of tables and paragraphs take the kinds Word has.
 
 The `path` of a `curve` is a text in the notation of SVG paths
 (`"M 0 0 L 100 50 Z"`), or a list of steps: `{"move": [x, y]}`,
@@ -1453,6 +1483,34 @@ in every copy. The data stand in `customXml/item2.xml`, in the namespace
 `value`. In [new content](#new-content) for an existing file the controls share
 the data the file has.
 
+**Forms in the words of Medu.** A `field` with a `kind`, or with another
+property of a form, is filled in by the reader as well:
+
+```json
+["Name: ", {"type": "field", "name": "name", "description": "Your full name", "width": "6cm"}],
+[{"type": "field", "name": "news", "kind": "checkbox", "checked": true}, " Send me news"],
+[{"type": "field", "name": "land", "kind": "choice", "options": ["Germany", "France"], "value": "France"}],
+[{"type": "field", "name": "signature", "kind": "signature"}]
+```
+
+| Property | Meaning |
+| --- | --- |
+| `name` | What the field is called. Fields of text and lists of the same name show the same value. |
+| `kind` | `"text"` (the default), `"checkbox"`, `"radio"`, `"choice"`, `"list"` or `"signature"`. |
+| `description` | What to fill in: shown above the field, and in it while it is empty. |
+| `value`, `checked` | What it holds at first. The `value` of a radio button says what it stands for. |
+| `options`, `editable` | What there is to choose from, and whether one can write something else. |
+| `lines` | More than one lets the reader begin new lines. |
+| `read_only` | The field is there to be read. |
+| `width`, `height` | The width of an empty field of text, `"1fr"` for the rest of the line; both for a signature, which is a line to sign on by hand. |
+| `fill`, `stroke` | The colour behind the field and the line around it. |
+
+It also takes the [text properties](#text-properties). Word does not watch over
+`required`, `max_length`, `comb` and `password`, does not let go of the other
+radio buttons of a name when one is chosen, and has no list that stays open;
+each is said as a warning. `{"type": "field", "name": "date"}` without any of
+these properties is a [field of Word](#fields).
+
 ### References
 
 ```json
@@ -1583,7 +1641,7 @@ first page of the document alone.
 | `numbering`, `number_start`, `number_align` | How pages are numbered (`"1"`, `"i"`, `"I"`, `"a"`, `"A"` and other [counting signs](#numbering-patterns)) and from which number. Without a footer, the page gets one with the page number. A pattern such as `"- 1 -"` sets texts around it there, and `"1 / 1"` adds the number of all pages. |
 | `line_numbers` | `true`, or an object with `every`, `start`, `distance` `restart` (`"page"`, `"section"`, `"never"`) or `count` (`"page"`, `"document"`), and `style` with text properties for the numbers of the whole document. Word writes them as 1, 2, 3 before the text. |
 | `stroke` | A border around the page. |
-| `fill` | The colour of the paper. Word shows that of the document on screen; it prints it, and puts it into a PDF, only when "Print background colors and images" is switched on in Word. A section can have another colour: that one is a sheet drawn behind its pages, which is always printed. |
+| `fill` | The colour of the paper, or any [fill](#fills); one that is more than a colour is a sheet drawn behind the pages. Word shows that of the document on screen; it prints it, and puts it into a PDF, only when "Print background colors and images" is switched on in Word. A section can have another colour: that one is a sheet drawn behind its pages, which is always printed. |
 | `watermark` | What lies behind the text of every page, see below. `false` in a section takes it away there. |
 | `background` | What is drawn behind every page, see [Backgrounds](#backgrounds). An empty array in a section takes it away there. |
 | `valign` | Where the text stands between top and bottom: `"top"`, `"middle"`, `"bottom"`. |

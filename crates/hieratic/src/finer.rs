@@ -204,9 +204,34 @@ impl From<Color> for Ink {
     }
 }
 
+/// Colours that Word can hold in letters: where colours between others were
+/// written out for an even change, some are left out again.
+fn few(mut all: Vec<(f64, Color)>) -> Vec<(f64, Color)> {
+    while all.len() > MOST {
+        // The colour that is missed least: between two others, and nearest
+        // to them.
+        let inner = (1..all.len() - 1).filter(|i| {
+            let (a, b, c) = (all[i - 1].0, all[*i].0, all[i + 1].0);
+            b > a && c > b
+        });
+        let Some(i) = inner.min_by(|i, j| {
+            let room = |i: usize| all[i + 1].0 - all[i - 1].0;
+            room(*i).total_cmp(&room(*j))
+        }) else {
+            break;
+        };
+        all.remove(i);
+    }
+    all
+}
+
 impl Decode for Ink {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         if !v.is_object() {
+            return Color::decode(v, cx).map(Self::from);
+        }
+        if v.get("pattern").is_some() || v.get("tile").is_some() {
+            // Word has no patterns in letters; one colour is taken.
             return Color::decode(v, cx).map(Self::from);
         }
         if v.get("gradient").is_none() {
@@ -220,7 +245,29 @@ impl Decode for Ink {
         let Fill::Gradient(gradient) = Fill::decode(v, cx)? else {
             return None;
         };
-        if gradient.stops.len() > MOST {
+        if gradient.gradient == GradientKind::Conic || !gradient.is_usual() {
+            cx.warn(
+                "Word draws gradients in letters along a line or from the middle",
+                None,
+            );
+        }
+        let placed = if gradient.mixes() || gradient.repeat > 1 {
+            if gradient.mixes()
+                && gradient
+                    .stops
+                    .iter()
+                    .any(|s| !matches!(s.color, Color::Rgb(..)))
+            {
+                cx.error_hint(
+                    "\"steps\" and \"space\" in letters need colours that do not follow the theme",
+                    "write the colours as \"#rrggbb\"",
+                );
+            }
+            few(gradient.colors(&Theme::default()))
+        } else {
+            gradient.places()
+        };
+        if placed.len() > MOST {
             cx.key("stops", |cx| {
                 cx.error(format!("text takes at most {MOST} colours"), None);
             });
@@ -228,7 +275,6 @@ impl Decode for Ink {
         if cx.problem_count() > before {
             return None;
         }
-        let placed = gradient.places();
         let mut stops = [(Color::Auto, 0); MOST];
         for (to, (at, color)) in stops.iter_mut().zip(&placed) {
             *to = (*color, (at * 100.0).round().clamp(0.0, 100.0) as u8);
@@ -363,7 +409,7 @@ impl Decode for Underline {
                 Stroke::Line(line) => {
                     let thick = line.thickness.is_some_and(|t| t.0.0 >= 1.25);
                     Self {
-                        kind: Some(match (line.dash, thick) {
+                        kind: Some(match (line.dash.plain(), thick) {
                             (Dash::Solid, false) => "single",
                             (Dash::Solid, true) | (Dash::Thick, _) => "thick",
                             (Dash::Dotted, false) => "dotted",
@@ -375,6 +421,8 @@ impl Decode for Underline {
                             (Dash::Double | Dash::Triple, _) => "double",
                             (Dash::Wavy, false) => "wave",
                             (Dash::Wavy, true) => "wavyHeavy",
+                            // Said plainly, the other ones are among these.
+                            (_, _) => "single",
                         }),
                         color: line.paint,
                     }
@@ -576,7 +624,7 @@ pub(crate) fn write(x: &mut Xml, p: &TextProps, theme: &Theme) {
             x.open("w14:solidFill", &[]);
             color(x, line.paint.unwrap_or_default());
             x.close("w14:solidFill");
-            let dash = match line.dash {
+            let dash = match line.dash.plain() {
                 Dash::Dotted => "sysDot",
                 Dash::Dashed => "dash",
                 Dash::DashDotted => "dashDot",

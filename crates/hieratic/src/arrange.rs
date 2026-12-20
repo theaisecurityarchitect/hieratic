@@ -340,6 +340,44 @@ fn is_zero(v: &Value) -> bool {
 /// lowest row Word knows.
 const LEAST_CORNER: f64 = 1.0;
 
+/// Whether a fill is more than one colour, which only a drawing can have.
+pub(crate) fn is_blend(v: &Value) -> bool {
+    let keys = ["gradient", "pattern", "tile", "image"];
+    v.as_object()
+        .is_some_and(|m| keys.iter().any(|k| m.contains_key(*k)))
+}
+
+/// Reads a `block` with a gradient, a pattern, a tile or a picture behind
+/// its content: a shape that is as high as it needs to be, and in it a box
+/// without background and lines.
+pub(crate) fn blended(map: &Map<String, Value>, cx: &mut Cx) -> Option<crate::model::Block> {
+    const OUTER: [&str; 8] = [
+        "fill", "stroke", "radius", "width", "height", "align", "above", "below",
+    ];
+    let (mut outer, mut inner) = (Map::new(), Map::new());
+    for (key, v) in map {
+        let is_outer = OUTER.contains(&key.replace('-', "_").as_str());
+        if is_outer {
+            outer.insert(key.clone(), v.clone());
+        }
+        if !is_outer || key == "align" {
+            inner.insert(key.clone(), v.clone());
+        }
+    }
+    let (mut shape, par) = crate::shape::decode_shape("rect", &outer, cx, true)?;
+    let around = std::mem::replace(&mut cx.in_shape, true);
+    let table = boxed(&inner, cx);
+    cx.in_shape = around;
+    crate::shape::no_words_in_note("block", cx);
+    shape.spec.content = Content(vec![crate::model::Block::Table(Box::new(table))]);
+    shape.spec.inset = Some(Sides::default());
+    Some(crate::model::Block::Par(crate::model::Par {
+        text: crate::model::Inline(vec![crate::model::Inl::Shape(Box::new(shape))]),
+        par,
+        ..crate::model::Par::default()
+    }))
+}
+
 /// Reads a `block`.
 pub fn boxed(map: &Map<String, Value>, cx: &mut Cx) -> Table {
     let b: Boxed = in_cell(cx, |cx| decode_map(map, cx, &["type"]));

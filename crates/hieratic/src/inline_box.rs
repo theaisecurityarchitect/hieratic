@@ -70,8 +70,9 @@ pub(crate) fn decode(map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
     let before = cx.problem_count();
     let around = std::mem::replace(&mut cx.in_group, 0);
     cx.in_shape = true;
-    let mut b: InlineBox = decode_map(map, cx, &["type"]);
+    let mut b: InlineBox = decode_map(map, cx, &["type", "stroke"]);
     cx.in_shape = false;
+    b.stroke = crate::values::drawn(map, cx);
     cx.in_group = around;
     let empty = b.content.0.is_empty();
     let strokes = b.stroke.clone().unwrap_or_default();
@@ -202,7 +203,7 @@ fn fault(cx: &mut Cx, key: &str, what: &str, hint: &str) {
 fn rest_of_line(line: Option<Line>, mut props: TextProps) -> Inl {
     let leader = match &line {
         None => Leader::None,
-        Some(l) => match l.dash {
+        Some(l) => match l.dash.plain() {
             Dash::Dotted => Leader::Dots,
             Dash::Dashed | Dash::DashDotted => Leader::Dashes,
             _ => Leader::Line,

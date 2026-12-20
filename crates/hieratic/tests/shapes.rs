@@ -437,7 +437,7 @@ fn what_makes_no_sense_is_refused() {
         ),
         (
             r#"{"type": "rect", "fill": {"color": "red"}}"#,
-            "a gradient, a pattern or a picture",
+            "a gradient, a pattern, a picture or a tile",
         ),
         (
             r#"{"type": "rect", "fill": {"image": "gone.png"}}"#,

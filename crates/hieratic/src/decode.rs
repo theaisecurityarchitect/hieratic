@@ -77,6 +77,8 @@ pub struct Cx {
     pub quoting: crate::quoting::Quoting,
     /// Whether the text of a shape is being read.
     pub in_shape: bool,
+    /// Whether the line that is read belongs to a drawing.
+    pub drawn: bool,
     /// Whether new content for an existing file is being read.
     pub in_change: bool,
     /// Whether that content goes into a header or a footer.
@@ -220,6 +222,7 @@ impl Cx {
             in_cell: false,
             quoting: crate::quoting::Quoting::default(),
             in_shape: false,
+            drawn: false,
             in_change: false,
             in_margin: false,
             in_group: 0,

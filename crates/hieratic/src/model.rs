@@ -11,6 +11,7 @@ use crate::decode::{
 };
 use crate::finer::{Highlight, Ink, Strike, Underline};
 use crate::math::json::Part;
+use crate::shape::Fill;
 use crate::values::{
     Color, Dir, HAlign, Length, LineSpacing, Sides, Size, Stroke, THEME_COLORS, VAlign, Weight,
     Width,
@@ -1066,6 +1067,23 @@ keyword! {
         Date = "date",
         /// A box that is ticked or not.
         Checkbox = "checkbox" | "check",
+        /// A round button that is marked or not. Word lets go of no other.
+        Radio = "radio",
+    }
+}
+
+impl ControlKind {
+    /// Whether it is ticked or not, and holds nothing else.
+    pub fn is_tick(self) -> bool {
+        matches!(self, Self::Checkbox | Self::Radio)
+    }
+
+    /// The signs of a control that is ticked and of one that is not.
+    pub fn signs(self) -> [char; 2] {
+        match self {
+            Self::Radio => ['\u{25CF}', '\u{25CB}'],
+            _ => ['\u{2612}', '\u{2610}'],
+        }
     }
 }
 
@@ -1113,7 +1131,11 @@ impl Decode for Choice {
                         value: value.unwrap_or_else(|| text.clone()),
                         text,
                     },
-                    (None, _) => {
+                    (None, Some(value)) => Self {
+                        text: value.clone(),
+                        value,
+                    },
+                    (None, None) => {
                         cx.error("a choice needs a \"text\"", None);
                         return None;
                     }
@@ -1175,7 +1197,7 @@ object! {
     /// A place the reader fills in. Word calls it a content control. It
     /// stays usable when the document is protected with "forms".
     pub struct Control {
-        /// What it takes: "text" (the default), "choice", "combo", "date" or "checkbox".
+        /// What it takes: "text" (the default), "choice", "combo", "date", "checkbox" or "radio" (a round checkbox).
         pub kind: ControlKind,
         /// A name shown above the control while it is filled in.
         pub title: Option<String>,
@@ -1298,7 +1320,10 @@ impl Control {
             return same.shown(lang);
         }
         match self.kind {
-            ControlKind::Checkbox => if self.checked { "\u{2612}" } else { "\u{2610}" }.to_owned(),
+            ControlKind::Checkbox | ControlKind::Radio => {
+                let [on, off] = self.kind.signs();
+                if self.checked { on } else { off }.to_string()
+            }
             ControlKind::Date => self
                 .date()
                 .and_then(|d| {
@@ -1334,7 +1359,9 @@ impl Control {
         let value = self.value.as_ref().filter(|v| !v.is_empty());
         let value = value.map(|v| v.replace("\r\n", "\n").replace('\r', "\n"));
         match self.kind {
-            ControlKind::Checkbox => (self.checked.then(|| "true".to_owned()), Takes::Tick),
+            ControlKind::Checkbox | ControlKind::Radio => {
+                (self.checked.then(|| "true".to_owned()), Takes::Tick)
+            }
             ControlKind::Date => (
                 self.date().map(|d| d.chars().take(10).collect()),
                 Takes::Date,
@@ -1348,12 +1375,30 @@ impl Control {
     /// The control with the value of the data it is bound to.
     pub fn with_value(&self, value: Option<&str>) -> Self {
         Self {
-            checked: self.kind == ControlKind::Checkbox && value == Some("true"),
-            value: value
-                .filter(|_| self.kind != ControlKind::Checkbox)
-                .map(str::to_owned),
+            checked: self.kind.is_tick() && value == Some("true"),
+            value: value.filter(|_| !self.kind.is_tick()).map(str::to_owned),
             ..self.clone()
         }
+    }
+
+    /// Checks a control that was read from `map`, and makes its value known.
+    pub(crate) fn finish(self, map: &Map<String, Value>, cx: &mut Cx) -> Option<Inl> {
+        let given = map
+            .get("options")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        if !self.check(cx, given) {
+            return None;
+        }
+        if let Some(bind) = &self.bind {
+            let (mut value, takes) = self.takes();
+            // No tick is a value as well, if it was asked for.
+            if takes == crate::control::Takes::Tick && map.contains_key("checked") {
+                value = Some(self.checked.to_string());
+            }
+            cx.binds.control(bind, value, takes);
+        }
+        Some(Inl::Control(Box::new(self)))
     }
 
     /// `given` says that choices were written, even if none of them
@@ -1370,7 +1415,14 @@ impl Control {
             ("tag", &self.tag, 64),
             ("placeholder", &self.placeholder, 255),
         ] {
-            if text.as_ref().is_some_and(|t| !one_line(t, most)) {
+            // Room to write in is made of wide spaces.
+            let room = |t: &str| {
+                key == "placeholder" && t.chars().all(|c| matches!(c, '\u{2002}' | '\u{A0}'))
+            };
+            if text
+                .as_ref()
+                .is_some_and(|t| !one_line(t, most) && (t.is_empty() || !room(t)))
+            {
                 wrong(
                     cx,
                     key,
@@ -1426,7 +1478,7 @@ impl Control {
                 .chars()
                 .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'));
             match self.kind {
-                K::Checkbox => wrong(
+                K::Checkbox | K::Radio => wrong(
                     cx,
                     "value",
                     "a check box has no value".into(),
@@ -1464,7 +1516,7 @@ impl Control {
                 _ => {}
             }
         }
-        if self.checked && self.kind != K::Checkbox {
+        if self.checked && !self.kind.is_tick() {
             wrong(
                 cx,
                 "checked",
@@ -1480,7 +1532,7 @@ impl Control {
                 None,
             );
         }
-        if self.kind == K::Checkbox && self.placeholder.is_some() {
+        if self.kind.is_tick() && self.placeholder.is_some() {
             wrong(
                 cx,
                 "placeholder",
@@ -2361,7 +2413,10 @@ pub(crate) fn decode_image(
     cx: &mut Cx,
     block: bool,
 ) -> Option<(Picture, ParProps)> {
-    let image: Image = decode_map(map, cx, &["type"]);
+    let mut image: Image = decode_map(map, cx, &["type", "stroke"]);
+    if let Some(stroke) = crate::values::drawn(map, cx) {
+        image.stroke = stroke;
+    }
     if !count_picture(cx) {
         return None;
     }
@@ -3137,6 +3192,7 @@ fn decode_inline_tag(tag: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option
             let n: PageNo = decode_map(map, cx, &["type"]);
             Some(Inl::PageCount(n.read(true, cx)))
         }
+        "field" if crate::forms::is_form(map) => crate::forms::decode(map, cx),
         "field" => {
             if map.get("property").is_some_and(|v| !v.is_string()) {
                 cx.key("property", |cx| {
@@ -3269,22 +3325,7 @@ fn decode_inline_tag(tag: &str, map: &Map<String, Value>, cx: &mut Cx) -> Option
         }
         "control" => {
             let control: Control = decode_map(map, cx, &["type"]);
-            let given = map
-                .get("options")
-                .and_then(Value::as_array)
-                .is_some_and(|a| !a.is_empty());
-            if !control.check(cx, given) {
-                return None;
-            }
-            if let Some(bind) = &control.bind {
-                let (mut value, takes) = control.takes();
-                // No tick is a value as well, if it was asked for.
-                if takes == crate::control::Takes::Tick && map.contains_key("checked") {
-                    value = Some(control.checked.to_string());
-                }
-                cx.binds.control(bind, value, takes);
-            }
-            Some(Inl::Control(Box::new(control)))
+            control.finish(map, cx)
         }
         "footnote" | "endnote" => {
             let note = decode_note(map, cx)?;
@@ -3445,7 +3486,10 @@ impl Decode for Inline {
                     "link" => Link::schema(defs),
                     "repeat" => crate::arrange::Repeat::schema(defs),
                     "footnote" | "endnote" => Note::schema(defs),
-                    "field" => Field::schema(defs),
+                    "field" => {
+                        let own = [Field::schema(defs), crate::forms::FormField::schema(defs)];
+                        json!({ "anyOf": own })
+                    }
                     "running_heading" => RunningHeading::schema(defs),
                     "page_number" | "page_count" => PageNo::schema(defs),
                     "quote" => crate::quoting::InlineQuote::schema(defs),
@@ -5926,7 +5970,7 @@ object! {
         /// A border around the page.
         pub stroke: Option<Sides<Stroke>>,
         /// The colour of the paper. That of the document is shown by Word on screen and printed only if told to; that of a section is drawn behind its pages and always printed.
-        pub fill: Option<Color>,
+        pub fill: Option<Fill>,
         /// What lies behind the text of every page: a text such as "DRAFT", an object with "text" or "src", or false for none.
         pub watermark: Option<Watermark>,
         /// What is drawn behind every page, the whole paper at hand: shapes, pictures and groups, placed with "x" and "y" from the top left corner of the paper, and text. An empty array removes it.
@@ -6442,6 +6486,9 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             no_drop_cap(&e.items, cx);
             Block::Enum(e)
         }
+        "block" if map.get("fill").is_some_and(crate::arrange::is_blend) => {
+            crate::arrange::blended(map, cx)?
+        }
         "block" => Block::Table(Box::new(crate::arrange::boxed(map, cx))),
         "pad" => Block::Table(Box::new(crate::arrange::pad(map, cx))),
         "stack" => Block::Table(Box::new(crate::arrange::stack(map, cx)?)),
@@ -6612,7 +6659,26 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
             c.check(cx);
             Block::Code(c)
         }
-        "divider" => Block::Divider(decode_map(map, cx, skip)),
+        "divider" => {
+            let mut d: Divider = decode_map(map, cx, &["type", "stroke"]);
+            if let Some(stroke) = crate::values::drawn(map, cx) {
+                d.stroke = stroke;
+            }
+            match &d.stroke {
+                // What borders do not have is drawn.
+                Stroke::Line(line) if line.is_fine() && !in_margin(cx) => {
+                    let mut drawn = map.clone();
+                    drawn.insert("length".into(), "100%".into());
+                    let (shape, par) = crate::shape::decode_shape("line", &drawn, cx, true)?;
+                    Block::Par(Par {
+                        text: Inline(vec![Inl::Shape(Box::new(shape))]),
+                        par,
+                        ..Par::default()
+                    })
+                }
+                _ => Block::Divider(d),
+            }
+        }
         "space" => Block::Space(decode_map(map, cx, skip)),
         "figure" => {
             if cx.in_figure {
@@ -6702,19 +6768,35 @@ fn decode_block_object(map: &Map<String, Value>, cx: &mut Cx) -> Option<Block> {
 impl PageSetup {
     /// Whether something stands behind the text that hangs on the header: a
     /// watermark, a background or a colour other than that of the `document`.
-    pub(crate) fn has_behind(&self, document: Option<Color>) -> bool {
+    pub(crate) fn has_behind(&self, document: Option<&Fill>) -> bool {
         matches!(&self.watermark, Some(w) if *w != Watermark::None)
             || self.background.as_ref().is_some_and(|b| !b.0.0.is_empty())
             || self.own_fill(document).is_some()
     }
 
-    /// The colour of its pages, if it is not that of the `document`.
-    pub(crate) fn own_fill(&self, document: Option<Color>) -> Option<Color> {
-        let plain = |c: Option<Color>| c.filter(|c| *c != Color::Auto);
-        if self.fill.is_none() || plain(self.fill) == plain(document) {
+    /// The colour of the paper itself, if it has one.
+    pub(crate) fn paper_color(&self) -> Option<Color> {
+        match self.fill {
+            Some(Fill::Color(c)) if c != Color::Auto => Some(c),
+            _ => None,
+        }
+    }
+
+    /// What its pages are filled with, if it is not that of the `document`.
+    pub(crate) fn own_fill(&self, document: Option<&Fill>) -> Option<Fill> {
+        let plain = |f: Option<&Fill>| {
+            f.filter(|f| !matches!(f, Fill::None | Fill::Color(Color::Auto)))
+                .cloned()
+        };
+        // What is more than a colour is drawn; the paper itself has only one.
+        let is_drawn = |f: &Fill| !matches!(f, Fill::None | Fill::Color(_));
+        if let Some(fill) = self.fill.as_ref().filter(|f| is_drawn(f)) {
+            return Some(fill.clone());
+        }
+        if self.fill.is_none() || plain(self.fill.as_ref()) == plain(document) {
             return None;
         }
-        Some(plain(self.fill).unwrap_or(Color::hex(0x00FF_FFFF)))
+        Some(plain(self.fill.as_ref()).unwrap_or(Fill::Color(Color::hex(0x00FF_FFFF))))
     }
 
     /// Checks the setup of a section that goes into an existing file.

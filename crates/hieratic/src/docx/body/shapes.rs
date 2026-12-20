@@ -10,9 +10,9 @@ use super::{
 };
 use crate::curve::{self, PathItem, Point};
 use crate::glue::Hold;
-use crate::model::{Block, Floating, TextProps, Wrap};
+use crate::model::{Block, Floating, TextProps, Theme, Wrap};
 use crate::shape::{self, Fill, FillFit, Form, Group, Part, Room, Shape, Tip};
-use crate::values::{Color, Dash, HAlign, Line, VAlign};
+use crate::values::{Color, Dash, HAlign, Line, LineCap, LineJoin, VAlign};
 use crate::xml::Xml;
 
 /// The namespace of shapes.
@@ -77,8 +77,87 @@ fn shared(x: &mut Xml, write: impl FnOnce(&mut XmlWriter)) {
     x.raw(&w.finish());
 }
 
+/// Writes dashes of these lengths. Word counts them in thicknesses of the
+/// line and begins with the first, so the pattern is turned to where it is to
+/// begin.
+fn own_dash(x: &mut Xml, lengths: &[Option<f64>], phase: f64, thick: f64) {
+    let mut all: Vec<f64> = lengths.iter().map(|l| l.unwrap_or(thick)).collect();
+    if all.len() % 2 == 1 {
+        all.extend_from_within(..);
+    }
+    let whole: f64 = all.iter().sum();
+    if whole <= 0.0 {
+        return;
+    }
+    let mut left = phase.rem_euclid(whole);
+    // The first pieces go to the end, the one that is cut in two parts.
+    let mut pairs: Vec<(f64, f64)> = Vec::new();
+    let mut moved: Vec<(f64, f64)> = Vec::new();
+    for pair in all.as_chunks::<2>().0 {
+        let (dash, gap) = (pair[0], pair[1]);
+        if left <= 0.0 {
+            pairs.push((dash, gap));
+        } else if left < dash {
+            pairs.push((dash - left, gap));
+            moved.push((left, 0.0));
+        } else if left < dash + gap {
+            pairs.push((0.0, dash + gap - left));
+            moved.push((dash, left - dash));
+        } else {
+            moved.push((dash, gap));
+        }
+        left = (left - dash - gap).max(0.0);
+    }
+    pairs.extend(moved);
+    x.open("a:custDash", &[]);
+    for (dash, gap) in pairs {
+        let share = |v: f64| ((v / thick * 100_000.0).round().min(1.0e9) as i64).to_string();
+        x.empty("a:ds", &[("d", &share(dash)), ("sp", &share(gap))]);
+    }
+    x.close("a:custDash");
+}
+
+/// A gradient or a pattern as Word draws it.
+fn native(fill: &Fill, shows: f64, theme: &Theme) -> dml::Fill {
+    match fill {
+        Fill::None | Fill::Picture(..) | Fill::Tile(_) => dml::Fill::None,
+        Fill::Color(c) => dml::Fill::Solid(ink(*c, WHITE, shows)),
+        Fill::Gradient(g) => {
+            let stops = match g.gradient {
+                shape::GradientKind::Radial => g.to_corners(theme),
+                _ => g.colors(theme),
+            };
+            dml::Fill::Gradient(dml::Gradient {
+                stops: stops
+                    .into_iter()
+                    .map(|(at, c)| ((at * 100_000.0).round() as u32, ink(c, WHITE, shows)))
+                    .collect(),
+                kind: match g.gradient {
+                    shape::GradientKind::Radial => dml::GradientKind::Radial,
+                    _ => dml::GradientKind::Linear(turn_of(Some(g.angle)) as i32),
+                },
+            })
+        }
+        Fill::Pattern(p) => dml::Fill::Pattern(
+            match p.pattern {
+                shape::PatternKind::Stripes => match p.angle.rem_euclid(180.0) {
+                    a if a < 22.5 || a > 157.5 => "ltHorz",
+                    a if a < 67.5 => "wdDnDiag",
+                    a if a < 112.5 => "ltVert",
+                    _ => "wdUpDiag",
+                },
+                shape::PatternKind::Grid => "lgGrid",
+                shape::PatternKind::Dots => "pct20",
+                shape::PatternKind::Checks => "lgCheck",
+            },
+            ink(p.color, Color::BLACK, shows),
+            ink(p.background.unwrap_or(WHITE), WHITE, shows),
+        ),
+    }
+}
+
 /// Writes the line of something drawn.
-pub(super) fn outline(x: &mut Xml, line: Option<&Line>, shows: f64, tips: [Tip; 2]) {
+pub(super) fn outline(x: &mut Xml, line: Option<&Line>, shows: f64, tips: [Tip; 2], theme: &Theme) {
     let Some(l) = line else {
         x.open("a:ln", &[]).empty("a:noFill", &[]).close("a:ln");
         return;
@@ -88,25 +167,59 @@ pub(super) fn outline(x: &mut Xml, line: Option<&Line>, shows: f64, tips: [Tip; 
     if l.dash == Dash::Thick && l.thickness.is_none() {
         width = 2.25;
     }
+    let thick = width;
     let width = emu(width).to_string();
     let mut attrs = vec![("w", width.as_str())];
+    match l.cap {
+        Some(LineCap::Round) => attrs.push(("cap", "rnd")),
+        Some(LineCap::Square) => attrs.push(("cap", "sq")),
+        Some(LineCap::Butt) => attrs.push(("cap", "flat")),
+        None => {}
+    }
     match l.dash {
         Dash::Double => attrs.push(("cmpd", "dbl")),
         Dash::Triple => attrs.push(("cmpd", "tri")),
         _ => {}
     }
     x.open("a:ln", &attrs);
-    let color = ink(l.paint.unwrap_or(Color::Auto), Color::BLACK, shows);
-    shared(x, |w| color.write_solid(w));
-    let dash = match l.dash {
-        Dash::Dotted => Some("sysDot"),
-        Dash::Dashed => Some("dash"),
-        Dash::DashDotted => Some("dashDot"),
-        _ => None,
-    };
-    if let Some(dash) = dash {
-        x.empty("a:prstDash", &[("val", dash)]);
+    match &l.finest.blend {
+        Some(fill) => {
+            let drawn = native(fill, shows, theme);
+            shared(x, |w| drawn.write(w));
+        }
+        None => {
+            let color = ink(l.paint.unwrap_or(Color::Auto), Color::BLACK, shows);
+            shared(x, |w| color.write_solid(w));
+        }
     }
+    let lengths = if l.finest.lengths.is_empty() {
+        l.dash.lengths()
+    } else {
+        &l.finest.lengths
+    };
+    if lengths.is_empty() {
+        let dash = match l.dash {
+            Dash::Dotted => Some("sysDot"),
+            Dash::Dashed => Some("dash"),
+            Dash::DashDotted => Some("dashDot"),
+            _ => None,
+        };
+        if let Some(dash) = dash {
+            x.empty("a:prstDash", &[("val", dash)]);
+        }
+    } else {
+        own_dash(x, lengths, l.finest.phase, thick);
+    }
+    match l.join {
+        Some(LineJoin::Round) => x.empty("a:round", &[]),
+        Some(LineJoin::Bevel) => x.empty("a:bevel", &[]),
+        Some(LineJoin::Miter) => {
+            let limit = l.miter_limit.unwrap_or(4.0).clamp(1.0, 100.0);
+            let limit = ((limit * 100_000.0).round() as i64).to_string();
+            x.empty("a:miter", &[("lim", &limit)])
+        }
+        None => x,
+    };
     for (name, tip) in [("a:headEnd", tips[0]), ("a:tailEnd", tips[1])] {
         if let Some(kind) = tip.name() {
             x.empty(name, &[("type", kind), ("w", "med"), ("len", "med")]);
@@ -481,7 +594,8 @@ impl Body<'_> {
         let shows = spec.opacity.unwrap_or(1.0);
         self.fill(x, rels, spec.fill.as_ref(), shows, size);
         let line = s.line_around();
-        outline(x, line.as_ref(), shows, [spec.start.0, spec.end.0]);
+        let tips = [spec.start.0, spec.end.0];
+        outline(x, line.as_ref(), shows, tips, &self.doc.theme);
         if let Some(shape::Shadow(Some(shadow))) = &spec.shadow {
             let effects = dml::Effects {
                 shadow: Some(dml::Shadow {
@@ -576,32 +690,17 @@ impl Body<'_> {
         shows: f64,
         (w, h): (f64, f64),
     ) {
+        let made = fill.and_then(|f| self.painter.picture(f, (w, h), &self.doc.theme));
+        if let Some(made) = made {
+            let drawn = dml::Fill::Picture(dml::PictureFill {
+                rel_id: self.media(rels, &made, crate::picture::Format::Png),
+                alpha: (shows < 1.0).then(|| (shows * 100_000.0).round() as u32),
+                ..dml::PictureFill::default()
+            });
+            return shared(x, |w| drawn.write(w));
+        }
         let drawn = match fill {
-            None | Some(Fill::None) => dml::Fill::None,
-            Some(Fill::Color(c)) => dml::Fill::Solid(ink(*c, WHITE, shows)),
-            Some(Fill::Gradient(g)) => dml::Fill::Gradient(dml::Gradient {
-                stops: g
-                    .places()
-                    .into_iter()
-                    .map(|(at, c)| ((at * 100_000.0).round() as u32, ink(c, WHITE, shows)))
-                    .collect(),
-                kind: match g.gradient {
-                    shape::GradientKind::Linear => {
-                        dml::GradientKind::Linear(turn_of(Some(g.angle)) as i32)
-                    }
-                    shape::GradientKind::Radial => dml::GradientKind::Radial,
-                },
-            }),
-            Some(Fill::Pattern(p)) => dml::Fill::Pattern(
-                match p.pattern {
-                    shape::PatternKind::Stripes => "wdUpDiag",
-                    shape::PatternKind::Grid => "lgGrid",
-                    shape::PatternKind::Dots => "pct20",
-                    shape::PatternKind::Checks => "lgCheck",
-                },
-                ink(p.color, Color::BLACK, shows),
-                ink(p.background.unwrap_or(WHITE), WHITE, shows),
-            ),
+            None => dml::Fill::None,
             Some(Fill::Picture(data, info, fit)) => {
                 let part = self.media(rels, data, info.format);
                 let mut crop = [0; 4];
@@ -622,6 +721,7 @@ impl Body<'_> {
                     ..dml::PictureFill::default()
                 })
             }
+            Some(fill) => native(fill, shows, &self.doc.theme),
         };
         shared(x, |w| drawn.write(w));
     }
@@ -714,7 +814,8 @@ impl Body<'_> {
             (room.width, height),
             size.unwrap_or(11.0),
             font.as_deref().unwrap_or("Calibri"),
-            self.ground.or(self.doc.page.fill),
+            self.ground
+                .or_else(|| self.doc.page.fill.as_ref()?.one_color()),
         );
         if let Some(group) = group {
             self.group(x, rels, &group);

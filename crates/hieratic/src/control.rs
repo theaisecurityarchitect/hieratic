@@ -320,6 +320,21 @@ pub struct Bind {
     pub value: Arc<OnceLock<String>>,
 }
 
+impl Bind {
+    /// Whether a word can be a name of one level.
+    pub(crate) fn fits(name: &str) -> bool {
+        name.len() <= MAX_NAME
+            && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            // XML keeps these to itself.
+            && !name
+                .get(..3)
+                .is_some_and(|start| start.eq_ignore_ascii_case("xml"))
+    }
+}
+
 impl Decode for Bind {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         let Value::String(s) = v else {
@@ -327,17 +342,7 @@ impl Decode for Bind {
             return None;
         };
         let name: Vec<String> = s.split('.').map(str::to_owned).collect();
-        let fits = |n: &String| {
-            n.len() <= MAX_NAME
-                && n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-                && n.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-                // XML keeps these to itself.
-                && !n
-                    .get(..3)
-                    .is_some_and(|start| start.eq_ignore_ascii_case("xml"))
-        };
-        if name.len() > MAX_LEVELS || !name.iter().all(fits) {
+        if name.len() > MAX_LEVELS || !name.iter().all(|n| Self::fits(n)) {
             cx.error_hint(
                 format!("\"{}\" cannot name a value", crate::decode::shorten(s)),
                 "a name has up to 8 parts with points between them; a part begins with a letter from a to z and goes on with letters, digits, \"_\" and \"-\", and does not begin with \"xml\": \"customer.name\"",

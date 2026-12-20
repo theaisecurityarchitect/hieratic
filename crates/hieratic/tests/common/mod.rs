@@ -51,6 +51,7 @@ const ORDERS: &[(&str, &[&str])] = &[
             "a:solidFill",
             "a:gradFill",
             "a:prstDash",
+            "a:custDash",
             "a:round",
             "a:bevel",
             "a:miter",

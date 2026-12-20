@@ -283,6 +283,19 @@ impl Color {
 impl Decode for Color {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         let Value::String(s) = v else {
+            // Where Word has one colour only.
+            if let Value::Object(map) = v
+                && ["gradient", "pattern", "tile"]
+                    .iter()
+                    .any(|k| map.contains_key(*k))
+            {
+                let color = crate::shape::Fill::decode(v, cx)?.one_color();
+                cx.warn(
+                    "Word has one colour here; the middle one is taken",
+                    Some("shapes, a \"block\" and the page take gradients and patterns".into()),
+                );
+                return Some(color.unwrap_or(Self::Auto));
+            }
             cx.expected("a colour", v);
             return None;
         };
@@ -585,6 +598,42 @@ keyword! {
         Thick = "thick",
         /// A wave.
         Wavy = "wavy" | "wave",
+        /// Dots close to each other.
+        DenselyDotted = "densely_dotted",
+        /// Dots far from each other.
+        LooselyDotted = "loosely_dotted",
+        /// Dashes close to each other.
+        DenselyDashed = "densely_dashed",
+        /// Dashes far from each other.
+        LooselyDashed = "loosely_dashed",
+        /// Dashes and dots close to each other.
+        DenselyDashDotted = "densely_dash_dotted",
+        /// Dashes and dots far from each other.
+        LooselyDashDotted = "loosely_dash_dotted",
+    }
+}
+
+keyword! {
+    /// The shape of the ends of a line.
+    pub enum LineCap {
+        /// Cut off where the line ends.
+        Butt = "butt" | "flat",
+        /// Round.
+        Round = "round",
+        /// Half a thickness beyond the end.
+        Square = "square",
+    }
+}
+
+keyword! {
+    /// The shape of the corners of a line.
+    pub enum LineJoin {
+        /// Sharp.
+        Miter = "miter",
+        /// Round.
+        Round = "round",
+        /// Cut off.
+        Bevel = "bevel",
     }
 }
 
@@ -593,15 +642,72 @@ impl Dash {
     pub fn border(self) -> &'static str {
         match self {
             Self::Solid => "single",
-            Self::Dotted => "dotted",
-            Self::Dashed => "dashed",
-            Self::DashDotted => "dotDash",
+            Self::Dotted | Self::DenselyDotted | Self::LooselyDotted => "dotted",
+            Self::Dashed | Self::LooselyDashed => "dashed",
+            Self::DenselyDashed => "dashSmallGap",
+            Self::DashDotted | Self::DenselyDashDotted | Self::LooselyDashDotted => "dotDash",
             Self::Double => "double",
             Self::Triple => "triple",
             Self::Thick => "thick",
             Self::Wavy => "wave",
         }
     }
+
+    /// The same without saying how close its parts stand.
+    pub fn plain(self) -> Self {
+        match self {
+            Self::DenselyDotted | Self::LooselyDotted => Self::Dotted,
+            Self::DenselyDashed | Self::LooselyDashed => Self::Dashed,
+            Self::DenselyDashDotted | Self::LooselyDashDotted => Self::DashDotted,
+            other => other,
+        }
+    }
+
+    /// The lengths of its dashes and gaps in points, `None` for a dot, where
+    /// Office has no name for it.
+    pub fn lengths(self) -> &'static [Option<f64>] {
+        const DOT: Option<f64> = None;
+        match self {
+            Self::DenselyDotted => &[DOT, Some(1.0)],
+            Self::LooselyDotted => &[DOT, Some(4.0)],
+            Self::DenselyDashed => &[Some(3.0), Some(2.0)],
+            Self::LooselyDashed => &[Some(3.0), Some(6.0)],
+            Self::DenselyDashDotted => &[Some(3.0), Some(1.0), DOT, Some(1.0)],
+            Self::LooselyDashDotted => &[Some(3.0), Some(4.0), DOT, Some(4.0)],
+            _ => &[],
+        }
+    }
+}
+
+/// What a drawn line can have beyond a line around text.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Finest {
+    /// A gradient or a pattern in place of the colour.
+    pub blend: Option<Box<crate::shape::Fill>>,
+    /// The lengths of dashes and gaps in points; `None` is a dot, as long
+    /// as the line is thick.
+    pub lengths: Vec<Option<f64>>,
+    /// The point of the pattern where the line begins.
+    pub phase: f64,
+}
+
+impl Object for Finest {
+    const NAME: &'static str = "Finest";
+    fn field_names(_: &mut Vec<&'static str>) {}
+    fn set_field(&mut self, _: &str, _: &Value, _: &mut Cx) -> bool {
+        false
+    }
+    fn field_schemas(_: &mut Defs, _: &mut serde_json::Map<String, Value>) {}
+}
+
+/// Reads the `stroke` of something drawn, which can have more than the lines
+/// around text.
+pub(crate) fn drawn<T: Decode>(map: &serde_json::Map<String, Value>, cx: &mut Cx) -> Option<T> {
+    let v = map.get("stroke")?;
+    let around = std::mem::replace(&mut cx.drawn, true);
+    let out = cx.key("stroke", |cx| T::decode(v, cx));
+    cx.drawn = around;
+    out
 }
 
 object! {
@@ -613,6 +719,133 @@ object! {
         pub thickness: Option<Size>,
         /// The pattern.
         pub dash: Dash,
+        /// The shape of the ends of a drawn line: "butt", "round" or "square".
+        pub cap: Option<LineCap>,
+        /// The shape of the corners of a drawn line: "miter", "round" or "bevel".
+        pub join: Option<LineJoin>,
+        /// The limit for sharp corners, in thicknesses.
+        pub miter_limit: Option<f64>,
+    }
+    flatten(finest: Finest)
+}
+
+impl Line {
+    /// Whether only a drawing shows it as it is.
+    pub fn is_fine(&self) -> bool {
+        self.finest != Finest::default()
+            || !self.dash.lengths().is_empty()
+            || self.cap.is_some_and(|c| c != LineCap::Butt)
+    }
+
+    /// Reads what the simple properties cannot hold: the lengths of dashes,
+    /// and a gradient or a pattern for the colour.
+    fn fine(map: &mut serde_json::Map<String, Value>, cx: &mut Cx) -> Option<Finest> {
+        let mut out = Finest::default();
+        if map.get("paint").is_some_and(Value::is_object)
+            && let Some(v) = map.remove("paint")
+        {
+            let fill = cx.key("paint", |cx| crate::shape::Fill::decode(&v, cx))?;
+            if matches!(
+                fill,
+                crate::shape::Fill::Picture(..) | crate::shape::Fill::Tile(_)
+            ) {
+                cx.key("paint", |cx| {
+                    cx.error_hint(
+                        "a line has a colour, a gradient or a pattern",
+                        "put a picture into the \"fill\"",
+                    );
+                });
+                return None;
+            }
+            out.blend = Some(Box::new(fill));
+        }
+        let (array, phase) = match map.get("dash") {
+            Some(Value::Array(_)) => (map.remove("dash"), None),
+            Some(Value::Object(_)) => {
+                let Some(Value::Object(mut parts)) = map.remove("dash") else {
+                    return None;
+                };
+                let of = (parts.remove("array"), parts.remove("phase"));
+                if let Some(key) = parts.keys().next() {
+                    cx.key("dash", |cx| {
+                        cx.error_hint(
+                            format!("unknown property \"{}\" in a dash", shorten(key)),
+                            "write {\"array\": [\"6pt\", \"2pt\"], \"phase\": \"3pt\"}",
+                        );
+                    });
+                    return None;
+                }
+                of
+            }
+            _ => return Some(out),
+        };
+        cx.key("dash", |cx| {
+            match array {
+                Some(Value::Array(items)) => {
+                    if items.len() > 16 {
+                        cx.error("a dash pattern has at most 16 entries", None);
+                        return None;
+                    }
+                    for (i, item) in items.iter().enumerate() {
+                        out.lengths.push(if item.as_str() == Some("dot") {
+                            None
+                        } else {
+                            Some(cx.index(i, |cx| Size::decode(item, cx))?.0.0)
+                        });
+                    }
+                }
+                Some(name @ Value::String(_)) => {
+                    map.insert("dash".into(), name);
+                }
+                Some(other) => {
+                    cx.expected("a list of lengths", &other);
+                    return None;
+                }
+                None => {}
+            }
+            if let Some(v) = phase {
+                out.phase = cx.key("phase", |cx| Length::decode(&v, cx))?.0;
+            }
+            // A pattern without any length is a solid line.
+            let is_long = |l: &Option<f64>| l.is_none_or(|l| l > 0.0);
+            if !out.lengths.iter().any(is_long) {
+                out.lengths.clear();
+            }
+            Some(())
+        })?;
+        Some(out)
+    }
+}
+
+impl Line {
+    /// The line as the place can have it. Around text Word has borders, of
+    /// which the nearest is taken.
+    fn told(mut self, cx: &mut Cx) -> Self {
+        if cx.drawn || !(self.is_fine() || self.join.is_some()) {
+            return self;
+        }
+        cx.warn(
+            "Word draws lines around text in its own way; the nearest one is taken",
+            Some(
+                "gradients, lengths of dashes, caps and joins work for shapes and \"divider\""
+                    .into(),
+            ),
+        );
+        if let Some(fill) = &self.finest.blend {
+            self.paint = fill.one_color();
+        }
+        if !self.finest.lengths.is_empty() {
+            let dots = self.finest.lengths.iter().step_by(2);
+            let dots = dots.filter(|l| l.is_none()).count();
+            self.dash = match dots * 2 {
+                0 => Dash::Dashed,
+                n if n >= self.finest.lengths.len() => Dash::Dotted,
+                _ => Dash::DashDotted,
+            };
+        }
+        self.finest = Finest::default();
+        (self.cap, self.join, self.miter_limit) = (None, None, None);
+        self
     }
 }
 
@@ -672,7 +905,7 @@ impl Decode for Stroke {
                         line.paint = Some(Color::decode(&Value::String(word.into()), cx)?);
                     }
                 }
-                Some(Self::Line(line))
+                Some(Self::Line(line.told(cx)))
             }
             Value::Object(map) => {
                 let mut map = map.clone();
@@ -680,7 +913,12 @@ impl Decode for Stroke {
                 if let Some(c) = map.remove("color") {
                     map.entry("paint").or_insert(c);
                 }
-                Some(Self::Line(decode_map::<Line>(&map, cx, &[])))
+                let finest = Line::fine(&mut map, cx)?;
+                let line = Line {
+                    finest,
+                    ..decode_map::<Line>(&map, cx, &[])
+                };
+                Some(Self::Line(line.told(cx)))
             }
             Value::Array(_) => {
                 cx.expected("a line", v);

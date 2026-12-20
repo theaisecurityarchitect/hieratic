@@ -281,6 +281,17 @@
  "info": {"title": "Offer 12"},
  "content": [["Title: ", {"type": "field", "name": "title"}]]}
 
+# form
+{"hieratic": 1,
+ "content": [["Name: ", {"type": "field", "name": "name", "description": "Your name", "width": "6cm"}],
+   [{"type": "field", "name": "news", "kind": "checkbox"}, " Send me news"],
+   ["Plan: ", {"type": "field", "name": "plan", "kind": "choice", "options": ["Basic", "Full"]}]]}
+
+# gradient pattern tile fill
+{"hieratic": 1,
+ "content": [{"type": "rect", "width": "4cm", "height": "2cm", "fill": {"gradient": "linear", "stops": ["navy", "teal"], "angle": 90}},
+   {"type": "rect", "width": "4cm", "height": "2cm", "fill": {"pattern": "stripes", "color": "navy", "gap": "2mm", "angle": 45}}]}
+
 # running_heading
 {"hieratic": 1,
  "page": {"header": [[{"type": "running_heading", "level": 1}]]},

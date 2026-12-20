@@ -12,6 +12,7 @@ use crate::model::{
     Block, Content, Floating, Inl, LinkTo, ParProps, Picture, Place, Theme, XFrom, YFrom,
     decode_image, storable,
 };
+pub use crate::paint::{MixSpace, Share, SharePoint, Tile};
 use crate::values::{Color, HAlign, Length, Sides, Size, Stroke, VAlign, Width};
 use crate::{keyword, object};
 
@@ -109,6 +110,8 @@ keyword! {
         Linear = "linear",
         /// From the middle outwards.
         Radial = "radial",
+        /// Around a point.
+        Conic = "conic",
     }
 }
 
@@ -190,18 +193,36 @@ object! {
 object! {
     /// A fill that goes over from one colour to others.
     pub struct Gradient {
-        /// "linear" or "radial".
+        /// "linear", "radial" (from the middle outwards) or "conic" (around a point).
         pub gradient: GradientKind,
         /// 2 to 32 colours, each alone or as an object with "color" and "at".
         pub stops: Vec<Stop>,
-        /// The direction of a linear gradient in degrees: 0 to the right, 90 down.
+        /// The direction of a linear gradient in degrees, or where a conic one starts: 0 to the right, 90 down.
         pub angle: f64,
+        /// The middle of a radial or conic gradient, as shares of the width and the height.
+        pub center: SharePoint = SharePoint(0.5, 0.5),
+        /// The radius of a radial gradient, as a share of the width and the height.
+        pub radius: Share = Share(0.5),
+        /// The point a radial gradient starts from. By default its middle.
+        pub focus: Option<SharePoint>,
+        /// The radius a radial gradient starts with.
+        pub focus_radius: Share,
+        /// Where the colours are mixed: "oklab" (even to the eye), "oklch", "rgb", "linear_rgb" or "hsl". By default as Word does.
+        pub space: Option<MixSpace>,
+        /// The number of even bands the gradient is cut into, instead of a smooth change.
+        pub steps: Option<u32>,
+        /// How many times the gradient is repeated.
+        pub repeat: u32 = 1,
+        /// Whether every other repetition runs backwards.
+        pub mirror: bool,
+        /// What the gradient is fitted to: "self", the shape, or "page", which Word does not know.
+        pub relative: Option<PaintBase>,
     }
     required(gradient, stops)
 }
 
 object! {
-    /// A fill with a pattern. Word draws patterns with a fixed size.
+    /// A fill with a pattern. Word draws patterns with a fixed size; with "gap", "thickness" or "angle" it is drawn as a picture.
     pub struct Pattern {
         /// "stripes", "grid", "dots" or "checks".
         pub pattern: PatternKind,
@@ -209,8 +230,45 @@ object! {
         pub color: Color,
         /// The colour behind them, white by default.
         pub background: Option<Color>,
+        /// The distance from one line or dot to the next, or the side of a square. 6pt by default.
+        pub gap: Option<Size>,
+        /// The width of the lines or dots. 1pt by default.
+        pub thickness: Option<Size>,
+        /// How far the pattern is turned, in degrees. Stripes run from left to right at 0.
+        pub angle: f64,
+        /// What the pattern is fitted to: "self", the shape, or "page", which Word does not know.
+        pub relative: Option<PaintBase>,
     }
     required(pattern)
+}
+
+object! {
+    /// Content that is repeated over a shape, such as a word or a logo.
+    pub struct TileSpec {
+        /// What is repeated: text, pictures and shapes, as an array of blocks.
+        pub tile: Content,
+        /// The width of the content. By default it is as wide as it needs to be.
+        pub width: Option<Size>,
+        /// The height of the content. By default it is as high as it needs to be.
+        pub height: Option<Size>,
+        /// The space between repetitions.
+        pub gap: Size,
+        /// How far the whole is turned, in degrees.
+        pub angle: f64,
+        /// What the tiles are fitted to: "self", the shape, or "page", which Word does not know.
+        pub relative: Option<PaintBase>,
+    }
+    required(tile)
+}
+
+keyword! {
+    /// What a gradient or a pattern is fitted to.
+    pub enum PaintBase {
+        /// The shape.
+        Own = "self",
+        /// The page.
+        Page = "page",
+    }
 }
 
 object! {
@@ -237,6 +295,8 @@ pub enum Fill {
     Pattern(Pattern),
     /// A picture: its bytes, what was read from them, and how it fits.
     Picture(Arc<[u8]>, crate::picture::Info, FillFit),
+    /// Content that is repeated.
+    Tile(Box<Tile>),
 }
 
 impl Decode for Fill {
@@ -286,9 +346,51 @@ impl Decode for Fill {
                     );
                 });
             }
+            if cx.problem_count() == before {
+                g.check(cx);
+            }
+            own_place(g.relative, cx);
             Self::Gradient(g)
         } else if map.contains_key("pattern") {
-            Self::Pattern(decode_map(map, cx, &[]))
+            let p: Pattern = decode_map(map, cx, &[]);
+            let gap = p.gap.map_or(6.0, |g| g.0.0);
+            if !(1.0..=2000.0).contains(&gap) {
+                wrong(cx, "gap", "the gap has to be between 1pt and 2000pt", None);
+            }
+            let thick = p.thickness.map_or(1.0, |t| t.0.0);
+            if p.pattern != PatternKind::Checks && !(thick > 0.0 && thick <= gap) {
+                let message = "the thickness has to be above 0 and at most the gap";
+                wrong(cx, "thickness", message, None);
+            }
+            own_place(p.relative, cx);
+            Self::Pattern(p)
+        } else if map.contains_key("tile") {
+            // It is a picture of its own, not text in the shape.
+            let shape = std::mem::replace(&mut cx.in_shape, false);
+            let group = std::mem::replace(&mut cx.in_group, 0);
+            let t: TileSpec = decode_map(map, cx, &[]);
+            cx.in_shape = shape;
+            cx.in_group = group;
+            if cx.problem_count() == before {
+                cx.key("tile", |cx| crate::paint::check_tile(&t.tile, cx));
+            }
+            for (key, side, least) in [
+                ("width", t.width, 0.5),
+                ("height", t.height, 0.5),
+                ("gap", Some(t.gap), 0.0),
+            ] {
+                if side.is_some_and(|s| !(least..=2000.0).contains(&s.0.0)) {
+                    let message = format!("this has to be between {least}pt and 2000pt");
+                    wrong(cx, key, message, None);
+                }
+            }
+            own_place(t.relative, cx);
+            Self::Tile(Box::new(Tile {
+                content: t.tile,
+                size: (t.width.map(|w| w.0.0), t.height.map(|h| h.0.0)),
+                gap: t.gap.0.0,
+                angle: t.angle,
+            }))
         } else if map.contains_key("image") {
             let p: PictureFill = decode_map(map, cx, &[]);
             if cx.problem_count() > before {
@@ -306,8 +408,8 @@ impl Decode for Fill {
             Self::Picture(data, info, p.fit)
         } else {
             cx.error_hint(
-                "a fill as an object is a gradient, a pattern or a picture",
-                "write {\"gradient\": \"linear\", \"stops\": [\"white\", \"accent1\"]}, {\"pattern\": \"dots\", \"color\": \"gray\"} or {\"image\": \"name.png\"}",
+                "a fill as an object is a gradient, a pattern, a picture or a tile",
+                "write {\"gradient\": \"linear\", \"stops\": [\"white\", \"accent1\"]}, {\"pattern\": \"dots\", \"color\": \"gray\"}, {\"image\": \"name.png\"} or {\"tile\": [\"DRAFT\"], \"gap\": \"4mm\"}",
             );
             return None;
         };
@@ -320,15 +422,25 @@ impl Decode for Fill {
             Gradient::schema(defs),
             Pattern::schema(defs),
             PictureFill::schema(defs),
+            TileSpec::schema(defs),
             json!({ "type": "null" }),
             json!({ "const": false }),
         ];
         defs.named("Fill", |_| {
             json!({
-                "description": "What fills a shape: a colour, \"none\", a gradient, a pattern or a picture.",
+                "description": "What fills a shape: a colour, \"none\", a gradient, a pattern, a picture or a tile.",
                 "anyOf": options
             })
         })
+    }
+}
+
+/// Says that a fill is fitted to the shape, whatever was asked for.
+fn own_place(relative: Option<PaintBase>, cx: &mut Cx) {
+    if relative == Some(PaintBase::Page) {
+        cx.key("relative", |cx| {
+            cx.warn("Word fits every fill to its own shape", None);
+        });
     }
 }
 
@@ -960,8 +1072,11 @@ pub(crate) fn decode_shape(
     // it.
     let around = std::mem::replace(&mut cx.in_group, 0);
     cx.in_shape = true;
-    let spec: ShapeSpec = decode_map(map, cx, &["type"]);
+    let mut spec: ShapeSpec = decode_map(map, cx, &["type", "stroke"]);
     cx.in_shape = false;
+    if let Some(stroke) = crate::values::drawn(map, cx) {
+        spec.stroke = stroke;
+    }
     cx.in_group = around;
     let given = [
         spec.align.is_some(),
@@ -1690,7 +1805,7 @@ impl Shape {
             }
         };
         let behind = match self.spec.fill.as_ref()? {
-            Fill::None | Fill::Picture(..) => return None,
+            Fill::None | Fill::Picture(..) | Fill::Tile(_) => return None,
             Fill::Color(c) => light(*c),
             Fill::Gradient(g) => {
                 g.stops.iter().map(|s| light(s.color)).sum::<f64>() / g.stops.len().max(1) as f64

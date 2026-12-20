@@ -93,10 +93,9 @@ fn colours_go_over_into_each_other_in_letters() {
         ["\"red\""; 11].join(",")
     );
     assert!(problems(&many)[0].contains("at most 10"));
-    assert!(
-        problems(r#"{"hieratic": 1, "color": {"pattern": "dots"}, "content": []}"#)[0]
-            .contains("a gradient")
-    );
+    // Letters have one colour where Word has nothing finer.
+    let found = warnings(r#""color": {"pattern": "dots", "color": "navy"}"#);
+    assert!(found.iter().any(|w| w.contains("colour")), "{found:?}");
 }
 
 #[test]

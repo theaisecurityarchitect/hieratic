@@ -379,6 +379,8 @@ pub struct CommentOut {
 
 /// Writes the content of one document.
 pub struct Body<'a> {
+    /// Draws the fills that Word does not know.
+    painter: crate::paint::Painter,
     /// The comments, in the order of their numbers.
     pub comments: Vec<CommentOut>,
     /// The footnotes.
@@ -1024,6 +1026,7 @@ impl<'a> Body<'a> {
             .filter(|style| lists.numbers(style))
             .collect();
         Self {
+            painter: crate::paint::Painter::default(),
             lead: false,
             was: None,
             hints: Vec::new(),
@@ -1080,7 +1083,7 @@ impl<'a> Body<'a> {
             of_template: OfTemplate::default(),
             marked: std::iter::once(&doc.page)
                 .chain(doc.sections().into_iter().map(|s| &s.page))
-                .any(|p| p.has_behind(doc.page.fill)),
+                .any(|p| p.has_behind(doc.page.fill.as_ref())),
             media: Vec::new(),
             charts: Vec::new(),
             in_extra: false,
@@ -1403,7 +1406,7 @@ impl<'a> Body<'a> {
     /// Writes what lies behind the page, at the head of its header.
     fn background(&mut self, x: &mut Xml, rels: &mut Rels, setup: &PageSetup) {
         let in_file = !self.doc.derived.pieces.is_empty();
-        let of_document = self.doc.page.fill.filter(|_| !in_file);
+        let of_document = self.doc.page.fill.as_ref().filter(|_| !in_file);
         let paper = setup.own_fill(of_document).map(|fill| paper(fill, setup));
         let section = std::mem::replace(&mut self.section, section_room(setup));
         let cx = BlockCx {
@@ -3361,7 +3364,7 @@ impl<'a> Body<'a> {
         let theme = &self.doc.theme;
         let mut props = base.merged(&c.props);
         let (hint, hint_name) = match c.kind {
-            K::Checkbox => (String::new(), None),
+            K::Checkbox | K::Radio => (String::new(), None),
             kind => self.hint(
                 c.placeholder.as_deref(),
                 props.lang.as_ref().map(|l| l.0.as_str()),
@@ -3372,7 +3375,7 @@ impl<'a> Body<'a> {
                 },
             ),
         };
-        if c.kind == K::Checkbox {
+        if c.kind.is_tick() {
             // The font that has the boxes.
             props.font = Some(crate::model::FontName("MS Gothic".into()));
         }
@@ -3408,7 +3411,7 @@ impl<'a> Body<'a> {
                 hint: hint_name.as_deref(),
                 bind: stored.as_ref().map(|(path, _)| path.as_str()),
                 parts: false,
-                tick: c.kind == K::Checkbox,
+                tick: c.kind.is_tick(),
                 looks: &c.looks,
             },
             theme,
@@ -3453,7 +3456,8 @@ impl<'a> Body<'a> {
                 x.val("w:calendar", "gregorian");
                 x.close("w:date");
             }
-            K::Checkbox => {
+            K::Checkbox | K::Radio => {
+                let signs = c.kind.signs().map(|s| format!("{:04X}", u32::from(s)));
                 x.open("w14:checkbox", &[]);
                 x.empty(
                     "w14:checked",
@@ -3461,11 +3465,11 @@ impl<'a> Body<'a> {
                 );
                 x.empty(
                     "w14:checkedState",
-                    &[("w14:val", "2612"), ("w14:font", "MS Gothic")],
+                    &[("w14:val", &signs[0]), ("w14:font", "MS Gothic")],
                 );
                 x.empty(
                     "w14:uncheckedState",
-                    &[("w14:val", "2610"), ("w14:font", "MS Gothic")],
+                    &[("w14:val", &signs[1]), ("w14:font", "MS Gothic")],
                 );
                 x.close("w14:checkbox");
             }
@@ -4008,7 +4012,8 @@ impl<'a> Body<'a> {
             .empty("a:avLst", &[])
             .close("a:prstGeom");
         if let Some(line) = line_of(&image.stroke) {
-            shapes::outline(x, Some(line), 1.0, [crate::shape::Tip::None; 2]);
+            let tips = [crate::shape::Tip::None; 2];
+            shapes::outline(x, Some(line), 1.0, tips, &self.doc.theme);
         }
         x.close("pic:spPr").close("pic:pic");
     }
@@ -6394,8 +6399,8 @@ fn cover_page(doc: &PageSetup, own: &PageSetup) -> PageSetup {
 }
 
 /// A sheet in the colour of a section, behind everything on its pages.
-fn paper(fill: Color, setup: &PageSetup) -> Block {
-    use crate::shape::{Fill, Form, Shape, ShapeSpec};
+fn paper(fill: crate::shape::Fill, setup: &PageSetup) -> Block {
+    use crate::shape::{Form, Shape, ShapeSpec};
     let (w, h) = setup.size();
     let side = |v: i32| Some(Width::Fixed(Length::pt(f64::from(v) / 20.0)));
     let place = crate::model::behind_the_page();
@@ -6405,7 +6410,7 @@ fn paper(fill: Color, setup: &PageSetup) -> Block {
         spec: ShapeSpec {
             width: side(w),
             height: side(h),
-            fill: Some(Fill::Color(fill)),
+            fill: Some(fill),
             stroke: Stroke::None,
             decorative: true,
             place,

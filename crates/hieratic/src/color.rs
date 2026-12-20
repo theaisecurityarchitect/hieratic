@@ -33,7 +33,7 @@ fn stored(v: f64) -> f64 {
     }
 }
 
-fn oklab(l: f64, a: f64, b: f64) -> Color {
+pub(crate) fn oklab(l: f64, a: f64, b: f64) -> Color {
     let l3 = (l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
     let m3 = (l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
     let s3 = (l - 0.089_484_177_5 * a - 1.291_485_548_0 * b).powi(3);

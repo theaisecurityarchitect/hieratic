@@ -242,7 +242,7 @@ pub fn write(
     body.body(&mut inner, &mut doc_rels);
     let mut x = Xml::new();
     x.open("w:document", NAMESPACES);
-    if let Some(fill) = doc.page.fill.filter(|c| *c != crate::values::Color::Auto) {
+    if let Some(fill) = doc.page.paper_color() {
         let hex = fill.hex_string(&doc.theme);
         match fill.theme_name() {
             Some(name) => x.empty("w:background", &[("w:color", &hex), ("w:themeColor", name)]),
@@ -853,11 +853,7 @@ fn settings(
             "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
         )],
     );
-    if doc
-        .page
-        .fill
-        .is_some_and(|c| c != crate::values::Color::Auto)
-    {
+    if doc.page.paper_color().is_some() {
         // Without this Word keeps the colour of the paper to itself.
         x.empty("w:displayBackgroundShape", &[]);
     }

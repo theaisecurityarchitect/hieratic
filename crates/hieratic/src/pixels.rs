@@ -49,17 +49,7 @@ fn enlarged(data: &[u8], info: Info, left: &mut u64) -> Result<Option<(Vec<u8>, 
     if info.format == Format::Svg || times < 2 {
         return Ok(None);
     }
-    spend(info.width, info.height, u32::MAX, left)?;
-    let dots = match info.format {
-        Format::Png => png(data)?,
-        Format::Jpeg => jpeg(data)?,
-        Format::Gif => gif(data)?,
-        Format::Bmp => bmp(data)?,
-        Format::Svg => return Ok(None),
-    };
-    if (dots.width, dots.height) != (w, h) || dots.data.len() != w * h * dots.size {
-        return Err(damaged());
-    }
+    let dots = dots(data, info, left)?;
     let (width, height) = (w * times, h * times);
     spend(width as u32, height as u32, u32::MAX, left)?;
     let mut out = Vec::with_capacity(width * height * dots.size);
@@ -95,6 +85,23 @@ fn enlarged(data: &[u8], info: Info, left: &mut u64) -> Result<Option<(Vec<u8>, 
         dpi: Some(dpi),
     };
     Ok(Some((new, info)))
+}
+
+/// The dots of a picture that has some.
+pub(crate) fn dots(data: &[u8], info: Info, left: &mut u64) -> Result<Dots, String> {
+    spend(info.width, info.height, u32::MAX, left)?;
+    let dots = match info.format {
+        Format::Png => png(data)?,
+        Format::Jpeg => jpeg(data)?,
+        Format::Gif => gif(data)?,
+        Format::Bmp => bmp(data)?,
+        Format::Svg => return Err("an SVG has no dots".into()),
+    };
+    let (w, h) = (info.width as usize, info.height as usize);
+    if (dots.width, dots.height) != (w, h) || dots.data.len() != w * h * dots.size {
+        return Err(damaged());
+    }
+    Ok(dots)
 }
 
 fn damaged() -> String {

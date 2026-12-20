@@ -1090,6 +1090,7 @@ impl Drawing<'_> {
             // A hairline does not print.
             thickness: Some(Size(Length::pt((s.thickness * self.zoom).clamp(0.5, 50.0)))),
             dash,
+            ..Line::default()
         })
     }
 
