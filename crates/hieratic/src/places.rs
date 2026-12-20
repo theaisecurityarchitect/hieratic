@@ -3448,6 +3448,10 @@ fn plain(nodes: &[Node], out: &mut String, room: usize) -> bool {
             "w:pPr" | "w:rPr" | "w:del" | "w:moveFrom" | "w:instrText" | "w:sdtPr" => {}
             _ => {
                 let mut inner: Vec<&Element> = e.elements().collect();
+                // Of two copies of a drawing one is read.
+                if e.name == "mc:AlternateContent" {
+                    inner.truncate(1);
+                }
                 inner.reverse();
                 if matches!(e.name.as_str(), "w:p" | "w:tc")
                     && !out.is_empty()

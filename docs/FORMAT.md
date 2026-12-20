@@ -723,8 +723,11 @@ element to another by their names:
 ```
 
 A line meets an element at the side that faces the other end, or at the one
-it names: `{"shape": "send", "side": "top"}`. The lines are drawn to where
-the elements stand; they do not follow when a shape is moved in Word.
+it names: `{"shape": "send", "side": "top"}`. The lines hold on
+to what they join: move a shape in Word, and they follow. For that Word needs
+a drawing canvas, so such a group is written as one, and once more as a group
+for programs that know no canvas. In a group with `rotate` the lines stay where
+they are drawn, since a canvas cannot be turned.
 A line can lead to anything in the group with a `name` except other lines. It
 meets the outline of a polygon, a curve and the common named shapes, and other
 named shapes at the middle of a side of their box.
@@ -903,8 +906,10 @@ shapes in the text of other shapes, so it is refused there; nor does a `group` h
   page of the document: let it run the other way, or split it. With a
   `width` or a `height` it is drawn all the same. In a narrow cell the letters
   get as small as the cell makes them.
-- Connections are lines. They do not follow when a box is moved in Word, but
-  everything moves as one as long as the group is not taken apart.
+- Connections are lines that hold on to their boxes: move a box in Word, and they
+  follow. A line stays as it is drawn where no line of Word runs nearly as it
+  does (one that goes around other boxes, a second one between the same two, a
+  loop) and where its ends are no plain arrows.
 - A formula in a text is shown as plain words. Icons are `cloud`, `database`,
   `disk`, `internet`, `server` and those that Iteru knows besides; one it does
   not know is an error.

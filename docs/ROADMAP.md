@@ -117,7 +117,7 @@ Charts and diagrams
 - [x] Charts in headers, footers, notes and text boxes; shapes without text in notes; large first letters in headers (shapes with text in notes, and shapes in shapes, make Word fail: tried)
 - [x] Waterfall, funnel, histogram, box plot, treemap and sunburst
 - [x] New numbers for charts with error bars, labels from cells, dots mixed with other forms, for charts in headers and footers, and for the newer kinds
-- [ ] Lines of a diagram that hold on to their boxes
+- [x] Lines that hold on to their boxes, in diagrams and in groups (written as Word writes them and seen in Word, LibreOffice and Pages; a box was not yet moved by hand)
 
 Literature
 - [ ] CSL: styles that refer to another one, `line-spacing`, `entry-spacing`, ordinals by gender; formulas in titles; a message for every value that is left out
