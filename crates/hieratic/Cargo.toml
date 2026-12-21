@@ -28,7 +28,7 @@ kheru-ooxml = { version = "0.0.1", git = "https://github.com/theaisecurityarchit
 # commit, taken from the copy on this machine. The font for formulas, 1.3 MB,
 # is left out; Liberation Sans (SIL Open Font License 1.1, 0.8 MB) is part of
 # it, to measure text with.
-iteru = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/iteru.git", rev = "20ebc8834608197e4139344ce3d5099a0d54268e", default-features = false }
+iteru = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/iteru.git", rev = "3569ce823ac1cc54fe1e4d2db42f52d669411835", default-features = false }
 # Reads the outlines of letters, also of PostScript and variable fonts, so that
 # they can be written as the plain TrueType fonts Word embeds. Pure Rust, no
 # unsafe code; its base, `read-fonts`, is here already through Iteru.
