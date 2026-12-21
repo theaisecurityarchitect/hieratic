@@ -45,7 +45,8 @@ def prepare(task, folder):
     folder.mkdir(parents=True, exist_ok=True)
     if (folder / "result.docx").exists():
         sys.exit(f"{folder} has a result already; take another folder")
-    (folder / "task.txt").write_text(task["ask"] + "\n", encoding="utf-8")
+    ask = task["ask"] + "\n\nUse the program hieratic. Leave the document as result.docx in this folder.\n"
+    (folder / "task.txt").write_text(ask, encoding="utf-8")
     for file, text in task.get("give", {}).items():
         (folder / file).write_text(text + "\n", encoding="utf-8")
     for file, document in task.get("make", {}).items():
