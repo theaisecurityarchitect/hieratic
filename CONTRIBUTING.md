@@ -1,5 +1,9 @@
 # Contributing
 
+Help is welcome: issues for mistakes, for Word files Hieratic reads wrongly and
+for what is missing, and pull requests that fix them. A vulnerability goes the
+private way described in [SECURITY.md](SECURITY.md).
+
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
