@@ -91,7 +91,7 @@ pub fn write(
     write_behind(0, style, lang, works, citations, all, until)
 }
 
-/// Like [`write`], behind a list with so many works: the numbers go on.
+/// Like [`write()`], behind a list with so many works: the numbers go on.
 pub fn write_behind(
     before: usize,
     style: &Style,

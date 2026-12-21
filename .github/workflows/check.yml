@@ -1,0 +1,45 @@
+name: Check
+
+# Builds Hieratic as anybody would, from the public repositories of its
+# sister projects, and runs every check that needs no Word.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DENY: "0.22.3"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-deny
+            target
+          key: check-${{ runner.os }}-${{ env.DENY }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace --all-features
+      - run: python3 -I evals/selftest.py
+      - run: cargo build --locked -p hieratic --no-default-features
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
+      - run: command -v cargo-deny || cargo install --locked "cargo-deny@$DENY"
+      - run: cargo deny check

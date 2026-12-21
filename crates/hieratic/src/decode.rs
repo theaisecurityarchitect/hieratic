@@ -1,7 +1,7 @@
 //! Reads checked JSON into the document model and describes the model as a
 //! JSON Schema.
 //!
-//! Model types are declared once with [`object!`] or [`keyword!`]. One
+//! Model types are declared once with `object!` or `keyword!`. One
 //! declaration gives the Rust type, its decoder and its schema, so the three
 //! always agree. Decoding does not stop at the first mistake: it collects
 //! every problem, each with the path of the value, the reason and, where one
@@ -927,7 +927,7 @@ pub trait Decode: Sized {
     }
 }
 
-/// A type declared with [`object!`]: a JSON object with known keys.
+/// A type declared with `object!`: a JSON object with known keys.
 pub trait Object: Default {
     /// The name used in messages and in the schema.
     const NAME: &'static str;

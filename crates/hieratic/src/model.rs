@@ -6478,7 +6478,7 @@ impl PageSetup {
     }
 
     /// Whether the page, as far as a template gives it, has room for
-    /// text: the checks of [`Self::check`] that a template can fail.
+    /// text: the checks of `check` that a template can fail.
     pub fn has_room(&self) -> bool {
         let (w, h) = self.size();
         let m = self.margins();

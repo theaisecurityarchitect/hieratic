@@ -652,7 +652,7 @@ impl Eq for Template {}
 pub struct TemplateSection {
     /// The page setup.
     pub page: PageSetup,
-    /// What else it says about its pages, as Word writes it: see [`KEPT`].
+    /// What else it says about its pages, as Word writes it: see `KEPT`.
     pub kept: Vec<Element>,
     /// Whether its first page has a header and footer of its own.
     pub title_page: bool,
