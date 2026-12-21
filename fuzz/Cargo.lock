@@ -644,7 +644,7 @@ dependencies = [
 [[package]]
 name = "kheru-ooxml"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/kheru.git?rev=325dc8a1464415906bcc6690f77a3084192dbb9c#325dc8a1464415906bcc6690f77a3084192dbb9c"
+source = "git+https://github.com/theaisecurityarchitect/kheru.git?rev=793960165ae41435fe1bcd745d0010d6fda921a0#793960165ae41435fe1bcd745d0010d6fda921a0"
 dependencies = [
  "miniz_oxide 0.9.1",
 ]
