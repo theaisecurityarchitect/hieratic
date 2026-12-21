@@ -30,6 +30,11 @@ worst they may reach is an ugly document or an error.
 - **In:** the JSON; its data; files under the names the caller gave them;
   `data:` addresses in the JSON. The library opens no file and no address. The
   program opens the files on its command line.
+- **Taken from the host:** nothing but the clock, to keep to the time limit.
+  The library reads no environment variables and starts no thread of its own;
+  with the feature `pdf-pages`, Medu draws a page of a PDF file on one thread
+  with a large stack and waits for it. How a host calls it is said in
+  [LIBRARY.md](LIBRARY.md).
 - **Out:** one Word file; messages; for `inspect` and `accessibility` a JSON
   list of what a file holds.
 
@@ -56,7 +61,7 @@ worst they may reach is an ugly document or an error.
 | T13 | Changing a file loses or bends its content, or touches what is locked | What is not understood is kept as it is, or the change is refused. Locked controls are left alone. Changes can be tracked, and rejecting them gives the old text back | `tests/edit.rs`, `tests/track.rs`, `tests/revision.rs`, the reviews | ◐ the documented exceptions in [FORMAT.md](FORMAT.md#changing-a-file) |
 | T14 | A password gets known | It is read from a file, never from the command line or the JSON, and stands in no message. Encryption is that of current Office, by `office-lock` | `a_password_encrypts_and_opens` | ◐ it is not wiped from memory. `protect` without a password only stops accidents, as in Word |
 | T15 | Text meant for an agent that reads the document, or text that only looks harmless: hidden, tiny, in the colour of the paper, turned around | Not the job of this layer: it is text the author wrote. `accessibility` names letters that are hard to see | | ☐ who lets an agent read documents must treat them as data |
-| T16 | A malicious or faulty crate | Few of them, all in Rust, a lock file, sources pinned to commits; `cargo deny` for advisories, sources and licences, run by hand | `only_known_sources`, `cargo deny check` | ◐ some of them hold `unsafe` code |
+| T16 | A malicious or faulty crate | Few of them, all in Rust, a lock file; crates.io and the repositories of the sister projects under github.com/theaisecurityarchitect, each pinned to one commit; `cargo deny` for advisories, sources and licences, run by hand | `only_known_sources`, `cargo deny check` | ◐ some of them hold `unsafe` code |
 | T17 | Different documents from the same input, so that what was checked is not what is opened | The same input gives the same bytes; the clock and the machine are never asked | `the_same_input_gives_the_same_bytes`, `the_same_input_gives_the_same_file` | ✅ except encrypted files, which need chance |
 | T18 | The program overwrites or half-writes a file | The output is written beside its place and moved there when whole; it is never an input | `the_input_is_never_overwritten_and_files_are_whole` | ✅ |
 
@@ -67,8 +72,13 @@ worst they may reach is an ugly document or an error.
   run at a time.
 - **Whoever names files may read them.** A service must not pass on paths
   that come from a document.
-- A process that works for strangers stands in a sandbox all the same. This
-  document names what is known.
+- **A host bounds memory.** There is no limit of memory of its own: it
+  follows from the limits of size and number. A process that works for
+  strangers has a hard bound on memory, and when it is reached the work of
+  one document ends, not the host.
+- A process that works for strangers stands in a sandbox all the same, such
+  as the locked-in worker of a host that renders documents. This document
+  names what is known.
 
 ## Fuzzing
 
@@ -93,8 +103,10 @@ cd fuzz && cargo +nightly fuzz run document corpus/document -- \
 ```
 
 On 19 December 2026 each ran for twelve minutes without a fault, after a first
-short run had found messages that quoted control signs as they are. `part` is
-slow (some 14 runs a second), so that its run says least.
+short run had found messages that quoted control signs as they are. On 20
+December 2026, on the code as it is now, `document` ran for fifteen minutes and
+each of the others for two, again without a fault. `part` is slow (some 12
+runs a second), so that its run says least.
 
 ## Still to be done
 
