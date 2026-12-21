@@ -1,7 +1,7 @@
 //! Where the code that Hieratic is built from comes from.
 
-/// `cargo deny` cannot name a folder of this machine as an allowed source,
-/// so this is checked here: everything comes from crates.io, but for the
+/// `cargo deny` allows the place of the sister projects as a whole; this
+/// checks that everything comes from crates.io, but for the
 /// layer shared with Kheru, the encryption shared with Heseb, the templates
 /// and the reader of PDF pages shared with Medu and the diagrams of Iteru, each at one fixed commit.
 #[test]
@@ -14,12 +14,12 @@ fn only_known_sources() {
             continue;
         }
         let commit = source
-            .strip_prefix("git+file://~/Projekte/")
+            .strip_prefix("git+https://github.com/theaisecurityarchitect/")
             .and_then(|rest| {
-                rest.strip_prefix("kheru?rev=")
-                    .or(rest.strip_prefix("heseb?rev="))
-                    .or(rest.strip_prefix("medu?rev="))
-                    .or(rest.strip_prefix("iteru?rev="))
+                rest.strip_prefix("kheru.git?rev=")
+                    .or(rest.strip_prefix("heseb.git?rev="))
+                    .or(rest.strip_prefix("medu.git?rev="))
+                    .or(rest.strip_prefix("iteru.git?rev="))
             })
             .and_then(|rest| rest.split_once('#'));
         assert!(

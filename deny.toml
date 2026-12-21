@@ -31,8 +31,8 @@ wildcards = "deny"
 
 [sources]
 unknown-registry = "deny"
-# The shared layer of the sibling project Kheru is taken from a folder of this
-# machine, and cargo-deny cannot allow such an address by name. Until Kheru has
-# an address of its own, the test `only_known_sources` in
-# crates/hieratic/tests/sources.rs refuses every other one.
-unknown-git = "warn"
+unknown-git = "deny"
+# The sister projects, each at a fixed commit; the test `only_known_sources`
+# in crates/hieratic/tests/sources.rs names them one by one.
+[sources.allow-org]
+github = ["theaisecurityarchitect"]

@@ -52,6 +52,7 @@ let docx: Vec<u8> = hieratic::render(json, &hieratic::Options::default())?;
 ```
 
 - [The format](docs/FORMAT.md): every element and property.
+- [As a library](docs/LIBRARY.md): rendering, checking, the schema and the limits from Rust.
 - [Examples](examples): a business letter, a contract, a report, a study
   with footnotes, figures and cross-references, a data sheet with pictures,
   charts of every form, diagrams, formulas, shapes, and a page that shows the text and page
