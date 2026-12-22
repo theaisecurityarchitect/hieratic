@@ -667,7 +667,7 @@ dependencies = [
 [[package]]
 name = "iteru"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/iteru.git?rev=3569ce823ac1cc54fe1e4d2db42f52d669411835#3569ce823ac1cc54fe1e4d2db42f52d669411835"
+source = "git+https://github.com/theaisecurityarchitect/iteru.git?rev=1416e5f5453daa3f2cb9509b07819dbba53ac663#1416e5f5453daa3f2cb9509b07819dbba53ac663"
 dependencies = [
  "harfrust",
  "png",
@@ -690,7 +690,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "kheru-ooxml"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/kheru.git?rev=793960165ae41435fe1bcd745d0010d6fda921a0#793960165ae41435fe1bcd745d0010d6fda921a0"
+source = "git+https://github.com/theaisecurityarchitect/kheru.git?rev=86dfe9716e2f0468bcb0ab898eab529ec0033d7e#86dfe9716e2f0468bcb0ab898eab529ec0033d7e"
 dependencies = [
  "miniz_oxide 0.9.1",
 ]
@@ -761,7 +761,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "medu"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=a78406f71346e91212e091aafeb87adc8a02fe8f#a78406f71346e91212e091aafeb87adc8a02fe8f"
+source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=db9d7931606db785ad552ef1c2d9561015e5adab#db9d7931606db785ad552ef1c2d9561015e5adab"
 dependencies = [
  "flate2",
  "gif",
@@ -787,7 +787,7 @@ dependencies = [
 [[package]]
 name = "medu-template"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=a78406f71346e91212e091aafeb87adc8a02fe8f#a78406f71346e91212e091aafeb87adc8a02fe8f"
+source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=db9d7931606db785ad552ef1c2d9561015e5adab#db9d7931606db785ad552ef1c2d9561015e5adab"
 dependencies = [
  "serde_json",
 ]
@@ -840,12 +840,13 @@ dependencies = [
 [[package]]
 name = "office-lock"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/heseb.git?rev=9fdce05a052e9965ccef3188a0ea44bb2f38e790#9fdce05a052e9965ccef3188a0ea44bb2f38e790"
+source = "git+https://github.com/theaisecurityarchitect/heseb.git?rev=1863745c6989ef36b6eab692a835ed9eb0a011ab#1863745c6989ef36b6eab692a835ed9eb0a011ab"
 dependencies = [
  "aes",
  "cbc",
  "getrandom",
  "hmac",
+ "sha1",
  "sha2",
 ]
 
@@ -1131,6 +1132,17 @@ dependencies = [
  "itoa",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]

@@ -2871,7 +2871,8 @@ running programs.
 
 The form is that of a current Office: AES with 256 bits, the password hashed
 100,000 times with SHA-512, and a seal that shows changes. Files encrypted by
-Office 2007 and 2010, which hash with SHA-1, are not opened. A lost password
+Office 2007 and 2010, which hash with SHA-1, are opened as well, but none is
+written that way; one encrypted with RC4 is not opened. A lost password
 cannot be recovered. An encrypted file is different each time it is written,
 because its key is made of random numbers. This is done by the crate
 `office-lock` of Heseb, which programs that use Hieratic as a library call
