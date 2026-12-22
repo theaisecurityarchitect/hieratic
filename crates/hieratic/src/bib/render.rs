@@ -623,7 +623,7 @@ impl<'a> Cx<'a> {
         self.fuel.charge(runs.len() / 8);
         if f.case.is_some() || f.quotes || f.strip_periods {
             let length: usize = runs.iter().map(|r| r.text.len()).sum();
-            self.fuel.charge(length / 16);
+            self.fuel.charge(length / 4);
         }
         if f.strip_periods {
             for run in runs.iter_mut().filter(|r| r.look.math.is_none()) {
