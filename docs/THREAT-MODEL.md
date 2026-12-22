@@ -74,12 +74,17 @@ worst they may reach is an ugly document or an error.
   that come from a document.
 - **A host bounds memory.** There is no limit of memory of its own: it
   follows from the limits of size and number, and is far more than the input
-  has bytes. A WebP or TIFF picture of 50 million dots takes about 600 MiB
-  while it is written anew, however small its file is; the four of them a
-  document may hold were measured at 1.9 GiB together. A template may unpack
-  to 192 MiB. A process that works for strangers has a hard bound on
-  memory, and when it is reached the work of one document ends, not the
-  host.
+  has bytes. For a WebP or TIFF picture of 50 million dots Hieratic holds
+  about 380 MiB while it is written anew, however small its file is, and no
+  more for several of them: each is given back before the next is read. A
+  template may unpack to 192 MiB. What a process is seen to use can be more
+  than what Hieratic holds, since the allocator of the system may keep what
+  was given back: on macOS 27 one such picture was measured at 570 MiB and
+  the four a document may hold at 1.9 GiB, and at 380 MiB for one as for
+  four with its cache of large blocks turned off (`MallocLargeCache=0`). A
+  process that works for strangers has a hard bound on memory, set with
+  that in mind, and when it is reached the work of one document ends, not
+  the host.
 - A process that works for strangers stands in a sandbox all the same, such
   as the locked-in worker of a host that renders documents. This document
   names what is known.
