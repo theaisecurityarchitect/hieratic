@@ -59,6 +59,8 @@ let docx: Vec<u8> = hieratic::render(json_bytes, &options)?;
   enough to read at once. `schema()` is the whole schema.
 - `example_of(part) -> Option<&'static str>`: a small document that shows
   the part.
+- `unknown_part(name) -> String`: what to say when there is no part of that
+  name: the one that was probably meant, and all there are.
 
 ## Limits
 

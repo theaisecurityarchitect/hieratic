@@ -185,13 +185,13 @@ impl Part {
             (None, all) => Err(Trouble::hint(
                 format!("the file has {} {word}s", all.len()),
                 format!(
-                    "say which: \"in\": \"{word} 1\"; \"hieratic inspect\" lists them with the pages they stand on"
+                    "say which: \"in\": \"{word} 1\"; inspecting the file lists them with the pages they stand on"
                 ),
             )),
             (Some(n), all) => all.get(n - 1).copied().ok_or_else(|| {
                 Trouble::hint(
                     format!("there is no {word} {n}: the file has {}", all.len()),
-                    "\"hieratic inspect\" lists them with the pages they stand on",
+                    "inspecting the file lists them with the pages they stand on",
                 )
             }),
         }
@@ -1440,7 +1440,7 @@ impl Places {
                     "there is no {what} {number}: the {} has {total}",
                     self.holder
                 ),
-                "\"hieratic inspect\" lists what the file holds; the numbers count from 1 in the file as it was handed over",
+                "inspecting the file lists what it holds; the numbers count from 1 in the file as it was handed over",
             )),
             0 => Err(Trouble::hint(
                 format!("{what} {number} is not there any more"),
@@ -1479,7 +1479,7 @@ impl Places {
             }
             0 if row > total => Err(Trouble::hint(
                 format!("there is no {what}: the table has {total} rows"),
-                "\"hieratic inspect\" shows the tables; rows count from 1 in the file as it was handed over",
+                "inspecting the file shows the tables; rows count from 1 in the file as it was handed over",
             )),
             0 => Err(Trouble::hint(
                 format!("{what} is not there any more"),
@@ -3028,7 +3028,7 @@ fn into_control(stories: &mut [Story], name: &str, new: Vec<Node>) -> Result<(),
         }
         return Err(Trouble::hint(
             format!("the file has no content control \"{shown}\""),
-            "\"hieratic inspect\" lists those it has",
+            "inspecting the file lists those it has",
         ));
     };
     let story = &mut stories[s];

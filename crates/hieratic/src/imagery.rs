@@ -377,7 +377,7 @@ pub(crate) fn exchange(
             let Some(site) = there.next() else {
                 return Err(Trouble::hint(
                     format!("there is no picture {number}: {total} stand there"),
-                    "\"hieratic inspect\" lists the pictures; they count from 1 in the file as it was handed over, in each header and footer on their own",
+                    "inspecting the file lists the pictures; they count from 1 in the file as it was handed over, in each header and footer on their own",
                 ));
             };
             if there.next().is_some() {

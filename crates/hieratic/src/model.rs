@@ -9738,7 +9738,7 @@ impl Decode for Changes {
             "maxItems": MAX_CHANGES,
             "items": {
                 "type": "object",
-                "description": "One thing to do with the file. Numbers of blocks, tables and rows count from 1 in the file as it was handed over; `hieratic inspect` lists them.",
+                "description": "One thing to do with the file. Numbers of blocks, tables and rows count from 1 in the file as it was handed over; inspecting the file lists them.",
                 "properties": {
                     "fill": {
                         "type": "boolean",
@@ -9807,7 +9807,7 @@ impl Decode for Changes {
                         "type": "integer", "minimum": 1, "maximum": MAX_PLACE
                     },
                     "in": {
-                        "description": "The header or footer the block, the table or `after` is in, such as \"header 1\"; its blocks are numbered on their own. `hieratic inspect` lists them with the pages they stand on. Without it the place is in the text of the document.",
+                        "description": "The header or footer the block, the table or `after` is in, such as \"header 1\"; its blocks are numbered on their own. Inspecting the file lists them with the pages they stand on. Without it the place is in the text of the document.",
                         "type": "string", "pattern": "^(document|(header|footer)( [1-9][0-9]*)?)$"
                     },
                     "block": {

@@ -53,6 +53,29 @@ const CHANGES: &str = "changes";
 /// A document for every part, so that one sees how it is written.
 const EXAMPLES: &str = include_str!("parts.txt");
 
+/// How much of a name that is none is repeated.
+const SHOWN: usize = 40;
+
+/// What to say about a name that is none. It may come from anywhere, so it is
+/// cut, and what could steer a terminal is left out.
+pub(crate) fn unknown(name: &str) -> String {
+    let parts = names();
+    let names: Vec<&str> = parts.iter().map(|(name, _)| name.as_str()).collect();
+    let name: String = name
+        .chars()
+        .filter(|c| !crate::decode::steers(*c))
+        .take(SHOWN)
+        .collect();
+    let near = match crate::decode::closest(&name, names.iter().copied()) {
+        Some(near) => format!(" Did you mean \"{near}\"?"),
+        None => String::new(),
+    };
+    format!(
+        "there is no part \"{name}\".{near} The parts are: {}",
+        names.join(", ")
+    )
+}
+
 /// What is told in a few words inside the schema of another part, because
 /// nearly everything can stand in it.
 const OPEN: &[(&str, &str)] = &[

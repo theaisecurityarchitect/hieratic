@@ -486,3 +486,10 @@ pub fn schema_of(part: &str) -> Option<serde_json::Value> {
 pub fn example_of(part: &str) -> Option<&'static str> {
     parts::example_of(part)
 }
+
+/// What to say when there is no part of this name, for programs that hand
+/// [`schema_of`] and [`example_of`] on: the part that was probably meant, and
+/// all there are.
+pub fn unknown_part(name: &str) -> String {
+    parts::unknown(name)
+}

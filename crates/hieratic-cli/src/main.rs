@@ -228,21 +228,6 @@ fn read_password(path: &str) -> Result<String, String> {
     Ok(text.to_owned())
 }
 
-/// What to say when there is no part of this name.
-fn no_part(name: &str) -> String {
-    let parts = hieratic::parts();
-    let names: Vec<&str> = parts.iter().map(|(name, _)| name.as_str()).collect();
-    let name: String = name.chars().take(40).collect();
-    let near = match hieratic::decode::closest(&name, names.iter().copied()) {
-        Some(near) => format!(" Did you mean \"{near}\"?"),
-        None => String::new(),
-    };
-    format!(
-        "there is no part \"{name}\".{near} The parts are: {}",
-        names.join(", ")
-    )
-}
-
 /// Opens a file that is encrypted; any other stays as it is.
 fn opened(data: Vec<u8>, path: &str, password: Option<&str>) -> Result<Vec<u8>, String> {
     match password {
@@ -548,7 +533,8 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             let text = match args.input {
                 None => format!("{:#}\n", hieratic::schema()),
                 Some(part) => {
-                    let schema = hieratic::schema_of(&part).ok_or_else(|| no_part(&part))?;
+                    let schema =
+                        hieratic::schema_of(&part).ok_or_else(|| hieratic::unknown_part(&part))?;
                     format!("{schema}\n")
                 }
             };
@@ -561,7 +547,8 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                     .map(|(name, what)| format!("{name:16} {what}\n"))
                     .collect(),
                 Some(part) => {
-                    let example = hieratic::example_of(&part).ok_or_else(|| no_part(&part))?;
+                    let example =
+                        hieratic::example_of(&part).ok_or_else(|| hieratic::unknown_part(&part))?;
                     format!("{example}\n")
                 }
             };

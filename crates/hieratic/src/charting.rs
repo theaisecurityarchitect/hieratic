@@ -1935,7 +1935,7 @@ pub(crate) fn exchange(
             let Some(site) = there.next() else {
                 return Err(Trouble::hint(
                     format!("there is no chart {number}: {total} stand there"),
-                    "\"hieratic inspect\" lists the charts; they count from 1 in the file as it was handed over, in each header and footer on their own",
+                    "inspecting the file lists the charts; they count from 1 in the file as it was handed over, in each header and footer on their own",
                 ));
             };
             if there.next().is_some() {
@@ -1969,7 +1969,7 @@ pub(crate) fn exchange(
             if found.len() > 1 && found[0].0 == found[1].0 {
                 return Err(Trouble::hint(
                     format!("several charts are called \"{}\"", shorten(name)),
-                    "name it by its number, and with \"in\" if it stands in a header or a footer: \"hieratic inspect\" lists the charts",
+                    "name it by its number, and with \"in\" if it stands in a header or a footer: inspecting the file lists the charts",
                 ));
             }
             let Some((_, story, site)) = found.into_iter().next() else {
