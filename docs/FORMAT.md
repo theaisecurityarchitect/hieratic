@@ -639,7 +639,9 @@ photo stored as WebP with losses as JPEG, everything else as PNG, the right
 way up, with its resolution and its colour profile. Of a moving WebP the first
 picture is taken, of a TIFF the first page; the colours of printing (CMYK)
 become those of a screen. Such a picture has at most 50 million pixels, all of
-them in a document 200 million.
+them in a document 200 million. Strips or tiles of a TIFF that are JPEGs count
+with the size each JPEG has itself, which may come to twice as much; a TIFF
+whose strips or tiles name more bytes together than the file has is refused.
 
 What a camera or a program noted in a PNG, JPEG or GIF — the place and the
 time, the camera, names and words, small copies of the picture — is left out
@@ -2919,6 +2921,9 @@ it ends the protection, see [The document](#the-document).
 | Problems reported by a file that is changed | 50 |
 | Styles of a template | 5 000 |
 | Pictures in the headers, footers and theme of a template | 200 |
+| Workbooks of the charts of a template, unpacked to be looked at | 256 MiB |
+| Entities of an SVG that are written out; the name of one | 100 000; 256 bytes |
+| Namespaces in force at one place of a part that is not written the usual way | 200 |
 | Sections of a template that can be named | the first 100 |
 | Headers and footers of the sections of a template that are used | 60, 32 MiB unpacked |
 | Fonts taken from a template | 32 |
