@@ -2835,7 +2835,8 @@ A few things are taken out, in every file that is changed: the name of the
 template the file was made from, which Word stores as a path on the machine
 of its author; the data source of a mail merge, which is a path or a
 connection to a database (its fields stay); and the packed copy that an old
-drawing carries of itself, which nothing here looks into.
+drawing carries of itself, which nothing here looks into. A warning tells of
+the first two, without the path, which can name a person or a machine.
 
 A part that is changed is written anew from what was read: its text and
 order are the same, but remarks in its XML are not kept, and the way it

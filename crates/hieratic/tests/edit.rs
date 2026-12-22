@@ -399,7 +399,17 @@ fn files_that_reach_outside_are_refused() {
         .unwrap();
         zip.finish().unwrap()
     };
-    let bytes = fill(attached, DATA).unwrap();
+    let json = format!(
+        r#"{{"hieratic": 1, "edit": "form.docx", "data": {DATA}, "changes": [{{"fill": true}}]}}"#
+    );
+    let (bytes, told) = hieratic::render_and_warn(json.as_bytes(), &options(attached)).unwrap();
+    // That is told, but not where it was.
+    let told: Vec<String> = told.iter().map(ToString::to_string).collect();
+    assert!(
+        told.len() == 1 && told[0].starts_with("/edit: the link to the template"),
+        "{told:?}"
+    );
+    assert!(!told[0].contains("someone") && !told[0].contains("Firm"));
     let p = Package::open(&bytes);
     let all: String = p
         .parts
@@ -407,6 +417,26 @@ fn files_that_reach_outside_are_refused() {
         .map(|d| String::from_utf8_lossy(d).into_owned())
         .collect();
     assert!(!all.contains("someone") && !all.contains("attachedTemplate"));
+    // So is the data source of a mail merge, and nothing where nothing goes.
+    let merging = changed(&form(), |name, text| {
+        match name {
+        "word/settings.xml" => text.replacen(
+            "<w:defaultTabStop",
+            r#"<w:mailMerge><w:mainDocumentType w:val="formLetters"/><w:dataType w:val="odbc"/><w:connectString w:val="Server=someone"/></w:mailMerge><w:defaultTabStop"#,
+            1,
+        ),
+        _ => text.to_owned(),
+    }
+    });
+    let (bytes, told) = hieratic::render_and_warn(json.as_bytes(), &options(merging)).unwrap();
+    assert!(
+        told.len() == 1 && told[0].path == "/edit" && told[0].message.contains("mail merge"),
+        "{told:?}"
+    );
+    let settings = Package::open(&bytes).raw("word/settings.xml");
+    assert!(!settings.contains("mailMerge") && !settings.contains("someone"));
+    let (_, told) = hieratic::render_and_warn(json.as_bytes(), &options(form())).unwrap();
+    assert!(told.is_empty(), "{told:?}");
 }
 
 #[test]

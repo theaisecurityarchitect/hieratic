@@ -3344,18 +3344,51 @@ fn speaks_word(root: &Element) -> bool {
     false
 }
 
+/// What was taken out of a file because it reaches outside it.
+#[derive(Default)]
+struct Taken {
+    /// The template it was made from.
+    template: bool,
+    /// The data source of a mail merge.
+    source: bool,
+}
+
+impl Taken {
+    /// What to tell about it. Where it was is left out: that is often the
+    /// name of a person or of a machine.
+    fn told(&self) -> Vec<Trouble> {
+        let mut out = Vec::new();
+        if self.template {
+            out.push(Trouble::hint(
+                "the link to the template the file was made from is taken out: Word would look for it outside the file",
+                "text and styles stay; in Word the template can be attached again",
+            ));
+        }
+        if self.source {
+            out.push(Trouble::hint(
+                "the data source of the mail merge is taken out: it lies outside the file",
+                "the fields stay; choose the recipients again in Word, or fill the fields with \"fill\" and \"data\"",
+            ));
+        }
+        out
+    }
+}
+
 /// Takes out of the settings of a file what reaches outside it: the
 /// template it was made from, and the data source of a mail merge.
-fn strip_settings(root: &mut Element) -> bool {
+fn strip_settings(root: &mut Element, taken: &mut Taken) -> bool {
     let mut stripped = false;
     let mut stack = vec![root];
     while let Some(e) = stack.pop() {
         let before = e.children.len();
         e.children.retain(|n| {
-            !matches!(n, Node::Element(e) if matches!(
-                e.name.rsplit(':').next(),
-                Some("attachedTemplate" | "mailMerge")
-            ))
+            let Node::Element(e) = n else { return true };
+            match e.name.rsplit(':').next() {
+                Some("attachedTemplate") => taken.template = true,
+                Some("mailMerge") => taken.source = true,
+                _ => return true,
+            }
+            false
         });
         stripped |= e.children.len() != before;
         for child in &mut e.children {
@@ -3385,6 +3418,8 @@ struct Opened {
     pages: BTreeMap<String, Vec<String>>,
     /// The other parts with placeholders, such as charts, and these.
     drawn: Vec<(String, Vec<String>)>,
+    /// What was taken out.
+    taken: Taken,
 }
 
 /// Reads a Word file and refuses what must not be passed on.
@@ -3472,6 +3507,7 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
         return Err(not_word());
     }
     let mut changed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut taken = Taken::default();
     // A template (.dotx) becomes a document: Word does not open a file
     // that says it is the one under the name of the other.
     {
@@ -3533,6 +3569,7 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
                 .is_some_and(|t| t.ends_with("/attachedTemplate"));
             if attached {
                 dropped = true;
+                taken.template = true;
             }
             !attached
         });
@@ -3679,7 +3716,7 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
         if !usual_prefixes(&root) {
             return Err(one(odd_file()));
         }
-        if word && strip_settings(&mut root) {
+        if word && strip_settings(&mut root, &mut taken) {
             let mut text = String::from(xml::DECLARATION);
             root.write(&mut text);
             changed.insert(name.clone(), text.into_bytes());
@@ -3880,6 +3917,7 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
         styles,
         pages,
         drawn,
+        taken,
     })
 }
 
@@ -3969,6 +4007,7 @@ pub fn edit(
         mut live,
         styles,
         drawn,
+        taken,
         ..
     } = open(archive, bounds, job.fill.is_some())?;
     let late = || {
@@ -4409,11 +4448,11 @@ pub fn edit(
         troubles.truncate(MAX_TROUBLES);
         return Err(troubles);
     }
-    let mut said;
+    let mut said = taken.told();
     {
         let mut graft = graft!();
         graft.finish();
-        said = std::mem::take(&mut graft.work.said);
+        said.append(&mut graft.work.said);
     }
     if counts {
         places.tidy(&mut stories[..live]);
