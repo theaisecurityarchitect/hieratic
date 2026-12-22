@@ -466,6 +466,27 @@ fn is_bitmap(data: &[u8]) -> bool {
         || data.starts_with(b"GIF89a")
 }
 
+/// What a prefix stands for at a place among the namespaces in force, each
+/// of which names the one before it in its chain. It is the address itself
+/// and no copy: an address is as long as its file likes, and it is asked for
+/// at every element and attribute.
+fn resolve<'a>(
+    scopes: &[(usize, &'a str, &'a str)],
+    mut at: usize,
+    prefix: &str,
+) -> Option<&'a str> {
+    loop {
+        let (parent, p, uri) = scopes[at];
+        if p == prefix {
+            return (!uri.is_empty()).then_some(uri);
+        }
+        if at == 0 {
+            return None;
+        }
+        at = parent;
+    }
+}
+
 /// Reads the size of an SVG and refuses what could reach outside the
 /// file or run. Only elements that draw are let through, only in the
 /// namespace of SVG, and every address must point into the picture
@@ -531,18 +552,6 @@ fn svg(data: &[u8]) -> Result<Info, String> {
     // chain, so nothing is copied from element to element.
     let mut scopes: Vec<(usize, &str, &str)> =
         vec![(0, "xml", "http://www.w3.org/XML/1998/namespace")];
-    let resolve = |scopes: &[(usize, &str, &str)], mut at: usize, prefix: &str| -> Option<String> {
-        loop {
-            let (parent, p, uri) = scopes[at];
-            if p == prefix {
-                return (!uri.is_empty()).then(|| uri.to_owned());
-            }
-            if at == 0 {
-                return None;
-            }
-            at = parent;
-        }
-    };
     let split = |name: &str| -> (String, String) {
         match name.split_once(':') {
             Some((prefix, local)) => (prefix.to_owned(), local.to_owned()),
@@ -645,7 +654,7 @@ fn svg(data: &[u8]) -> Result<Info, String> {
                 }
             }
         }
-        if !drawing && !is_note_namespace(&namespace) {
+        if !drawing && !is_note_namespace(namespace) {
             return Err(format!(
                 "the SVG has a <{shown}> element that is not SVG; such content is refused"
             ));
@@ -657,7 +666,7 @@ fn svg(data: &[u8]) -> Result<Info, String> {
             let (prefix, local) = split(key);
             let shown: String = key.chars().take(40).collect();
             let of = if prefix.is_empty() {
-                String::new()
+                ""
             } else {
                 match resolve(&scopes, scope, &prefix) {
                     Some(uri) => uri,
@@ -668,7 +677,7 @@ fn svg(data: &[u8]) -> Result<Info, String> {
                     }
                 }
             };
-            let note = is_note_namespace(&of);
+            let note = is_note_namespace(of);
             if prefix == "xml" {
                 if !matches!(local.as_str(), "space" | "lang" | "id") {
                     return Err(format!(
@@ -1019,6 +1028,15 @@ pub fn solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_address_of_a_namespace_is_not_copied() {
+        let (first, second) = (String::from("urn:first"), String::from("urn:second"));
+        let scopes = [(0, "xml", "urn:xml"), (0, "n", &*first), (1, "m", &*second)];
+        assert!(std::ptr::eq(resolve(&scopes, 2, "n").unwrap(), &*first));
+        assert!(std::ptr::eq(resolve(&scopes, 2, "m").unwrap(), &*second));
+        assert_eq!(resolve(&scopes, 1, "m"), None);
+    }
 
     #[test]
     fn png_size_and_resolution() {

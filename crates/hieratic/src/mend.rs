@@ -15,6 +15,21 @@ use crate::xml::{self, Element, Node, XmlLimits};
 const MAX_LENGTH: usize = 64 << 20;
 /// How deep entities stand in each other.
 const MAX_ENTITY_DEPTH: usize = 8;
+/// How often entities are written out in one SVG. Those that stand for
+/// nothing add no text, so the length alone does not bound the work.
+const MAX_ENTITY_USES: usize = 100_000;
+/// The longest name of an entity. Behind every `&` only so much is looked at.
+const MAX_ENTITY_NAME: usize = 256;
+/// How many letters are looked at behind all `&` together to find the names.
+const MAX_ENTITY_LOOKS: usize = 4 * MAX_LENGTH;
+
+/// The work of writing entities out: how many were, and how many letters
+/// were looked at for their names.
+#[derive(Default)]
+struct Spent {
+    uses: usize,
+    looks: usize,
+}
 
 /// A mended picture and the kinds of things that were taken out.
 pub(crate) type Mended = (Vec<u8>, BTreeSet<&'static str>);
@@ -137,7 +152,7 @@ fn plain_start(text: &str, lost: &mut BTreeSet<&'static str>) -> Result<String, 
         return Ok(rest.to_owned());
     }
     let mut out = String::with_capacity(rest.len());
-    expand(rest, &entities, 0, &mut out)?;
+    expand(rest, &entities, 0, &mut Spent::default(), &mut out)?;
     Ok(out)
 }
 
@@ -183,7 +198,7 @@ fn entity<'a>(text: &'a str, entities: &mut BTreeMap<&'a str, String>) -> Option
     if let Some(quote @ ('"' | '\'')) = rest.chars().next() {
         let end = rest[1..].find(quote)?;
         let value = rest[1..=end].replace('"', "&#34;").replace('\'', "&#39;");
-        if entities.len() < 1000 {
+        if entities.len() < 1000 && name.len() <= MAX_ENTITY_NAME {
             entities.entry(name).or_insert(value);
         }
         let rest = &rest[end + 2..];
@@ -206,19 +221,32 @@ fn expand(
     text: &str,
     entities: &BTreeMap<&str, String>,
     depth: usize,
+    spent: &mut Spent,
     out: &mut String,
 ) -> Result<(), String> {
     let mut rest = text;
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at + 1..];
-        let end = rest.find(';').unwrap_or(0);
+        // No name that is kept is longer, so the end of one is near or it
+        // is none: a `&` that stands alone does not read on to the end.
+        let near = &rest.as_bytes()[..rest.len().min(MAX_ENTITY_NAME + 1)];
+        let end = near.iter().position(|b| *b == b';');
+        spent.looks += end.map_or(near.len(), |end| end + 1);
+        if spent.looks > MAX_ENTITY_LOOKS {
+            return Err("its entities take too long to write out".into());
+        }
+        let end = end.unwrap_or(0);
         match entities.get(&rest[..end]) {
             Some(value) => {
                 if depth == MAX_ENTITY_DEPTH {
                     return Err("its entities stand in each other too deeply".into());
                 }
-                expand(value, entities, depth + 1, out)?;
+                spent.uses += 1;
+                if spent.uses > MAX_ENTITY_USES {
+                    return Err("its entities are used too often".into());
+                }
+                expand(value, entities, depth + 1, spent, out)?;
                 rest = &rest[end + 1..];
             }
             None => out.push('&'),
@@ -245,6 +273,14 @@ fn namespace_of<'a>(e: &'a Element, prefix: &str) -> &'a str {
             None => false,
         })
         .map_or("", |(_, v)| v)
+}
+
+/// What a prefix stands for where namespaces are in force. It is the
+/// address itself and no copy: an address is as long as its file likes, and
+/// it is asked for at every element and attribute.
+fn resolve<'s>(scopes: &'s [(String, String)], prefix: &str) -> &'s str {
+    let found = scopes.iter().rfind(|(p, _)| p == prefix);
+    found.map_or("", |(_, v)| v)
 }
 
 struct Mend<'a> {
@@ -297,13 +333,9 @@ impl Mend<'_> {
         in_text: bool,
         add_namespace: bool,
     ) {
-        let resolve = |scopes: &[(String, String)], prefix: &str| -> String {
-            let found = scopes.iter().rfind(|(p, _)| p == prefix);
-            found.map_or_else(String::new, |(_, v)| v.clone())
-        };
         let (prefix, name) = e.name.split_once(':').unwrap_or(("", &e.name));
         let uri = resolve(scopes, prefix);
-        let note = is_note_namespace(&uri);
+        let note = is_note_namespace(uri);
         if uri != SVG_NS && !note {
             self.lost.insert("content that is not SVG");
             return;
@@ -372,11 +404,11 @@ impl Mend<'_> {
                 continue;
             }
             let space = if of.is_empty() {
-                String::new()
+                ""
             } else {
                 resolve(scopes, of)
             };
-            let noted = is_note_namespace(&space);
+            let noted = is_note_namespace(space);
             if !(of.is_empty() || space == XLINK_NS || space == SVG_NS || noted) {
                 continue;
             }
@@ -735,5 +767,69 @@ mod tests {
             };
             mend.sheet(sheet, 0);
         }
+    }
+
+    #[test]
+    fn the_address_of_a_namespace_is_not_copied() {
+        let scopes = vec![
+            ("n".to_owned(), "urn:first".to_owned()),
+            (String::new(), SVG_NS.to_owned()),
+            ("n".to_owned(), "urn:second".to_owned()),
+        ];
+        assert!(std::ptr::eq(resolve(&scopes, "n"), scopes[2].1.as_str()));
+        assert!(std::ptr::eq(resolve(&scopes, ""), scopes[1].1.as_str()));
+        assert_eq!(resolve(&scopes, "m"), "");
+    }
+
+    #[test]
+    fn a_sign_without_an_end_is_not_read_to_the_end() {
+        let entities = BTreeMap::from([("a", String::from("b"))]);
+        let text = format!("{}{}", "&".repeat(100), "x".repeat(100_000));
+        let (mut spent, mut out) = (Spent::default(), String::new());
+        expand(&text, &entities, 0, &mut spent, &mut out).unwrap();
+        assert_eq!(out, text);
+        assert!(
+            spent.looks <= 100 * (MAX_ENTITY_NAME + 1),
+            "{}",
+            spent.looks
+        );
+        // What is looked at is counted, and has an end.
+        let mut spent = Spent {
+            looks: MAX_ENTITY_LOOKS - 100,
+            uses: 0,
+        };
+        let why = expand(&text, &entities, 0, &mut spent, &mut String::new()).unwrap_err();
+        assert!(why.contains("too long"), "{why}");
+        // A name that is longer than what is looked at is not kept, so
+        // whatever names it cannot be read.
+        for (length, known) in [(MAX_ENTITY_NAME, true), (MAX_ENTITY_NAME + 1, false)] {
+            let name = "n".repeat(length);
+            let text =
+                format!("<!DOCTYPE svg [<!ENTITY {name} \"x\">]>{HEAD}<desc>&{name};</desc></svg>");
+            let mut left = 0;
+            let read = mended(text.as_bytes(), 100, &mut left);
+            assert_eq!(read.is_ok(), known, "{length}");
+        }
+    }
+
+    #[test]
+    fn entities_that_stand_for_nothing_are_counted() {
+        // Each of seven names the one before it eight times, and the first
+        // one nothing: no text comes of it, only work.
+        let chain = |each: usize| {
+            let names: String = (1..8)
+                .map(|i| {
+                    format!(
+                        "<!ENTITY a{i} \"{}\">",
+                        format!("&a{};", i - 1).repeat(each)
+                    )
+                })
+                .collect();
+            format!("<!DOCTYPE svg [<!ENTITY a0 \"\">{names}]>{HEAD}<desc>&a7;</desc></svg>")
+        };
+        let mut left = 0;
+        assert!(mended(chain(2).as_bytes(), 100, &mut left).is_ok());
+        let why = mended(chain(8).as_bytes(), 100, &mut left).unwrap_err();
+        assert!(why.contains("used too often"), "{why}");
     }
 }
