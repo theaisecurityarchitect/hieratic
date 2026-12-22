@@ -51,7 +51,7 @@ fn paint(
     const MOST: f64 = 16.0e6;
     /// The longest side in points: what Word can place.
     const LONGEST: f64 = 1584.0;
-    /// The longest time for one page.
+    /// The longest time for one page, for all steps of drawing it together.
     const TIME: Duration = Duration::from_secs(10);
 
     if page == 0 {
@@ -63,15 +63,16 @@ fn paint(
     let mut fonts = medu::FontBook::empty();
     let [plain, _] = iteru::font::bundled_files();
     fonts.add_bytes(std::sync::Arc::new(plain));
-    let time = || {
-        let rest = until.map_or(TIME, |u| u.saturating_duration_since(Instant::now()));
-        medu::Limits {
-            max_time: Some(rest.min(TIME)),
-            max_pages: 4,
-            max_rounds: 2,
-            max_page_pixels: 2 * MOST as u64,
-            ..medu::Limits::default()
-        }
+    // The page is measured twice and then drawn: one end for the three, and
+    // none of them later than the document may take.
+    let end = Instant::now() + TIME;
+    let end = until.map_or(end, |until| until.min(end));
+    let time = || medu::Limits {
+        max_time: Some(end.saturating_duration_since(Instant::now())),
+        max_pages: 4,
+        max_rounds: 2,
+        max_page_pixels: 2 * MOST as u64,
+        ..medu::Limits::default()
     };
     // A page as wide as said, with the one of the file over all of it.
     let sheet = |width: f64, own: bool| {
