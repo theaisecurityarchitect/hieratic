@@ -218,6 +218,75 @@ fn orientation(exif: &[u8]) -> Option<u16> {
     None
 }
 
+/// Counts what the strips or tiles of a TIFF picture take to read, beyond
+/// the dots of the picture itself.
+///
+/// Each of them names the bytes it is stored in. Several can name the same
+/// bytes, which are then read once for each; so together they may not name
+/// more bytes than the file has. One that is a JPEG has a size of its own,
+/// and all of it is read whatever the strip needs of it; so these sizes are
+/// what is counted.
+fn parts_counted(
+    reader: &mut tiff::decoder::Decoder<Cursor<&[u8]>>,
+    data: &[u8],
+    dots: u64,
+    left: &mut u64,
+) -> Result<(), String> {
+    let damaged = || "the TIFF picture is damaged or cut off".to_owned();
+    let (starts, lengths) = match reader.get_chunk_type() {
+        tiff::decoder::ChunkType::Strip => (Tag::StripOffsets, Tag::StripByteCounts),
+        tiff::decoder::ChunkType::Tile => (Tag::TileOffsets, Tag::TileByteCounts),
+    };
+    let mut list = |tag| {
+        let found = reader.find_tag_unsigned_vec::<u64>(tag);
+        found.ok().flatten().ok_or_else(damaged)
+    };
+    let (starts, lengths) = (list(starts)?, list(lengths)?);
+    let named = lengths.iter().fold(0u64, |sum, n| sum.saturating_add(*n));
+    if starts.len() != lengths.len() || named > data.len() as u64 {
+        return Err(damaged());
+    }
+    let compression = reader.find_tag_unsigned::<u16>(Tag::Compression);
+    if compression.ok().flatten() != Some(7) {
+        return Ok(());
+    }
+    let tables = reader.get_tag_u8_vec(Tag::JPEGTables).ok();
+    let mut inside = 0u64;
+    for (start, length) in starts.iter().zip(&lengths) {
+        let part = usize::try_from(*start)
+            .ok()
+            .zip(usize::try_from(*length).ok())
+            .and_then(|(start, length)| data.get(start..start.checked_add(length)?))
+            .ok_or_else(damaged)?;
+        // The tables that all share stand in front, as where it is read.
+        let whole = match &tables {
+            Some(tables) if tables.len() >= 2 && part.len() >= 2 => {
+                Cow::Owned([&tables[..tables.len() - 2], &part[2..]].concat())
+            }
+            Some(_) => return Err(damaged()),
+            None => Cow::Borrowed(part),
+        };
+        let source = zune_jpeg::zune_core::bytestream::ZCursor::new(&*whole);
+        let mut jpeg = zune_jpeg::JpegDecoder::new(source);
+        jpeg.decode_headers().map_err(|_| damaged())?;
+        let (width, height) = jpeg.dimensions().ok_or_else(damaged)?;
+        inside = inside.saturating_add((width as u64).saturating_mul(height as u64));
+        if inside > 2 * MAX_DOTS {
+            return Err(
+                "the strips or tiles of the TIFF picture hold far more than the picture shows; convert it to PNG or JPEG"
+                    .into(),
+            );
+        }
+    }
+    *left = left.checked_sub(inside.saturating_sub(dots)).ok_or_else(|| {
+        format!(
+            "the WebP and TIFF pictures of a document may have {} million pixels together; hand over PNG or JPEG",
+            ALL_DOTS / 1_000_000
+        )
+    })?;
+    Ok(())
+}
+
 fn tiff(data: &[u8], max_side: u32, left: &mut u64) -> Result<Dots, String> {
     let damaged = |e: tiff::TiffError| match e {
         tiff::TiffError::UnsupportedError(_) => {
@@ -234,6 +303,12 @@ fn tiff(data: &[u8], max_side: u32, left: &mut u64) -> Result<Dots, String> {
     limits.intermediate_buffer_size = 400_000_000;
     limits.ifd_value_size = 8_000_000;
     reader = reader.with_limits(limits);
+    parts_counted(
+        &mut reader,
+        data,
+        u64::from(width) * u64::from(height),
+        left,
+    )?;
     let odd = || {
         "the TIFF picture has colours Hieratic does not read; convert it to PNG or JPEG".to_owned()
     };
@@ -1005,5 +1080,95 @@ mod tests {
             let _ = shown(&whole[..end], 100, &mut { ALL_DOTS });
         }
         assert!(shown(b"RIFF\0\0\0\0WEBPVP8 ", 100, &mut left).is_err());
+    }
+
+    /// A grey JPEG of one shade, which is as short as a JPEG of its size
+    /// can be.
+    fn plain_jpeg(width: u16, height: u16) -> Vec<u8> {
+        let mut out = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
+        out.extend([1; 64]);
+        out.extend([0xFF, 0xC0, 0, 11, 8]);
+        out.extend(height.to_be_bytes());
+        out.extend(width.to_be_bytes());
+        out.extend([1, 1, 0x11, 0]);
+        for table in [0x00, 0x10] {
+            out.extend([0xFF, 0xC4, 0, 20, table, 1]);
+            out.extend([0; 16]);
+        }
+        out.extend([0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0]);
+        let blocks = usize::from(width).div_ceil(8) * usize::from(height).div_ceil(8);
+        out.extend(vec![0; (blocks * 2).div_ceil(8)]);
+        out.extend([0xFF, 0xD9]);
+        out
+    }
+
+    /// A grey TIFF whose strips, each of so many rows, all are this JPEG.
+    fn tiff_of(jpeg: &[u8], width: u32, height: u32, rows: u32) -> Vec<u8> {
+        let strips = height.div_ceil(rows);
+        let mut out = b"II*\0\0\0\0\0".to_vec();
+        out.extend(jpeg);
+        out.resize(out.len().next_multiple_of(2), 0);
+        let starts = out.len() as u32;
+        out.extend(8u32.to_le_bytes().repeat(strips as usize));
+        let lengths = out.len() as u32;
+        let length = jpeg.len() as u32;
+        out.extend(length.to_le_bytes().repeat(strips as usize));
+        let directory = out.len() as u32;
+        out[4..8].copy_from_slice(&directory.to_le_bytes());
+        let one = strips == 1;
+        let tags = [
+            (256u16, 4u16, 1, width),
+            (257, 4, 1, height),
+            (258, 3, 1, 8),
+            (259, 3, 1, 7),
+            (262, 3, 1, 1),
+            (273, 4, strips, if one { 8 } else { starts }),
+            (277, 3, 1, 1),
+            (278, 4, 1, rows),
+            (279, 4, strips, if one { length } else { lengths }),
+        ];
+        out.extend((tags.len() as u16).to_le_bytes());
+        for (tag, kind, count, value) in tags {
+            out.extend(tag.to_le_bytes());
+            out.extend(kind.to_le_bytes());
+            out.extend(count.to_le_bytes());
+            out.extend(value.to_le_bytes());
+        }
+        out.extend([0; 4]);
+        out
+    }
+
+    #[test]
+    fn strips_of_a_tiff_do_not_share_their_bytes() {
+        // Each strip in its own JPEG is the picture it says it is.
+        let mut left = ALL_DOTS;
+        let whole = tiff_of(&plain_jpeg(16, 16), 16, 16, 16);
+        let dots = tiff(&whole, 100, &mut left).unwrap();
+        assert_eq!((dots.width, dots.height, left), (16, 16, ALL_DOTS - 256));
+        // Three strips that all name the one JPEG name more bytes than the
+        // file has.
+        let shared = tiff_of(&plain_jpeg(16, 8), 16, 24, 8);
+        let why = tiff(&shared, 100, &mut left).err().unwrap();
+        assert!(why.contains("damaged"), "{why}");
+    }
+
+    #[test]
+    fn a_jpeg_in_a_tiff_counts_with_its_own_size() {
+        // A strip of eight by eight dots in a JPEG of 64 by 64: all of the
+        // JPEG is read, so all of it is counted, whatever becomes of it.
+        let mut left = ALL_DOTS;
+        let _ = tiff(&tiff_of(&plain_jpeg(64, 64), 8, 8, 8), 100, &mut left);
+        assert_eq!(left, ALL_DOTS - 64 * 64);
+        // And one that holds more than twice the most a picture may have is
+        // not read at all.
+        let mut left = ALL_DOTS;
+        let large = tiff_of(&plain_jpeg(10_001, 10_000), 8, 8, 8);
+        let why = tiff(&large, 100, &mut left).err().unwrap();
+        assert!(why.contains("far more than the picture shows"), "{why}");
+        assert_eq!(left, ALL_DOTS - 64);
+        // Nor when the document has no dots left for it.
+        let mut left = 100;
+        let why = tiff(&tiff_of(&plain_jpeg(64, 64), 8, 8, 8), 100, &mut left);
+        assert!(why.err().unwrap().contains("together"));
     }
 }
