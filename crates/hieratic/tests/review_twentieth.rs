@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use hieratic::{Files, Options};
 
 const SVG: &str = "xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 9 9\"";
@@ -39,4 +41,19 @@ fn entities_of_an_svg_that_stand_for_nothing_are_counted() {
     common::Package::open(&bytes).assert_sound();
     let why = with_picture(chain(8)).unwrap_err();
     assert!(why.contains("entities are used too often"), "{why}");
+}
+
+#[test]
+fn a_formula_of_a_source_that_does_not_end_is_looked_for_once() {
+    let open = "\\(".repeat(200_000);
+    let started = Instant::now();
+    let text = hieratic::bib::latex::plain(&open);
+    assert_eq!(text, "");
+    // One that ends is still a formula.
+    assert_eq!(hieratic::bib::latex::plain("a \\(x\\) \\(b"), "a x b");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
 }

@@ -164,12 +164,18 @@ pub fn marked(value: &str) -> String {
     let mut next = PROTECT;
     // How many single quotation marks are open.
     let mut single = 0usize;
+    // Where the last formula in round brackets ends. Behind it none is
+    // looked for: each `\(` without an end would read on to the end.
+    let last = chars.windows(2).rposition(|w| w == ['\\', ')']);
     let mut i = 0;
     while let Some(&c) = chars.get(i) {
         i += 1;
         let look = std::mem::replace(&mut next, PROTECT);
         match c {
-            '\\' => i = command(&chars, i, &mut out, &mut next),
+            '\\' => {
+                let ends = last.is_some_and(|last| last > i);
+                i = command(&chars, i, ends, &mut out, &mut next);
+            }
             '{' => {
                 out.push(look.0);
                 open.push(look.1);
@@ -231,8 +237,15 @@ pub fn marked(value: &str) -> String {
 }
 
 /// Reads a command whose backslash was read. Returns where to go on; `next`
-/// is what the brace that follows means.
-fn command(chars: &[char], mut i: usize, out: &mut String, next: &mut (char, char)) -> usize {
+/// is what the brace that follows means, and `ends` says whether a formula
+/// in round brackets that begins here ends somewhere.
+fn command(
+    chars: &[char],
+    mut i: usize,
+    ends: bool,
+    out: &mut String,
+    next: &mut (char, char),
+) -> usize {
     let Some(&first) = chars.get(i) else {
         // Nothing follows: it is only a sign.
         out.push('\\');
@@ -240,6 +253,7 @@ fn command(chars: &[char], mut i: usize, out: &mut String, next: &mut (char, cha
     };
     let start = i;
     if first == '('
+        && ends
         && let Some(end) = chars[i..].windows(2).position(|w| w == ['\\', ')'])
     {
         let tex: String = chars[i + 1..i + end].iter().collect();
