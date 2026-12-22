@@ -318,12 +318,15 @@ fn what_is_wrong_with_a_picture_is_said() {
         r#"[["t", {"type": "image", "src": "wide.png", "align": "center"}]]"#,
         "block of its own",
     );
-    // Without files, the name of the option is given.
+    // Without files, it says that they have to be handed over.
     let found = problems_with(
         r#"[{"type": "image", "src": "logo.png"}]"#,
         &Options::default(),
     );
-    assert!(found[0].contains("--file"), "{found:?}");
+    assert!(
+        found[0].contains("hand the picture over under this name") && !found[0].contains("--"),
+        "{found:?}"
+    );
     let mut files = Files::new();
     files.insert("x.webp", b"RIFF\0\0\0\0WEBPVP8 ".to_vec());
     files.insert(

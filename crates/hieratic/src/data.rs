@@ -71,6 +71,23 @@ pub fn locale_of_lang(lang: &str) -> crate::format::Locale {
     medu_template::locale_of(lang, None)
 }
 
+/// What stands before the decimal places in a language, and between the
+/// entries of a list in a formula. Where the comma is taken for the one, the
+/// semicolon is for the other; in Switzerland it is with a point as well.
+pub(crate) fn signs_of_lang(lang: &str) -> (&'static str, &'static str) {
+    let one = crate::format::Decimal::from_int(1);
+    let comma = locale_of_lang(lang).number(one, 1).contains(',');
+    let swiss = lang
+        .split(['-', '_'])
+        .skip(1)
+        .any(|p| p.eq_ignore_ascii_case("CH") || p.eq_ignore_ascii_case("LI"));
+    match comma {
+        true => (",", ";"),
+        false if swiss => (".", ";"),
+        false => (".", ","),
+    }
+}
+
 /// Fills the data into a document and resolves repetition, conditions and
 /// components. `data` given by the caller is laid over the document's own
 /// `data`, key by key. The result has no `data` and no `components` left;

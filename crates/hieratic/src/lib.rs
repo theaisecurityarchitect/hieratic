@@ -54,6 +54,7 @@ pub mod index;
 pub mod inline_box;
 pub mod literature;
 mod lock;
+mod marks;
 pub mod math;
 mod mend;
 mod merge;

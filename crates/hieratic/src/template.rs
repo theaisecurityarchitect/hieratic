@@ -2654,7 +2654,7 @@ impl Template {
         }
         if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
             return Err(
-                "the template is an old Word file (.doc or .dot) or is encrypted with a password; take the encryption off with its password first (--password-file on the command line), or save it as .docx or .dotx without one"
+                "the template is an old Word file (.doc or .dot) or is encrypted with a password; take the encryption off with its password first, or save it as .docx or .dotx without one"
                     .into(),
             );
         }

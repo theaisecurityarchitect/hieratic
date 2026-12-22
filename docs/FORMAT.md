@@ -84,8 +84,20 @@ warning: /content/0/numbered: has no effect: the headings of this document are n
 There is a warning for `"numbered": true` where headings are not numbered, a
 table of contents without headings it could list, `column_gutter` and `column_rule` on
 a page with one column, and `number_align` without `numbering`. With
-`--json` they stand in `warnings`. Changes to a file (`edit`) give none, and
-about what can come from a template nothing is said.
+`--json` they stand in `warnings`. About what can come from a template nothing
+is said.
+
+Two more tell what a reader would stumble over:
+
+- Signs of Markdown in a text, such as `# Title`, `**bold**`, `` `code` ``,
+  `[words](https://…)` or a line that starts with `- `. Texts are not read as
+  Markdown, so the signs are printed as they stand; the hint names the element
+  to write. What is hardly ever Markdown, such as `*` alone or `# of items` in
+  a table, is not told, nor are the texts of `code`. These are the only
+  warnings about the texts in `changes`.
+- A table of contents, a list of figures and an index have no page numbers
+  until Word fills them in. Hieratic does not lay out pages, and does not
+  guess.
 
 ## The document
 
@@ -179,7 +191,7 @@ table cells, tables, spans and links.
 | `script` | `"super"` or `"sub"`. `baseline_shift` raises or lowers by a length. |
 | `smallcaps`, `case` | Small capitals; `"case": "upper"` shows capitals whatever was typed, `"lower"` small letters. Word has no small letters of that kind, so they are written small. |
 | `tracking` | Extra space between letters; negative values tighten. |
-| `lang` | The language, for example `"en-GB"` or `"de-DE"`. Spelling and hyphenation in Word follow it. The country can also stand apart, as `region`: `"CH"`. |
+| `lang` | The language, for example `"en-GB"` or `"de-DE"`. Spelling and hyphenation in Word follow it. The decimal sign and the sign between the entries of a list, which the file names for Word, do too, unless a template brings its own. The country can also stand apart, as `region`: `"CH"`. |
 | `smart_quotes` | Whether straight quotation marks in the text become those of the language. |
 | `dir` | `"ltr"` or `"rtl"`. Right-to-left paragraphs are aligned and numbered from the right. |
 | `hidden` | Hidden text. |

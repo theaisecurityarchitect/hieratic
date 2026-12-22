@@ -3393,7 +3393,7 @@ fn open(archive: &[u8], bounds: &EditLimits, fills: bool) -> Result<Opened, Vec<
     if archive.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
         return Err(one(Trouble::hint(
             "the file is an old Word file (.doc) or is encrypted with a password",
-            "take the encryption off with its password first (--password-file on the command line), or save it as .docx without one",
+            "take the encryption off with its password first, or save it as .docx without one",
         )));
     }
     let unread = |e: String| {

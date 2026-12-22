@@ -38,7 +38,8 @@ let docx: Vec<u8> = hieratic::render(json_bytes, &options)?;
 - `check_with_options(json, &options) -> Vec<Problem>`: an empty list means
   `render` takes the document.
 - `examine(json, &options) -> Result<Vec<Problem>, Error>` also gives
-  warnings: things the document says that have no effect.
+  warnings: things the document says that have no effect, signs of Markdown
+  in its texts, and lists of pages whose numbers Word has yet to fill in.
 - `Problem { path, message, hint }`: `path` is a JSON Pointer such as
   `/content/3/columns`, empty for the whole document; `hint` says how to put
   it right, where that can be told.

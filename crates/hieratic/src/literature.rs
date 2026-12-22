@@ -774,7 +774,7 @@ fn read_works(
                     at(cx, i, &mut |cx| {
                         cx.error_hint(
                             format!("no file named \"{}\" was handed over", shorten(name)),
-                            "hand it over under this name: --file on the command line, Files in the library",
+                            "hand it over under this name",
                         );
                     });
                     continue;

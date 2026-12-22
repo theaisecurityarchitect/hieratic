@@ -18,6 +18,9 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
     let mut out = Vec::new();
     // The file that is changed may have what is missing here.
     if doc.edit.is_some() {
+        if let Some(changes) = json.get("changes") {
+            crate::marks::look_at_changes(changes, MOST, &mut out);
+        }
         return out;
     }
     let mut found = Found {
@@ -55,6 +58,11 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
             });
         }
     }
+    // What is told of every document that has such a thing comes last.
+    let mut notes = Vec::new();
+    for path in found.numbers {
+        notes.push(unnumbered(path));
+    }
     for (path, depth) in found.contents {
         if found.top.is_none_or(|top| top > depth) {
             out.push(Problem {
@@ -67,8 +75,11 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
                 },
                 hint: Some("write chapters as {\"type\": \"heading\", \"level\": 1, \"text\": \"…\"}".into()),
             });
+        } else {
+            notes.push(unnumbered(path));
         }
     }
+    notes.sort_by(|a, b| a.path.cmp(&b.path));
     // The pages: that of the document, and those of its sections.
     let blocks: Vec<(String, &Value)> = match content {
         Some(Value::Array(list)) => {
@@ -141,8 +152,27 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
             }
         }
     }
+    for key in ["content", "page"] {
+        if let Some(value) = json.get(key) {
+            crate::marks::look(value, format!("/{key}"), MOST, &mut out);
+        }
+    }
+    out.extend(notes);
     out.truncate(MOST);
     out
+}
+
+/// A list of pages whose numbers are not known before Word lays them out.
+fn unnumbered(path: String) -> Problem {
+    Problem {
+        path,
+        message: "has no page numbers until Word fills them in: Hieratic does not lay out pages"
+            .into(),
+        hint: Some(
+            "nothing is wrong with the document; Word fills them in when it opens the file, and may ask before. Tell the reader, who can also do it by hand: a click into it and F9, in LibreOffice Tools, Update"
+                .into(),
+        ),
+    }
 }
 
 /// A property and its name as it is written, which can be with "-".
@@ -152,7 +182,7 @@ fn get<'v>(map: &'v Map<String, Value>, key: &str) -> Option<(&'v String, &'v Va
 }
 
 /// A name as a step of a JSON Pointer.
-fn pointer(key: &str) -> String {
+pub(crate) fn pointer(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
 
@@ -168,6 +198,8 @@ struct Found {
     numbered: Vec<String>,
     /// Where tables of contents stand, and how many levels they list.
     contents: Vec<(String, u64)>,
+    /// Where lists of figures and indexes stand.
+    numbers: Vec<String>,
     /// The highest level of a heading.
     top: Option<u64>,
 }
@@ -217,6 +249,9 @@ impl Found {
             }
             Some("toc") if !given("target") && self.contents.len() < MOST => {
                 self.contents.push((path.to_owned(), number("depth", 3)));
+            }
+            Some("toc" | "index") if self.numbers.len() < MOST => {
+                self.numbers.push(path.to_owned());
             }
             _ => {}
         }

@@ -167,8 +167,14 @@ fn warnings(rest: &str) -> Vec<Problem> {
 
 #[test]
 fn what_has_no_effect_is_told() {
-    let paths =
-        |rest: &str| -> Vec<String> { warnings(rest).into_iter().map(|w| w.path).collect() };
+    // That Word fills in the numbers of pages is told of every good table of
+    // contents (tests/told.rs) and is not looked at here.
+    let paths = |rest: &str| -> Vec<String> {
+        let told = warnings(rest).into_iter();
+        told.filter(|w| !w.message.starts_with("has no page numbers until"))
+            .map(|w| w.path)
+            .collect()
+    };
     let heading = r#""content": ["a", {"type": "h1", "numbered": true, "text": "b"}]"#;
     assert_eq!(paths(heading), ["/content/1/numbered"]);
     let styles = r#""styles": {"heading": {"numbering": "1.1"}}"#;

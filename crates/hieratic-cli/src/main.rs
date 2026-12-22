@@ -418,6 +418,23 @@ fn plain_json(value: &serde_json::Value) -> String {
     out
 }
 
+/// The problems with the options that help. The library knows of none.
+fn with_options(problems: Vec<Problem>) -> Vec<Problem> {
+    let one = |mut p: Problem| {
+        if let Some(hint) = p.hint.as_mut().filter(|h| h.starts_with("hand ")) {
+            if hint.contains(" over under ") {
+                hint.push_str(", with --file");
+            }
+        } else if p.message.contains("encrypted with a password") {
+            let hint = p.hint.get_or_insert_default();
+            hint.push_str(if hint.is_empty() { "" } else { " " });
+            hint.push_str("(--password-file opens it)");
+        }
+        p
+    };
+    problems.into_iter().map(one).collect()
+}
+
 fn as_json(problems: &[Problem]) -> Vec<serde_json::Value> {
     let one =
         |p: &Problem| serde_json::json!({"path": p.path, "message": p.message, "hint": p.hint});
@@ -566,7 +583,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(e) => {
-                    report(&e.problems(), args.json, false)?;
+                    report(&with_options(e.problems()), args.json, false)?;
                     Ok(ExitCode::from(1))
                 }
             }
@@ -600,7 +617,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(e) => {
-                    report(&e.problems(), args.json, to_stdout)?;
+                    report(&with_options(e.problems()), args.json, to_stdout)?;
                     Ok(ExitCode::from(1))
                 }
             }
@@ -614,7 +631,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(e) => {
-                    report(&e.problems(), args.json, false)?;
+                    report(&with_options(e.problems()), args.json, false)?;
                     Ok(ExitCode::from(1))
                 }
             }
@@ -638,7 +655,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(e) => {
-                    report(&e.problems(), args.json, false)?;
+                    report(&with_options(e.problems()), args.json, false)?;
                     Ok(ExitCode::from(1))
                 }
             }

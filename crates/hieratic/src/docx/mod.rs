@@ -1041,11 +1041,12 @@ fn settings(
             ],
         );
     }
+    let (decimal, list) = crate::data::signs_of_lang(lang);
     if !carry(&mut x, "w:decimalSymbol") {
-        x.val("w:decimalSymbol", ".");
+        x.val("w:decimalSymbol", decimal);
     }
     if !carry(&mut x, "w:listSeparator") {
-        x.val("w:listSeparator", ",");
+        x.val("w:listSeparator", list);
     }
     x.close("w:settings");
     x.finish()

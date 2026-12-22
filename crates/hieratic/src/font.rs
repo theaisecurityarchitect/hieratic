@@ -418,7 +418,7 @@ impl Decode for Fonts {
                 let Some(data) = cx.pictures.files.get(name).cloned() else {
                     cx.error(
                         format!("no file named \"{}\" was handed over", shorten(name)),
-                        Some("hand the font over under this name: --file on the command line, Files in the library; to use a font that is installed write its name as \"font\"".into()),
+                        Some("hand the font over under this name; to use a font that is installed write its name as \"font\"".into()),
                     );
                     return;
                 };

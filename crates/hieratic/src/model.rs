@@ -2410,7 +2410,7 @@ pub(crate) fn look_up_picture(
     {
         return Err((
             "Hieratic opens no web addresses and no files by itself".into(),
-            Some("hand the picture over under a name (--file on the command line, Files in the library) and write that name here, or use a \"data:\" address".into()),
+            Some("hand the picture over under a name and write that name here, or use a \"data:\" address".into()),
         ));
     }
     let found = match pictures.known.get(whole) {
@@ -2454,10 +2454,15 @@ pub(crate) fn look_up_picture(
             let names: Vec<&str> = pictures.files.names().take(2000).collect();
             match crate::decode::closest(src, names.iter().copied()) {
                 Some(near) => format!("did you mean \"{}\"?", shorten(near)),
-                None if names.is_empty() => "hand the picture over under this name: --file on the command line, Files in the library".into(),
+                None if names.is_empty() => "hand the picture over under this name".into(),
                 None => format!(
                     "the files handed over are: {}{}",
-                    names.iter().take(8).map(|n| shorten(n)).collect::<Vec<_>>().join(", "),
+                    names
+                        .iter()
+                        .take(8)
+                        .map(|n| shorten(n))
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     if names.len() > 8 { ", …" } else { "" }
                 ),
             }
@@ -9935,10 +9940,7 @@ impl Document {
                 let opened = match cx.pictures.files.get(name) {
                     None => Err((
                         format!("no file named \"{}\" was handed over", shorten(name)),
-                        Some(
-                            "hand the template over under this name: --file on the command line, Files in the library"
-                                .to_owned(),
-                        ),
+                        Some("hand the template over under this name".to_owned()),
                     )),
                     Some(data) => {
                         let wanted = named_sections(v);
@@ -10458,7 +10460,7 @@ impl Document {
             cx.key("edit", |cx| {
                 cx.error_hint(
                     format!("no file named \"{}\" was handed over", shorten(&edit.name)),
-                    "hand the file over under this name: --file on the command line, Files in the library",
+                    "hand the file over under this name",
                 );
             });
             return;

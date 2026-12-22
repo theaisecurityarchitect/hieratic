@@ -234,6 +234,8 @@ fn pictures_are_handed_over_by_name() {
     assert_eq!(code, 1);
     assert!(out.is_empty());
     assert!(err.contains("no file named \"logo\""), "{err}");
+    let (_, _, err) = run(&["check", "-"], doc);
+    assert!(err.contains("under this name, with --file"), "{err}");
     // A file that is not there is wrong usage.
     let (code, _, err) = run(
         &["render", "-", "-o", "-", "--file", "/nonexistent/x.png"],
