@@ -7,7 +7,8 @@
 //! is written anew first, and only then looked at. What is checked is then
 //! also what is passed on, and nothing can hide behind an unusual name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use crate::template::PREFIXES;
 use crate::xml::{self, Element, Node, XmlLimits};
@@ -18,6 +19,9 @@ const STRICT: &str = "http://purl.oclc.org/ooxml/";
 const USUAL: &str = "http://schemas.openxmlformats.org/";
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
+/// The most languages that are in force at one place. Each short name is
+/// looked for among them.
+const MAX_IN_FORCE: usize = 200;
 
 /// Languages with a usual short name that the checks do not go by.
 const MORE: &[(&str, &str)] = &[
@@ -105,23 +109,35 @@ fn may_be_unusual(data: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(data) else {
         return false;
     };
-    if text.contains(STRICT) {
-        return true;
-    }
+    text.contains(STRICT) || names_oddly(text).0
+}
+
+/// Whether a part names a language in another way than Word does, and how
+/// often the sign behind a name was looked for.
+fn names_oddly(text: &str) -> (bool, usize) {
+    let mut looks = 0;
     let of_word = text.contains("wordprocessingml/2006/main");
+    // The sign behind the word and the address behind the sign are the same
+    // for every "xmlns" that has no sign of its own: they are looked for
+    // once, or a part that says the word over and over is read as often.
+    let mut sign: Option<(usize, usize, Option<&str>)> = None;
     for (at, _) in text.match_indices("xmlns") {
-        let rest = &text[at + 5..];
-        let Some((name, rest)) = rest.split_once('=') else {
+        let from = at + 5;
+        if sign.is_none_or(|(equals, ..)| equals < from) {
+            looks += 1;
+            let Some(equals) = text[from..].find('=').map(|n| from + n) else {
+                // Nor has any that follows.
+                break;
+            };
+            let rest = text[equals + 1..].trim_start();
+            let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''));
+            let uri = quote.and_then(|quote| rest[1..].split(quote).next());
+            sign = Some((equals, text[..equals].trim_end().len(), uri));
+        }
+        let Some((_, end, Some(uri))) = sign else {
             continue;
         };
-        let name = name.trim();
-        let rest = rest.trim_start();
-        let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
-            continue;
-        };
-        let Some(uri) = rest[1..].split(quote).next() else {
-            continue;
-        };
+        let name = text[from..end.max(from)].trim_start();
         let odd = match name.strip_prefix(':') {
             None => of_word || prefix_of(uri).is_some(),
             Some("ve") => false,
@@ -131,26 +147,34 @@ fn may_be_unusual(data: &[u8]) -> bool {
             }
         };
         if odd {
-            return true;
+            return (true, looks);
         }
     }
-    false
+    (false, looks)
 }
 
 /// The languages that are in force at a place: short name and language.
-type Scope = Vec<(String, String)>;
+/// Each language is kept once and shared, however long its address is and
+/// however often it is used: two are the same if they are the same piece
+/// of memory.
+type Scope = Vec<(String, Rc<str>)>;
 
 /// The language a short name stands for at a place.
-fn look_up<'s>(scope: &'s Scope, prefix: &str) -> Option<&'s str> {
-    if prefix == "xml" {
-        return Some(XML);
-    }
+fn look_up<'s>(scope: &'s Scope, prefix: &str) -> Option<&'s Rc<str>> {
     scope
         .iter()
         .rev()
         .find(|(p, _)| p == prefix)
-        .map(|(_, u)| u.as_str())
+        .map(|(_, u)| u)
         .filter(|u| !u.is_empty())
+}
+
+/// Whether a short name stands for this language at a place.
+fn stands_for(scope: &Scope, prefix: &str, uri: &Rc<str>) -> bool {
+    if prefix == "xml" {
+        return **uri == *XML;
+    }
+    look_up(scope, prefix).is_some_and(|u| Rc::ptr_eq(u, uri))
 }
 
 struct Writer {
@@ -158,37 +182,79 @@ struct Writer {
     given: Scope,
     /// What is written.
     out: Scope,
+    /// Every language that was named, once.
+    known: BTreeSet<Rc<str>>,
     /// Whether the part is in the strict form.
     strict: bool,
     /// Whether nothing may stand without a short name.
     named: bool,
     /// How many short names were made up.
     made: usize,
+    /// How many bytes may still be written to say what a short name stands
+    /// for. A part that hides a short name that was made up has it said
+    /// again at every element, and its address with it.
+    room: usize,
 }
 
 impl Writer {
+    fn new(text: &str) -> Self {
+        Self {
+            given: Vec::new(),
+            out: Vec::new(),
+            known: BTreeSet::new(),
+            strict: text.contains(STRICT),
+            named: text.contains("wordprocessingml"),
+            made: 0,
+            // The usual addresses are a little longer than the strict ones.
+            room: 2 * text.len() + 4096,
+        }
+    }
+
+    /// The one piece of memory for a language.
+    fn shared(&mut self, uri: &str) -> Rc<str> {
+        if let Some(known) = self.known.get(uri) {
+            return known.clone();
+        }
+        let new: Rc<str> = uri.into();
+        self.known.insert(new.clone());
+        new
+    }
+
+    /// The language a short name of the part stands for.
+    fn given(&mut self, prefix: &str) -> Option<Rc<str>> {
+        if prefix == "xml" {
+            return Some(self.shared(XML));
+        }
+        look_up(&self.given, prefix).cloned()
+    }
+
     /// The short name a language is written with here; declares it at
     /// `attrs` if nothing above did. Short names are kept apart: one that
     /// belongs to another language is replaced.
-    fn name(&mut self, uri: &str, wish: &str, attrs: &mut Vec<(String, String)>) -> String {
+    fn name(
+        &mut self,
+        uri: &Rc<str>,
+        wish: &str,
+        attrs: &mut Vec<(String, String)>,
+    ) -> Result<String, String> {
         let usual = prefix_of(uri);
         let mut prefix = match usual {
             Some(p) => p.to_owned(),
             None if wish.is_empty() && self.named || owner_of(wish).is_some() => String::from("ns"),
             None => wish.to_owned(),
         };
-        if uri == XML {
-            return "xml".into();
+        if **uri == *XML {
+            return Ok("xml".into());
         }
         if usual.is_none() && prefix == "ns" {
             if let Some((p, _)) = self
                 .out
                 .iter()
                 .rev()
-                .find(|(p, u)| u == uri && p.starts_with("ns"))
-                && look_up(&self.out, p) == Some(uri)
+                .find(|(p, u)| Rc::ptr_eq(u, uri) && p.starts_with("ns"))
+                && stands_for(&self.out, p, uri)
             {
-                return p.clone();
+                return Ok(p.clone());
             }
             self.made += 1;
             prefix = format!("ns{}", self.made);
@@ -197,17 +263,24 @@ impl Writer {
                 prefix = format!("ns{}", self.made);
             }
         }
-        if look_up(&self.out, &prefix) != Some(uri) {
+        if !stands_for(&self.out, &prefix, uri) {
             let key = if prefix.is_empty() {
                 "xmlns".to_owned()
             } else {
                 format!("xmlns:{prefix}")
             };
+            let Some(room) = self.room.checked_sub(key.len() + uri.len()) else {
+                return Err("its languages are named over and over".into());
+            };
+            if self.out.len() >= MAX_IN_FORCE {
+                return Err("too many languages are in force at one place".into());
+            }
+            self.room = room;
             attrs.retain(|(k, _)| *k != key);
-            attrs.push((key, uri.to_owned()));
-            self.out.push((prefix.clone(), uri.to_owned()));
+            attrs.push((key, uri.to_string()));
+            self.out.push((prefix.clone(), uri.clone()));
         }
-        prefix
+        Ok(prefix)
     }
 
     /// Writes one element and what stands in it anew.
@@ -220,36 +293,47 @@ impl Writer {
                 None if key == "xmlns" => "",
                 None => continue,
             };
-            let uri = usual_uri(value).unwrap_or_else(|| value.clone());
+            let uri = match usual_uri(value) {
+                Some(usual) => self.shared(&usual),
+                None => self.shared(value),
+            };
             // Nobody gives the name of one language to another by chance.
-            if owner_of(prefix).is_some_and(|u| u != uri) && prefix_of(&uri).is_none() {
+            if owner_of(prefix).is_some_and(|u| *u != *uri) && prefix_of(&uri).is_none() {
                 return Err(format!("\"{prefix}\" is the name of another language"));
             }
             // Declared where it was declared before: declared at every use,
             // a long name would be written over and over.
             if !uri.is_empty() {
-                self.name(&uri, prefix, &mut attrs);
+                self.name(&uri, prefix, &mut attrs)?;
+            }
+            if self.given.len() >= MAX_IN_FORCE {
+                return Err("too many languages are in force at one place".into());
             }
             self.given.push((prefix.to_owned(), uri));
         }
         let unknown = |p: &str| format!("the short name \"{p}\" stands for nothing");
         let (prefix, local) = e.name.split_once(':').unwrap_or(("", &e.name));
-        let uri = match look_up(&self.given, prefix) {
-            Some(uri) => uri.to_owned(),
-            None if prefix.is_empty() => String::new(),
+        let uri = match self.given(prefix) {
+            Some(uri) => Some(uri),
+            None if prefix.is_empty() => None,
             None => return Err(unknown(prefix)),
         };
-        let mut name = if uri.is_empty() {
-            if look_up(&self.out, "").is_some() {
-                attrs.push(("xmlns".into(), String::new()));
-                self.out.push((String::new(), String::new()));
+        let mut name = match uri {
+            None => {
+                if look_up(&self.out, "").is_some() {
+                    if self.out.len() >= MAX_IN_FORCE {
+                        return Err("too many languages are in force at one place".into());
+                    }
+                    attrs.push(("xmlns".into(), String::new()));
+                    let none = self.shared("");
+                    self.out.push((String::new(), none));
+                }
+                local.to_owned()
             }
-            local.to_owned()
-        } else {
-            match self.name(&uri, prefix, &mut attrs) {
+            Some(uri) => match self.name(&uri, prefix, &mut attrs)? {
                 p if p.is_empty() => local.to_owned(),
                 p => format!("{p}:{local}"),
-            }
+            },
         };
         // The short names that are spoken of in values have to stay known.
         for (key, value) in &e.attrs {
@@ -258,11 +342,9 @@ impl Writer {
             }
             let (prefix, local) = key.split_once(':').unwrap_or(("", key));
             let mut key = key.clone();
-            let mut of = String::new();
+            let mut mc = false;
             if !prefix.is_empty() {
-                let uri = look_up(&self.given, prefix)
-                    .ok_or_else(|| unknown(prefix))?
-                    .to_owned();
+                let uri = self.given(prefix).ok_or_else(|| unknown(prefix))?;
                 // An attribute without a short name is of no language, so
                 // it needs one.
                 let wish = if owner_of(prefix).is_some() {
@@ -270,10 +352,9 @@ impl Writer {
                 } else {
                     prefix
                 };
-                key = format!("{}:{local}", self.name(&uri, wish, &mut attrs));
-                of = uri;
+                key = format!("{}:{local}", self.name(&uri, wish, &mut attrs)?);
+                mc = uri.ends_with("markup-compatibility/2006");
             }
-            let mc = of.ends_with("markup-compatibility/2006");
             let list = mc && matches!(local, "Ignorable" | "MustUnderstand" | "ProcessContent")
                 || name == "mc:Choice" && key == "Requires";
             let mut value = value.clone();
@@ -282,10 +363,10 @@ impl Writer {
                 for word in value.split_ascii_whitespace() {
                     let (p, rest) = word.split_once(':').unwrap_or((word, ""));
                     // What was never named says nothing.
-                    let Some(uri) = look_up(&self.given, p).map(str::to_owned) else {
+                    let Some(uri) = self.given(p) else {
                         continue;
                     };
-                    let p = self.name(&uri, p, &mut attrs);
+                    let p = self.name(&uri, p, &mut attrs)?;
                     words.push(if rest.is_empty() {
                         p
                     } else {
@@ -504,13 +585,7 @@ fn rewritten(data: &[u8], limits: XmlLimits) -> Option<Vec<u8>> {
     }
     let text = std::str::from_utf8(data).ok()?;
     let root = xml::parse_bytes(data, limits).ok()?;
-    let mut writer = Writer {
-        given: Vec::new(),
-        out: Vec::new(),
-        strict: text.contains(STRICT),
-        named: text.contains("wordprocessingml"),
-        made: 0,
-    };
+    let mut writer = Writer::new(text);
     let mut root = writer.element(&root, "").ok()?;
     // Word's own language stands at the top of its parts, where it is
     // looked for.
@@ -626,5 +701,56 @@ mod tests {
             let root = xml::parse_bytes(&out, XmlLimits::default()).unwrap();
             assert_eq!(root.text(), "\u{e4}\u{1f600}");
         }
+    }
+
+    #[test]
+    fn the_sign_behind_a_name_is_looked_for_once() {
+        // The word alone, over and over: no sign follows any of them, or
+        // the same one follows all.
+        let (said, rest) = ("xmlns ".repeat(1000), format!("=\"{W}\"/>"));
+        for (text, odd) in [
+            (format!("<a {said}/>"), false),
+            (format!("<a {said}{rest}"), true),
+        ] {
+            let (found, looks) = names_oddly(&text);
+            assert_eq!((found, looks), (odd, 1), "{}", &text[text.len() - 80..]);
+        }
+        // Each name with its own sign is still read for itself.
+        let text = format!("<a xmlns:w=\"{W}\" xmlns:q=\"urn:q\"><b xmlns=\"{W}\"/></a>");
+        assert_eq!(names_oddly(&text), (true, 3));
+    }
+
+    #[test]
+    fn a_long_address_is_not_said_again_at_every_element() {
+        // A made-up short name is hidden by one of the part, so every
+        // element below would have to say the address again.
+        let long = format!("urn:{}", "u".repeat(10_000));
+        let part = |inner: &str| {
+            format!(
+                "<a xmlns=\"{long}\" xmlns:w=\"{W}\"><q:b xmlns:q=\"urn:q\" xmlns:ns1=\"urn:v\">{inner}</q:b></a>"
+            )
+        };
+        let once = turned(&part("<c/>")).unwrap();
+        assert_eq!(once.matches(&long).count(), 2, "{}", once.len());
+        assert!(turned(&part(&"<c/>".repeat(1000))).is_none());
+        // Used by many elements, it is said once.
+        let text = format!(
+            "<a xmlns=\"{long}\" xmlns:w=\"{W}\">{}</a>",
+            "<c/>".repeat(1000)
+        );
+        assert_eq!(turned(&text).unwrap().matches(&long).count(), 1);
+    }
+
+    #[test]
+    fn languages_in_force_have_a_number() {
+        let nested = |depth: usize| {
+            let open: String = (0..depth)
+                .map(|i| format!("<q{i}:a xmlns:q{i}=\"urn:{i}\">"))
+                .collect();
+            let close: String = (0..depth).rev().map(|i| format!("</q{i}:a>")).collect();
+            format!("<w:document xmlns:w=\"{W}\" xmlns:x=\"{W}\">{open}{close}</w:document>")
+        };
+        assert!(turned(&nested(100)).is_some());
+        assert_eq!(turned(&nested(MAX_IN_FORCE)), None);
     }
 }
