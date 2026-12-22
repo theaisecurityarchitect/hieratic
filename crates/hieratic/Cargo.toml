@@ -23,7 +23,7 @@ serde = { version = "1", default-features = false, features = ["std"] }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 # The shared layer of the sibling project Kheru, of which only the charts are
 # used here. Pinned to one commit, taken from the copy on this machine.
-kheru-ooxml = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/kheru.git", rev = "86dfe9716e2f0468bcb0ab898eab529ec0033d7e" }
+kheru-ooxml = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/kheru.git", rev = "bb0409ac56aa398d876451eab8b7be5701f009a3" }
 # Reads and lays out diagrams; the sibling project for Mermaid. Pinned to one
 # commit, taken from the copy on this machine. The font for formulas, 1.3 MB,
 # is left out; Liberation Sans (SIL Open Font License 1.1, 0.8 MB) is part of

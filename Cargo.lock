@@ -690,7 +690,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "kheru-ooxml"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/kheru.git?rev=86dfe9716e2f0468bcb0ab898eab529ec0033d7e#86dfe9716e2f0468bcb0ab898eab529ec0033d7e"
+source = "git+https://github.com/theaisecurityarchitect/kheru.git?rev=bb0409ac56aa398d876451eab8b7be5701f009a3#bb0409ac56aa398d876451eab8b7be5701f009a3"
 dependencies = [
  "miniz_oxide 0.9.1",
 ]
@@ -840,7 +840,7 @@ dependencies = [
 [[package]]
 name = "office-lock"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/heseb.git?rev=1863745c6989ef36b6eab692a835ed9eb0a011ab#1863745c6989ef36b6eab692a835ed9eb0a011ab"
+source = "git+https://github.com/theaisecurityarchitect/heseb.git?rev=7fb88bbb6b4f093aefe637c9f37d12acf5dd53f4#7fb88bbb6b4f093aefe637c9f37d12acf5dd53f4"
 dependencies = [
  "aes",
  "cbc",
