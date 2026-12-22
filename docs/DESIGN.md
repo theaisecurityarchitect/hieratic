@@ -23,7 +23,7 @@ Decisions that hold until there is a good reason to change them.
    Diagrams are read and laid out by Iteru, which hands over a scene of
    shapes and texts; `src/diagram.rs` turns it into the shapes every document
    can have. Iteru is pinned like the others and built without its font for
-   formulas, which would take 1.3 MB.
+   formulas, which would take 0.9 MB.
    A page of a PDF file that is named as a picture is drawn by Medu, which has
    a reader and a painter for them; this is the feature `pdf-pages`, which can be
    left out of a build.

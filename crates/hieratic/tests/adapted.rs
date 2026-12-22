@@ -278,13 +278,20 @@ fn pages_are_bound_at_the_right() {
 
 /// A PDF file with one page: a red box.
 fn pdf() -> Vec<u8> {
-    let draws = "1 0 0 rg 10 10 80 30 re f";
-    let objects = [
+    pdf_with("1 0 0 rg 10 10 80 30 re f", "", &[])
+}
+
+/// A PDF file with one page, and more objects from the fifth on.
+fn pdf_with(draws: &str, resources: &str, more: &[&str]) -> Vec<u8> {
+    let mut objects = vec![
         "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
         "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_owned(),
-        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 50]/Contents 4 0 R/Resources<<>>>>".to_owned(),
+        format!(
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 50]/Contents 4 0 R/Resources<<{resources}>>>>"
+        ),
         format!("<</Length {}>>stream\n{draws}\nendstream", draws.len()),
     ];
+    objects.extend(more.iter().map(|&o| o.to_owned()));
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut at = Vec::new();
     for (i, o) in objects.iter().enumerate() {
@@ -357,6 +364,46 @@ fn a_page_of_a_pdf_file_is_a_picture() {
         files.insert("a.pdf", whole[..cut].to_vec());
         let _ = make(1, &files);
     }
+}
+
+/// Medu names a place in the sheet Hieratic makes for it, which nobody knows.
+#[cfg(feature = "pdf-pages")]
+#[test]
+fn a_damaged_pdf_file_is_named_by_its_place_in_the_document() {
+    let draws = "q 80 0 0 30 10 10 cm /I Do Q";
+    let photo = |filter: &str, data: &str| {
+        let image = format!(
+            "<</Type/XObject/Subtype/Image/Width 9/Height 9/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/{filter}/Length {}>>stream\n{data}\nendstream",
+            data.len()
+        );
+        pdf_with(draws, "/XObject<</I 5 0 R>>", &[&image])
+    };
+    let mut all = vec![
+        photo("DCTDecode", "no photo"),
+        photo("JPXDecode", "no photo"),
+        photo("FlateDecode", "no pixels"),
+        b"%PDF-1.4\nnothing".to_vec(),
+    ];
+    let whole = pdf();
+    all.extend((0..whole.len()).step_by(7).map(|cut| {
+        let mut torn = whole.clone();
+        torn[cut] ^= 0x15;
+        torn
+    }));
+    let mut refused = 0;
+    for file in all {
+        let mut options = Options::default();
+        options.files.insert("a.pdf", file);
+        let json = br#"{"hieratic": 1, "content": ["a", "b", {"type": "image", "src": "a.pdf"}]}"#;
+        if let Err(e) = hieratic::render(json, &options) {
+            let e = e.to_string();
+            assert!(e.contains("/content/2"), "{e}");
+            assert!(!e.contains("/content/0") && !e.contains("page.pdf"), "{e}");
+            println!("{e}");
+            refused += 1;
+        }
+    }
+    assert!(refused > 0);
 }
 
 #[test]

@@ -667,8 +667,9 @@ dependencies = [
 [[package]]
 name = "iteru"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/iteru.git?rev=1416e5f5453daa3f2cb9509b07819dbba53ac663#1416e5f5453daa3f2cb9509b07819dbba53ac663"
+source = "git+https://github.com/theaisecurityarchitect/iteru.git?rev=5db7a5be666f58d665faf9689633a7834842b884#5db7a5be666f58d665faf9689633a7834842b884"
 dependencies = [
+ "flate2",
  "harfrust",
  "png",
  "read-fonts 0.47.0",
@@ -690,7 +691,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "kheru-ooxml"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/kheru.git?rev=bb0409ac56aa398d876451eab8b7be5701f009a3#bb0409ac56aa398d876451eab8b7be5701f009a3"
+source = "git+https://github.com/theaisecurityarchitect/kheru.git?rev=f99af352fda27b3a211969b333eee3d1da87ff75#f99af352fda27b3a211969b333eee3d1da87ff75"
 dependencies = [
  "miniz_oxide 0.9.1",
 ]
@@ -761,7 +762,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "medu"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=db9d7931606db785ad552ef1c2d9561015e5adab#db9d7931606db785ad552ef1c2d9561015e5adab"
+source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=a0b2c87d4575993e36e826576abdab95e86be9d6#a0b2c87d4575993e36e826576abdab95e86be9d6"
 dependencies = [
  "flate2",
  "gif",
@@ -787,7 +788,7 @@ dependencies = [
 [[package]]
 name = "medu-template"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=db9d7931606db785ad552ef1c2d9561015e5adab#db9d7931606db785ad552ef1c2d9561015e5adab"
+source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=a0b2c87d4575993e36e826576abdab95e86be9d6#a0b2c87d4575993e36e826576abdab95e86be9d6"
 dependencies = [
  "serde_json",
 ]
@@ -840,7 +841,7 @@ dependencies = [
 [[package]]
 name = "office-lock"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/heseb.git?rev=7fb88bbb6b4f093aefe637c9f37d12acf5dd53f4#7fb88bbb6b4f093aefe637c9f37d12acf5dd53f4"
+source = "git+https://github.com/theaisecurityarchitect/heseb.git?rev=c336876ae8bc6d258efdf4eefd8e151ff8987b20#c336876ae8bc6d258efdf4eefd8e151ff8987b20"
 dependencies = [
  "aes",
  "cbc",

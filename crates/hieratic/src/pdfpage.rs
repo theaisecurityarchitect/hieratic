@@ -84,7 +84,13 @@ fn paint(
         serde_json::json!({ "medu": 1, "page": page, "content": [image] }).to_string()
     };
     let wrong = |e: medu::Error| {
-        let said = e.to_string();
+        let said = match e {
+            // The place is one in the sheet made here, not in the document.
+            medu::Error::Invalid(mut problems) if !problems.is_empty() => {
+                problems.swap_remove(0).message
+            }
+            e => e.to_string(),
+        };
         let why = ["cannot be shown: ", "cannot be read: "]
             .iter()
             .find_map(|w| said.rsplit_once(w))

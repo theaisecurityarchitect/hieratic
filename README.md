@@ -83,6 +83,6 @@ is ticked in the [roadmap](docs/ROADMAP.md).
 
 Diagrams are measured with Liberation Sans 2.1.5 (Copyright (c) 2010 Google
 Corporation, (c) 2012 Red Hat, Inc., with Reserved Font Name Liberation, under
-the SIL Open Font License 1.1), which comes with Iteru and takes 0.8 MB of the
+the SIL Open Font License 1.1), which comes with Iteru and takes 0.4 MB of the
 program. It is not put into the Word files. Whoever passes the program on adds
 the licence of the font; [NOTICE](NOTICE) says where it is.
