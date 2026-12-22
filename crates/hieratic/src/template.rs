@@ -586,6 +586,9 @@ const PART_KINDS: &[(&str, &str, &str)] = &[
 const MAX_TEMPLATE_PARTS: usize = 300;
 /// The most bytes they have together.
 const MAX_PARTS_BYTES: usize = 32 << 20;
+/// The most bytes the workbooks of their charts are unpacked to together,
+/// to see what they hold.
+const MAX_BOOK_BYTES: usize = 256 << 20;
 
 /// What is taken over from a template.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -643,6 +646,11 @@ pub struct Template {
     part_places: BTreeMap<String, usize>,
     /// How many dots of pictures were read to write them anew.
     dots: u64,
+    /// The workbooks that stay behind, by the names they had: none is
+    /// looked into twice.
+    left_books: BTreeSet<String>,
+    /// How many bytes workbooks were unpacked to.
+    book_bytes: usize,
 }
 
 impl Eq for Template {}
@@ -1766,16 +1774,25 @@ fn part_kind(rel: &Rel) -> Option<(&'static str, &'static str)> {
 }
 
 /// Whether the numbers behind a chart lie in a usual workbook, which runs
-/// and loads nothing.
-fn plain_workbook(data: &[u8]) -> bool {
+/// and loads nothing. To see that it is unpacked: `spent` counts the bytes
+/// of all workbooks, also of those that cannot be read to their end, and
+/// beyond [`MAX_BOOK_BYTES`] none is unpacked.
+fn plain_workbook(data: &[u8], spent: &mut usize) -> bool {
+    let room = MAX_BOOK_BYTES.saturating_sub(*spent);
     let limits = ZipLimits {
         max_entries: 2000,
-        max_entry_bytes: 64 << 20,
-        max_total_bytes: 128 << 20,
+        max_entry_bytes: room.min(64 << 20),
+        max_total_bytes: room.min(128 << 20),
     };
     let Ok(entries) = zip::read(data, limits) else {
+        // How far it was read is not known; DEFLATE makes at most 1032
+        // bytes of one.
+        let most = data.len().saturating_mul(1032).min(limits.max_total_bytes);
+        *spent = spent.saturating_add(most);
         return false;
     };
+    let unpacked: usize = entries.iter().map(|e| e.data.len()).sum();
+    *spent = spent.saturating_add(unpacked);
     const ODD: [&str; 9] = [
         "vba",
         "externallink",
@@ -3581,14 +3598,17 @@ impl Template {
         }
         let data = &files[&name];
         let book = rel.kind.ends_with("/package");
-        if book && (depth == 0 || !plain_workbook(data)) {
-            return if depth == 0 {
-                Err(format!(
-                    "{what} of the template holds an embedded object; such templates are not taken"
-                ))
-            } else {
-                Ok(None)
-            };
+        if book && depth == 0 {
+            return Err(format!(
+                "{what} of the template holds an embedded object; such templates are not taken"
+            ));
+        }
+        if book && self.left_books.contains(&name) {
+            return Ok(None);
+        }
+        if book && !plain_workbook(data, &mut self.book_bytes) {
+            self.left_books.insert(name);
+            return Ok(None);
         }
         let held: usize = self.parts.iter().map(|p| p.data.len()).sum();
         if self.parts.len() >= MAX_TEMPLATE_PARTS
@@ -3635,4 +3655,80 @@ impl Template {
 /// Whether an on/off element of Word is on.
 fn on(e: &Element) -> bool {
     !matches!(e.attr("w:val"), Some("0" | "false" | "off"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::zip::ZipWriter;
+
+    fn archive(parts: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut zip = ZipWriter::new();
+        for (name, data) in parts {
+            zip.add(name, data).unwrap();
+        }
+        zip.finish().unwrap()
+    }
+
+    const SHEET: &[u8] = b"<Types><Override ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/></Types>";
+
+    #[test]
+    fn what_workbooks_unpack_to_is_counted() {
+        let plain = archive(&[("[Content_Types].xml", SHEET), ("xl/a.xml", &[b' '; 5000])]);
+        let mut spent = 0;
+        assert!(plain_workbook(&plain, &mut spent));
+        assert_eq!(spent, SHEET.len() + 5000);
+        // One that is not plain is unpacked as well.
+        let odd = archive(&[("xl/a.xml", &[b' '; 5000])]);
+        assert!(!plain_workbook(&odd, &mut spent));
+        assert_eq!(spent, SHEET.len() + 10_000);
+        // One that cannot be read counts as far as it could have been read.
+        let mut torn = plain.clone();
+        let middle = torn.len() / 2;
+        torn.truncate(middle);
+        let before = spent;
+        assert!(!plain_workbook(&torn, &mut spent));
+        assert_eq!(spent, before + torn.len() * 1032);
+        // Where nothing is left, nothing is unpacked.
+        let mut spent = MAX_BOOK_BYTES - 100;
+        assert!(!plain_workbook(&plain, &mut spent));
+        assert_eq!(spent, MAX_BOOK_BYTES);
+    }
+
+    #[test]
+    fn a_workbook_that_stays_behind_is_looked_into_once() {
+        let json = br#"{"hieratic": 1, "page": {"header": [{"type": "chart", "kind": "column", "height": "3cm", "categories": ["a"], "series": [{"name": "S", "values": [3]}]}]}, "content": ["x"]}"#;
+        let file = crate::render(json, &crate::Options::default()).unwrap();
+        // The chart of the header names a workbook that is none, under
+        // many relationships.
+        let odd = archive(&[("xl/a.xml", &[b' '; 5000])]);
+        let links: String = (0..40)
+            .map(|i| {
+                format!(
+                    "<Relationship Id=\"b{i}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/package\" Target=\"../embeddings/odd.xlsx\"/>"
+                )
+            })
+            .collect();
+        let links = format!(
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{links}</Relationships>"
+        );
+        let mut zip = ZipWriter::new();
+        let mut charts = 0;
+        for entry in zip::read(&file, ZipLimits::default()).unwrap() {
+            if entry.name.starts_with("word/charts/_rels/") {
+                charts += 1;
+                zip.add(&entry.name, links.as_bytes()).unwrap();
+            } else {
+                zip.add(&entry.name, &entry.data).unwrap();
+            }
+        }
+        assert_eq!(charts, 1);
+        zip.add("word/embeddings/odd.xlsx", &odd).unwrap();
+        let template = Template::open(&zip.finish().unwrap(), &BTreeSet::new(), None).unwrap();
+        assert_eq!(template.left_books.len(), 1);
+        assert_eq!(template.book_bytes, 5000);
+        // The chart came along, without numbers that can be opened.
+        assert!(template.parts.iter().any(|p| p.name.ends_with(".xml")));
+        assert!(!template.parts.iter().any(|p| p.name.ends_with(".xlsx")));
+    }
 }
