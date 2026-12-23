@@ -17,7 +17,7 @@ hieratic = { path = "../hieratic", version = "0.0.1", default-features = false }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 # Encryption with a password, in the form of Office, from the sibling project
 # Heseb. Pinned to one commit, taken from the copy on this machine.
-office-lock = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/heseb.git", rev = "05909adb1c31ac04642a14effd6ed472ee3b8887" }
+office-lock = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/heseb.git", rev = "c9ae40e0c16b412309766b4c8d9cd3b80b61dcfb" }
 
 [features]
 default = ["pdf-pages"]

@@ -17,13 +17,13 @@ serde_json = { version = "1", default-features = false, features = ["std"] }
 # Placeholders, calculating, formats and tables as text: the same words as in
 # the siblings. Pinned to one commit of Medu, taken from the copy on this
 # machine.
-medu-template = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/medu.git", rev = "f627cdd8c1ebcc9feb91020bf41f19544f0bd762" }
+medu-template = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/medu.git", rev = "910b194c9a797223918624ba6f05d975b1882999" }
 serde = { version = "1", default-features = false, features = ["std"] }
 # DEFLATE for the ZIP container, in pure Rust.
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 # The shared layer of the sibling project Kheru, of which only the charts are
 # used here. Pinned to one commit, taken from the copy on this machine.
-kheru-ooxml = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/kheru.git", rev = "a538f35114abd4cb0cc63b5f4067b9518f32b74a" }
+kheru-ooxml = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/kheru.git", rev = "fc54de4c42f85f25be45d22ea6eb123068968036" }
 # Reads and lays out diagrams; the sibling project for Mermaid. Pinned to one
 # commit, taken from the copy on this machine. The font for formulas, 1.3 MB,
 # is left out; Liberation Sans (SIL Open Font License 1.1, 0.8 MB) is part of
@@ -49,7 +49,7 @@ zune-jpeg = { version = "0.5", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 # Draws pages of PDF files, with all the limits that takes; the sibling project
 # for PDF itself, from the same commit as its templates. Pure Rust.
-medu = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/medu.git", rev = "f627cdd8c1ebcc9feb91020bf41f19544f0bd762", default-features = false, features = ["pdf-pages"], optional = true }
+medu = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/medu.git", rev = "910b194c9a797223918624ba6f05d975b1882999", default-features = false, features = ["pdf-pages"], optional = true }
 
 [features]
 default = ["pdf-pages"]
