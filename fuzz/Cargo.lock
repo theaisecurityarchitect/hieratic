@@ -611,7 +611,7 @@ dependencies = [
 [[package]]
 name = "iteru"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/iteru.git?rev=5db7a5be666f58d665faf9689633a7834842b884#5db7a5be666f58d665faf9689633a7834842b884"
+source = "git+https://github.com/theaisecurityarchitect/iteru.git?rev=a2ffac375ef289273b0089f9c49c21ee1b83e02a#a2ffac375ef289273b0089f9c49c21ee1b83e02a"
 dependencies = [
  "flate2",
  "harfrust",
@@ -645,7 +645,7 @@ dependencies = [
 [[package]]
 name = "kheru-ooxml"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/kheru.git?rev=f99af352fda27b3a211969b333eee3d1da87ff75#f99af352fda27b3a211969b333eee3d1da87ff75"
+source = "git+https://github.com/theaisecurityarchitect/kheru.git?rev=a538f35114abd4cb0cc63b5f4067b9518f32b74a#a538f35114abd4cb0cc63b5f4067b9518f32b74a"
 dependencies = [
  "miniz_oxide 0.9.1",
 ]
@@ -726,7 +726,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "medu"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=a0b2c87d4575993e36e826576abdab95e86be9d6#a0b2c87d4575993e36e826576abdab95e86be9d6"
+source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=f627cdd8c1ebcc9feb91020bf41f19544f0bd762#f627cdd8c1ebcc9feb91020bf41f19544f0bd762"
 dependencies = [
  "flate2",
  "gif",
@@ -752,7 +752,7 @@ dependencies = [
 [[package]]
 name = "medu-template"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=a0b2c87d4575993e36e826576abdab95e86be9d6#a0b2c87d4575993e36e826576abdab95e86be9d6"
+source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=f627cdd8c1ebcc9feb91020bf41f19544f0bd762#f627cdd8c1ebcc9feb91020bf41f19544f0bd762"
 dependencies = [
  "serde_json",
 ]
