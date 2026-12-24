@@ -97,7 +97,8 @@ Two more tell what a reader would stumble over:
   warnings about the texts in `changes`.
 - A table of contents, a list of figures and an index have no page numbers
   until Word fills them in. Hieratic does not lay out pages, and does not
-  guess.
+  guess. References to a page are told as well, all at once at the first, and
+  so are new lines in a table of contents of a file that is changed.
 
 ## The document
 
@@ -454,8 +455,9 @@ continues them.
 ### Table of contents
 
 `{"type": "toc", "title": "Contents", "depth": 3}` (`depth` is 1 to 9, 3 by default) writes a real table of
-contents field. Hieratic fills in the entries, so the table is there even in
-a program that does not update fields. The page numbers are worked out by Word:
+contents field. Hieratic fills in the entries, each a link to its heading, so
+the table is there even in a program that does not update fields. They have no
+dots and no page numbers at first. The page numbers are worked out by Word:
 the field is marked as out of date, and Word updates it when the file is
 opened. Depending on its settings, Word may ask before it does so. At most
 16 tables of contents fit in one document.
@@ -1654,7 +1656,9 @@ A reference points at an element with a `label`. It is a field as well: Word
 keeps it right when numbers and pages change, and a click leads to the
 element. Hieratic fills in what it can work out (numbers and texts, long
 texts by their first 500 characters); page numbers are filled in by Word when
-the document is opened. A text cannot refer to the element it stands in,
+the document is opened. Until then the name of what is meant stands in place of
+the page, such as the text of the heading or "Figure 1", and "…" for what has no
+name. A text cannot refer to the element it stands in,
 except by its page.
 
 | `form` | Shows |
@@ -2961,7 +2965,7 @@ Documents are made for Word. LibreOffice 26.8 opens all examples, with the
 same text on the same pages, but shows some things in another way:
 
 - A table of contents has no page numbers until it is updated (Tools,
-  Update).
+  Update). A reference to a page in the text shows its number at once.
 - `valign` is not known there: text that stands in the middle or at the
   bottom of a page, as on a cover, stands at the top.
 - A formula of several lines shows the signs `&` at which Word aligns them.

@@ -20,6 +20,20 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
     if doc.edit.is_some() {
         if let Some(changes) = json.get("changes") {
             crate::marks::look_at_changes(changes, MOST, &mut out);
+            let mut found = Found::default();
+            found.walk(changes, "/changes".to_owned());
+            // Whether a list stays empty is seen when the file is changed.
+            let lists = found.contents.drain(..).map(|(path, _)| path);
+            let mut notes: Vec<Problem> = lists
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(unnumbered)
+                .collect();
+            notes.extend(found.numbers.drain(..).map(unnumbered));
+            notes.extend(found.pages());
+            notes.sort_by(|a, b| a.path.cmp(&b.path));
+            out.extend(notes);
+            out.truncate(MOST);
         }
         return out;
     }
@@ -43,6 +57,7 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
             found.walk(value, format!("/{key}"));
         }
     }
+    let pages = found.pages();
     if !found.numbered.is_empty() && !headings_numbered(doc) {
         for path in found.numbered {
             out.push(Problem {
@@ -60,6 +75,7 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
     }
     // What is told of every document that has such a thing comes last.
     let mut notes = Vec::new();
+    notes.extend(pages);
     for path in found.numbers {
         notes.push(unnumbered(path));
     }
@@ -162,16 +178,16 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
     out
 }
 
+/// What the reader does to get the numbers of pages.
+pub(crate) const FILL_IN: &str = "tell the reader: to get the page numbers, open the file in Word, select all (Ctrl+A, on a Mac Cmd+A), press F9 and choose to update the entire table";
+
 /// A list of pages whose numbers are not known before Word lays them out.
 fn unnumbered(path: String) -> Problem {
     Problem {
         path,
         message: "has no page numbers until Word fills them in: Hieratic does not lay out pages"
             .into(),
-        hint: Some(
-            "nothing is wrong with the document; Word fills them in when it opens the file, and may ask before. Tell the reader, who can also do it by hand: a click into it and F9, in LibreOffice Tools, Update"
-                .into(),
-        ),
+        hint: Some(FILL_IN.into()),
     }
 }
 
@@ -202,9 +218,38 @@ struct Found {
     numbers: Vec<String>,
     /// The highest level of a heading.
     top: Option<u64>,
+    /// References: where each stands, its label and its form.
+    refs: Vec<(String, String, String)>,
+    /// The labels of what has no name: tables and bare figures (`false`), and paragraphs
+    /// (`true`), which have a text.
+    nameless: BTreeMap<String, bool>,
 }
 
 impl Found {
+    /// The references that show a page, told once at the first of them.
+    fn pages(&self) -> Option<Problem> {
+        let mut paths = self.refs.iter().filter(|(_, to, form)| {
+            form == "page"
+                || self
+                    .nameless
+                    .get(to)
+                    .is_some_and(|has_text| !(*has_text && form == "text"))
+        });
+        let path = paths.next()?.0.clone();
+        let more = match paths.count() {
+            0 => String::new(),
+            1 => ", and so does another reference".to_owned(),
+            n => format!(", and so do {n} other references"),
+        };
+        Some(Problem {
+            path,
+            message: format!(
+                "shows the name of what it refers to, or \"…\", in place of the page until Word fills in the number{more}: Hieratic does not lay out pages"
+            ),
+            hint: Some(FILL_IN.into()),
+        })
+    }
+
     /// Looks through the elements. How deep they are nested was bounded when
     /// the JSON was read.
     fn walk(&mut self, value: &Value, path: String) {
@@ -252,6 +297,29 @@ impl Found {
             }
             Some("toc" | "index") if self.numbers.len() < MOST => {
                 self.numbers.push(path.to_owned());
+            }
+            Some("ref") => {
+                let said = |key| get(map, key).and_then(|(_, v)| v.as_str());
+                if let Some(to) = said("to") {
+                    let to = to.trim_start_matches('#').to_owned();
+                    let form = said("form").unwrap_or_default().trim().to_lowercase();
+                    self.refs.push((path.to_owned(), to, form));
+                }
+            }
+            Some("table" | "paragraph") => {
+                if let Some(label) = map.get("label").and_then(Value::as_str) {
+                    let has_text = tag != Some("table");
+                    self.nameless.insert(label.to_owned(), has_text);
+                }
+            }
+            // A figure without number and caption.
+            Some("figure")
+                if !given("caption")
+                    && map.get("numbering").and_then(Value::as_str) == Some("none") =>
+            {
+                if let Some(label) = map.get("label").and_then(Value::as_str) {
+                    self.nameless.insert(label.to_owned(), false);
+                }
             }
             _ => {}
         }

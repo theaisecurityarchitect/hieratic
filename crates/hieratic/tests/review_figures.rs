@@ -106,7 +106,7 @@ fn figures_without_a_number_are_in_no_list_and_are_referred_to_by_their_caption(
         2
     );
     assert!(
-        paragraphs.iter().any(|t| t == "|Cap only|Figure 1"),
+        paragraphs.iter().any(|t| t == "…|Cap only|Figure 1"),
         "{paragraphs:?}"
     );
     assert_eq!(
@@ -280,11 +280,11 @@ fn references_show_what_their_target_has() {
     );
     p.assert_sound();
     // The number without its full stop, the text of the paragraph, and
-    // the page for a table, which has no text of its own.
+    // the page for a table, which has no text of its own: only Word knows it.
     assert!(
         p.paragraphs()
             .iter()
-            .any(|t| t == "1|The whole paragraph.|"),
+            .any(|t| t == "1|The whole paragraph.|…"),
         "{:?}",
         p.paragraphs()
     );

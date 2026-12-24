@@ -198,7 +198,9 @@ fn report() {
         text.contains("TOC \\o &quot;1-2&quot; \\h \\z \\u"),
         "the field code"
     );
-    assert!(text.contains("PAGEREF _Toc000000001 \\h"));
+    // Its lines lead to the headings, without dots that end in a gap.
+    assert!(text.contains(r#"<w:hyperlink w:anchor="_Toc000000001""#));
+    assert!(!text.contains("PAGEREF"));
     let paragraphs = p.paragraphs();
     assert!(paragraphs.iter().any(|t| t == "1 Summary"));
     assert!(paragraphs.iter().any(|t| t == "2.1 Hardware"));

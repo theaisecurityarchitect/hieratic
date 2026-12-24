@@ -507,9 +507,10 @@ fn tab() -> Node {
     run(vec![element("w:tab", &[], vec![])])
 }
 
-/// The line of an entry. `tabbed` puts a tab behind its number.
+/// The line of an entry, without its page, which only Word knows. `tabbed`
+/// puts a tab behind its number.
 fn line(entry: &Entry, tabbed: bool) -> Vec<Node> {
-    let mut words = match &entry.number {
+    let words = match &entry.number {
         Some(n) if tabbed => vec![said(n), tab(), said(&entry.text)],
         Some(n) => vec![said(&format!("{n} {}", entry.text))],
         None => vec![said(&entry.text)],
@@ -517,18 +518,6 @@ fn line(entry: &Entry, tabbed: bool) -> Vec<Node> {
     let Some(mark) = &entry.mark else {
         return words;
     };
-    let code = format!(" PAGEREF {mark} \\h ");
-    words.extend([
-        tab(),
-        sign("begin"),
-        run(vec![element(
-            "w:instrText",
-            &[("xml:space", "preserve")],
-            vec![Node::Text(code)],
-        )]),
-        sign("separate"),
-        sign("end"),
-    ]);
     vec![element(
         "w:hyperlink",
         &[("w:anchor", mark), ("w:history", "1")],
@@ -744,7 +733,8 @@ fn toc_mark(p: &Element) -> Option<String> {
 /// Gives the new lists of a document their entries, and with `old` also the
 /// tables of contents it had: Word itself only brings their page numbers up
 /// to date. `captions` are the sequences that are counted anew before the
-/// file is written. Says which of the new ones stay empty.
+/// file is written. Says which of the new ones stay empty, and with "pages"
+/// that a table of contents the file had got lines without a page number.
 pub(crate) fn fill(
     document: &mut Element,
     levels: &Levels,
@@ -906,12 +896,16 @@ pub(crate) fn fill(
                 Node::Text(_) => None,
             })
             .collect();
-        holder_lines(holder, list.first, &old, &entries, &list, levels);
+        let has_new = holder_lines(holder, list.first, &old, &entries, &list, levels);
+        if has_new && !list.new && !empty.contains(&"pages") {
+            empty.push("pages");
+        }
     }
     Ok(empty)
 }
 
-/// Writes the lines of a list between those of its holder.
+/// Writes the lines of a list between those of its holder, and says whether
+/// one of them was not there before.
 fn holder_lines(
     holder: &mut Element,
     at: usize,
@@ -919,7 +913,8 @@ fn holder_lines(
     entries: &[Entry],
     list: &List,
     levels: &Levels,
-) {
+) -> bool {
+    let mut has_new = false;
     let first = old.first();
     let from = first.and_then(start_of).map_or(0, |i| i + 1);
     let mut start: Vec<Node> = first
@@ -996,6 +991,7 @@ fn holder_lines(
                 continue;
             }
         }
+        has_new = true;
         let mut p = Element {
             name: "w:p".into(),
             ..Element::default()
@@ -1033,6 +1029,7 @@ fn holder_lines(
     last.children.push(sign("end"));
     new.push(Node::Element(last));
     holder.children.splice(at..at, new);
+    has_new
 }
 
 /// Settles what the marks remember for the fields of headers: each one holds

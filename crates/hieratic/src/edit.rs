@@ -4492,6 +4492,13 @@ pub fn edit(
                 .as_ref()
                 .is_some_and(|before| *before != crate::registers::Listed::of(&document, &levels));
             for list in crate::registers::fill(&mut document, &levels, &captions, old)? {
+                if list == "pages" {
+                    graft.work.said.push(Trouble::hint(
+                        "a table of contents of the file has new lines, which have no page numbers until Word fills them in",
+                        crate::warnings::FILL_IN,
+                    ));
+                    continue;
+                }
                 graft.work.said.push(Trouble::hint(
                     match list {
                         "index" => "the new index is empty: no term is marked in the file",

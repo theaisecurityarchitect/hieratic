@@ -645,7 +645,7 @@ fn figures_references_and_their_lists() {
         ]
     );
     let last = common::text_of(doc.descendants("w:p").last().unwrap());
-    assert_eq!(last, "1|Eins|Abbildung 1|Tabelle 1||");
+    assert_eq!(last, "1|Eins|Abbildung 1|Tabelle 1|…|Abbildung 1");
     // The lists show the captions.
     let text = p.text();
     assert!(text.contains("Abbildung 2: Noch ein Bild"));

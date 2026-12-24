@@ -161,3 +161,65 @@ fn the_language_says_the_signs_of_numbers_and_lists() {
         }
     }
 }
+
+#[test]
+fn a_reference_to_a_page_shows_no_gap_and_is_told() {
+    let content = r#"[{"type": "heading", "text": "Fees", "label": "fees"},
+        {"type": "paragraph", "text": "Long text.", "label": "par"},
+        {"type": "table", "rows": [["a"]], "label": "tab"},
+        {"type": "figure", "content": "x", "caption": "C", "label": "fig"},
+        ["See page ", {"type": "ref", "to": "fees", "form": "page"}, ".|",
+         {"type": "ref", "to": "fig", "form": "page"}, "|", {"type": "ref", "to": "tab"}, "|",
+         {"type": "ref", "to": "par", "form": "page"}, "|", {"type": "ref", "to": "par", "form": "text"}]]"#;
+    let json = format!(
+        r#"{{"hieratic": 1, "styles": {{"heading": {{"numbering": "1.1"}}}}, "content": {content}}}"#
+    );
+    let file = hieratic::render(json.as_bytes(), &Options::default()).unwrap();
+    let p = Package::open(&file);
+    p.assert_sound();
+    // The name, and not the number of the heading: it would read as a page.
+    let last = p.paragraphs().pop().unwrap();
+    assert_eq!(last, "See page Fees.|Figure 1|…|…|Long text.");
+    let found = told_with(&json, &Options::default());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("/content/4/1: shows the name of what it refers to")
+            && found[0].contains("3 other references"),
+        "{found:?}"
+    );
+    // What shows no page is not told.
+    let found = told(
+        r#"[{"type": "h1", "text": "Fees", "label": "a"}, ["See ", {"type": "ref", "to": "a"}]]"#,
+    );
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_changed_file_tells_of_lines_without_page_numbers() {
+    let base = r#"{"hieratic": 1, "content": [{"type": "toc"}, {"type": "heading", "text": "First"}, "a"]}"#;
+    let file = hieratic::render(base.as_bytes(), &Options::default()).unwrap();
+    let mut files = Files::new();
+    files.insert("f.docx", file);
+    let options = Options {
+        files,
+        ..Options::default()
+    };
+    let changed = |changes: &str| {
+        let json = format!(r#"{{"hieratic": 1, "edit": "f.docx", "changes": {changes}}}"#);
+        told_with(&json, &options)
+    };
+    let found = changed(r#"[{"content": [{"type": "heading", "text": "Second"}]}]"#);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("has new lines, which have no page numbers"),
+        "{found:?}"
+    );
+    let found = changed(r#"[{"content": ["b"]}]"#);
+    assert!(found.is_empty(), "{found:?}");
+    let found = changed(r#"[{"content": ["b", {"type": "toc"}]}]"#);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("/changes/0/content/1: has no page numbers"),
+        "{found:?}"
+    );
+}

@@ -296,6 +296,29 @@ enum Target {
     Other,
 }
 
+/// What stands for a page as long as nobody knows it, where what is meant has
+/// no name either.
+const UNKNOWN: &str = "…";
+
+impl Target {
+    /// What it is called, to stand in for its page.
+    fn name(&self) -> String {
+        let name = match self {
+            Self::Heading(_, text) | Self::Figure(text, ..) => text.clone(),
+            Self::Caption(text) | Self::Mark(text) => text.clone(),
+            Self::Equation(word, number) if word.is_empty() => number.clone(),
+            Self::Equation(word, number) => format!("{word}\u{a0}{number}"),
+            // A whole paragraph is no name.
+            Self::Text(_) | Self::Other => String::new(),
+        };
+        if name.trim().is_empty() {
+            UNKNOWN.to_owned()
+        } else {
+            name
+        }
+    }
+}
+
 /// The start of a text, for the value a field shows until Word works it
 /// out: long enough to read, short enough that many fields cost little.
 fn brief(text: &str) -> String {
@@ -4728,7 +4751,11 @@ impl<'a> Body<'a> {
         }
         let (code, shown) = match (r.form, target) {
             // A bookmark of the file this goes into: Word knows its number.
-            (S::Number, Some(Target::Mark(_))) => (format!("REF {mark} \\n \\h"), String::new()),
+            // Until it says it, the words stand there.
+            (S::Number, Some(Target::Mark(text))) => (
+                format!("REF {mark} \\n \\h"),
+                Target::Mark(text.clone()).name(),
+            ),
             (S::Normal | S::Text, Some(Target::Mark(text))) if !text.is_empty() => {
                 (format!("REF {mark} \\h"), text.clone())
             }
@@ -4763,7 +4790,11 @@ impl<'a> Body<'a> {
                 if matches!(target, Some(Target::Equation(..))) {
                     before(x, own.unwrap_or_default());
                 }
-                (format!("PAGEREF {mark} \\h"), String::new())
+                // Only Word knows the page. Until it fills it in, the name of
+                // what is meant stands there: a gap would read as a mistake,
+                // and a number as a page.
+                let shown = target.map_or_else(|| UNKNOWN.to_owned(), Target::name);
+                (format!("PAGEREF {mark} \\h"), shown)
             }
         };
         field(x, &code, &shown, true, &props, extra, &self.doc.theme);
@@ -4990,8 +5021,9 @@ impl<'a> Body<'a> {
         }
         let in_file = !self.doc.derived.pieces.is_empty();
         let field_start = |x: &mut Xml| {
-            // Marked as out of date, so that Word works out the page
-            // numbers when it opens the document.
+            // Marked as out of date: the page numbers are up to Word. The
+            // lines have none until then, and no dots that lead to a gap,
+            // since other programs show them as they stand here.
             let mut attrs = vec![("w:fldCharType", "begin"), ("w:dirty", "true")];
             if in_file {
                 attrs.push((NEW, "toc"));
@@ -5052,23 +5084,6 @@ impl<'a> Body<'a> {
             };
             x.open("w:r", &[])
                 .leaf("w:t", &[("xml:space", "preserve")], &title)
-                .close("w:r");
-            x.open("w:r", &[]).empty("w:tab", &[]).close("w:r");
-            x.open("w:r", &[])
-                .empty("w:fldChar", &[("w:fldCharType", "begin")])
-                .close("w:r");
-            x.open("w:r", &[]);
-            x.leaf(
-                "w:instrText",
-                &[("xml:space", "preserve")],
-                &format!(" PAGEREF {} \\h ", entry.bookmark),
-            );
-            x.close("w:r");
-            x.open("w:r", &[])
-                .empty("w:fldChar", &[("w:fldCharType", "separate")])
-                .close("w:r");
-            x.open("w:r", &[])
-                .empty("w:fldChar", &[("w:fldCharType", "end")])
                 .close("w:r");
             x.close("w:hyperlink").close("w:p");
         }
