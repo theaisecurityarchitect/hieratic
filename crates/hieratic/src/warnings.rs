@@ -179,7 +179,7 @@ pub(crate) fn of(doc: &Document, json: &Value) -> Vec<Problem> {
 }
 
 /// What the reader does to get the numbers of pages.
-pub(crate) const FILL_IN: &str = "tell the reader: to get the page numbers, open the file in Word, select all (Ctrl+A, on a Mac Cmd+A), press F9 and choose to update the entire table";
+pub(crate) const FILL_IN: &str = "tell the reader: to get the page numbers, open the file in Word and answer Yes when it asks whether to update the fields, or later select all (Ctrl+A, on a Mac Cmd+A) and press F9, and update the entire table if Word asks";
 
 /// A list of pages whose numbers are not known before Word lays them out.
 fn unnumbered(path: String) -> Problem {

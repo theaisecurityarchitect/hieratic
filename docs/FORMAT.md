@@ -458,8 +458,12 @@ continues them.
 contents field. Hieratic fills in the entries, each a link to its heading, so
 the table is there even in a program that does not update fields. They have no
 dots and no page numbers at first. The page numbers are worked out by Word:
-the field is marked as out of date, and Word updates it when the file is
-opened. Depending on its settings, Word may ask before it does so. At most
+the field is marked as out of date, so Word asks when the file is opened
+whether to update the fields of the document. Its question says that they may
+refer to other files; those of a table of contents do not. After "Yes" the dots
+and the page numbers are there. After "No" the entries stay as they are, and
+their links work; select all (Ctrl+A, on a Mac Cmd+A) and press F9 to get the
+numbers later. This was tried in Word for Mac. At most
 16 tables of contents fit in one document.
 
 With `"target"` the same element lists the figures of one kind in place of
@@ -2699,9 +2703,10 @@ What is about the whole file works in new content too:
   the whole file holds, not only what is new. Those the file has take up new
   headings, captions and terms, with the numbers of the headings and without
   losing their looks. Page numbers are worked out by Word when it opens the
-  file. A table of contents that says something Hieratic does not write itself,
-  such as entries from styles by name, is only marked for Word, which then
-  asks to bring it up to date with F9 or a click.
+  file and its question whether to update the fields is answered with "Yes".
+  A table of contents that says something Hieratic does not write itself,
+  such as entries from styles by name, is only marked for Word, which asks
+  the same question.
 - **Sections.** A `section` has its own page, header and footer. What stands in
   front of it and behind it keeps the page setup of the file. What a new
   section does not say is as in the section around. `template_section` and
